@@ -534,12 +534,16 @@ async def server_lifespan(_server: Any):
                 os.kill(os.getpid(), signal.SIGTERM)
                 return
             try:
-                from .infrastructure.operation_store import OperationStore
-                from .services.background import maintain_background_operations, repair_operation_cleanup
-                await maintain_background_operations()
-                repair_operation_cleanup(
-                    OperationStore(), _cleanup_manager.get_cleanup_observation, schedule_remote_chat_cleanup,
-                )
+                try:
+                    from .infrastructure.operation_store import OperationStore
+                    from .services.background import maintain_background_operations, repair_operation_cleanup
+                except ImportError:
+                    pass
+                else:
+                    await maintain_background_operations()
+                    repair_operation_cleanup(
+                        OperationStore(), _cleanup_manager.get_cleanup_observation, schedule_remote_chat_cleanup,
+                    )
                 await _drain_due_cleanup()
             except Exception as error:
                 logger.warning("Cleanup queue remains unverified error_type=%s", type(error).__name__)
@@ -570,8 +574,12 @@ async def server_lifespan(_server: Any):
                     with suppress(asyncio.CancelledError):
                         await _await_shutdown_step(approval_watch, deadline)
                 if asyncio.get_running_loop().time() < deadline:
-                    from .services.task_browser_sessions import close_task_browser_sessions
-                    await _await_shutdown_step(close_task_browser_sessions(), deadline)
+                    try:
+                        from .services.task_browser_sessions import close_task_browser_sessions
+                    except ImportError:
+                        pass
+                    else:
+                        await _await_shutdown_step(close_task_browser_sessions(), deadline)
                 if asyncio.get_running_loop().time() < deadline:
                     await _await_shutdown_step(
                         _lifecycle_service.reset_all(delete_callback=delete_remote_chat_result), deadline,
