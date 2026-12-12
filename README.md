@@ -8,9 +8,13 @@ Extracted from `gemini-web-mcp` so `gemini-web-gateway` (Anthropic/OpenAI HTTP p
 
 ## Installation
 
+`gemini-web-core` depends on `gemini-auto-approver>=0.1.1,<0.2`, so install the matching `gemini-auto-approver` `0.1.1` source tree or wheel alongside this package:
+
 ```bash
-uv pip install -e ".[dev]"
+uv pip install -e ../gemini-auto-approver -e '.[dev]'
 ```
+
+Because `gemini-web-core` and `gemini-auto-approver` are packaged independently, you can also install both from two local `.whl` files.
 
 ## Key Modules
 
@@ -22,9 +26,11 @@ uv pip install -e ".[dev]"
 
 ## Task Approval Behavior
 
+Core reuses `gemini-auto-approver` for Gemini.app button recognition, conversation identification, and native macOS Accessibility (`AX`) handling while retaining the Core Web protocol and a single scheduler. Run only one approval watcher instance—do not start a second watcher in parallel.
+
 By default, active Tasks target a two-second polling interval, including time spent scanning. Scans run one at a time with at least one second between them. Set `GEMINI_TASK_APPROVAL_POLL_SECONDS` to specify a longer pause. Idle scans and rate-limit backoff keep their existing delays.
 
-The watcher checks for a new turn or resumed Task after sending a Web approval. It can repeat the check twice without sending the approval again. The `approved` list excludes unverified Web actions and queued Mac checks. Local Mac cards stay on the Gemini.app path, which requests the window title to verify the current conversation for scheduled Tasks.
+The watcher checks for a new turn or resumed Task after sending a Web approval. It can repeat the check twice without sending the approval again. The `approved` list excludes unverified Web actions and queued Mac checks. Local Mac cards are intercepted and kept strictly on the native Gemini.app path so they never fall back to Web Task replies, requesting the window title to verify the current conversation for scheduled Tasks.
 
 Set `GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true` on the watcher to prefer “Allow in this conversation” on verified permission cards with separate one-time and deny controls. This lets similar operations proceed within that conversation. The default leaves the preference off. The watcher uses the one-time option when no matching conversation grant is available. It never treats “Always allow” as conversation scope. Mac grants also require a matching conversation and a local action group in Gemini.app.
 

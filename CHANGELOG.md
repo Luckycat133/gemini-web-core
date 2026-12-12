@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 (2026-12-12)
+
+- Reuse `gemini-auto-approver` (`>=0.1.1,<0.2`) for Gemini.app button detection, conversation identification, and native macOS Accessibility (`AX`) handling while preserving the Core Web protocol and single-scheduler loop.
+- Prevent Web Task workers from submitting automatic replies to local Mac cards. Keep one watcher for both routes.
+
 ## 0.1.1 (2026-12-12)
 
 - Add an opt-in preference for verified conversation-scoped permission cards on Web and Mac.

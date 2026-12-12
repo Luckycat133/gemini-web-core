@@ -212,3 +212,77 @@ def test_changed_owner_during_private_init_cannot_approve(monkeypatch):
         asyncio.run(conn.scan(watcher, Mock(), None))
     watcher.scan.assert_not_called()
     manager.reset_async.assert_awaited_once()
+
+
+@pytest.mark.parametrize("source", ["local_text", "local_tool", "browser_local_tool", "cloud"])
+def test_task_workers_keep_local_approvals_off_web(monkeypatch, source):
+    from gemini_web_core.infrastructure.task_confirmation import (
+        one_time_browser_option,
+        parse_confirmation_replies,
+        select_auto_approve_option,
+    )
+
+    monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "true")
+    native = [None] * 13
+    native[1] = "Browser" if source == "browser_local_tool" else "Run command"
+    native[2] = "在您的电脑上运行" if source == "local_text" else "Confirm"
+    native[11] = [["terminal" if source.endswith("_tool") else "terminal_rond100"]]
+    first = "Always allow" if source == "browser_local_tool" else "Allow in this conversation"
+    for slot, label in enumerate((first, "Allow once", "Deny"), start=6):
+        native[slot] = [[label, [None, None, None, label]]]
+    turn = parse_confirmation_replies(native, chat_id="c_t", response_id="r_one", candidate_id="rc_one")
+    assert len(turn["input_options"]) == 3
+    assert bool(turn["input_card"].get("local_machine")) == (source != "cloud")
+    if source == "cloud":
+        assert select_auto_approve_option(turn)["prompt"] == "Allow in this conversation"
+    else:
+        assert select_auto_approve_option(turn) is None
+        assert one_time_browser_option(turn) is None
+        assert w._card_option(turn) is None
+
+
+@pytest.mark.parametrize("case", ["matched", "truncated", "other_chat", "duplicate_title", "stale", "wrong_group"])
+def test_mac_dispatch_uses_shared_matcher_and_verifies_turn(monkeypatch, approval, case):
+    from gemini_auto_approver import find_local_approval_button
+
+    assert w._find_local_mac_app_approval_button is find_local_approval_button
+    monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "true")
+    card, client, store = approval
+    card.local_machine = True
+    tree = """- [1] AXWindow "Gemini - Example"
+  - [2] AXButton (Example) [id=sidebar.conversation.c_t, press]
+  - [3] AXGroup (要运行 在本机上)
+    - [4] AXButton (在此对话中允许) [press]
+    - [5] AXButton (允许一次) [press]
+    - [6] AXButton (不允许) [press]"""
+    if case == "duplicate_title":
+        tree += "\n  - [7] AXButton (Example) [id=sidebar.conversation.c_second, press]"
+    elif case == "other_chat":
+        tree = tree.replace("conversation.c_t", "conversation.c_other")
+    elif case == "wrong_group":
+        tree = tree.replace("    - [4]", "  - [9] AXGroup (Connect)\n    - [4]")
+    clicks = []
+
+    async def driver(tool, args, **kwargs):
+        if tool == "list_windows":
+            return {"windows": [{"layer": 0, "pid": 1, "window_id": 2}]}
+        if tool == "list_apps":
+            return {"apps": [{"pid": 1, "active": False}]}
+        if tool == "get_window_state":
+            assert "AXWindow" in args["query"] and "在本机上" in args["query"]
+            return {"snapshot_id": "s", "tree_markdown": tree, "truncated": case == "truncated"}
+        assert tool == "click"
+        clicks.append(args["element_token"])
+        return {"ok": True}
+
+    monkeypatch.setattr(w, "_run_cua_tool", driver)
+    monkeypatch.setattr(w, "_MAC_UNVERIFIED_RETRIES", {})
+    monkeypatch.setattr(w.asyncio, "sleep", AsyncMock())
+    latest = dict(chat_id=card.chat_id, response_id="r_1" if case == "stale" else "r_2", latest_verified=True)
+    monkeypatch.setattr(w, "fetch_task_progress_turn", AsyncMock(return_value=latest))
+    result = asyncio.run(w._approve_mac_gemini_app_card_locked(client, store, "owner", card))
+    assert result == (case == "matched")
+    assert clicks == (["s:4"] if case in {"matched", "stale"} else [])
+    client.generate_content.assert_not_awaited()
+    if case == "stale":
+        store.release_unmatched_web_task_approval.assert_called_once()
