@@ -19,3 +19,9 @@ uv pip install -e ".[dev]"
 - `gemini_web_core.infrastructure.rpc_contracts` / `rpc_parsers` / `webchannel` / `rfb` — reverse-engineered wire codecs
 - `gemini_web_core.services.process_session_transport` / `quota` / `resilience` / `streams` / `web_task_approvals` — shared runtime services
 - `gemini_web_core.remote_chat_cleanup_manager` / `infrastructure.operation_store` — SQLite ledgers & owned-chat cleanup
+
+## Task Approval Behavior
+
+By default, active Tasks target a two-second polling interval, including time spent scanning. Scans run one at a time with at least one second between them. Set `GEMINI_TASK_APPROVAL_POLL_SECONDS` to specify a longer pause. Idle scans and rate-limit backoff keep their existing delays.
+
+The watcher checks for a new turn or resumed Task after sending a Web approval. It can repeat the check twice without sending the approval again. The `approved` list excludes unverified Web actions and queued Mac checks. Local Mac cards stay on the Gemini.app path, which requests the window title to verify the current conversation for scheduled Tasks.

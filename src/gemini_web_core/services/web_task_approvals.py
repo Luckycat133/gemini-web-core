@@ -105,7 +105,7 @@ _MAC_APPROVAL_QUERY = (
     "tab_stop_Allow|tab_stop_Cancel|tab_stop_Deny|"
     "允许一次|始终允许|Allow once|Always allow|允许|取消|不允许|Allow|Cancel|Deny"
 )
-_MAC_COMBINED_QUERY = f"{_MAC_APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
+_MAC_COMBINED_QUERY = f"AXWindow|{_MAC_APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
 _MAC_LOCAL_CARD_QUERY = f"{_MAC_COMBINED_QUERY}|on your|在你|在您|在本机上"
 _MAC_AX_TIMEOUT_MS = 20000
 _MAC_AX_MAX_ELEMENTS = 2000
@@ -325,21 +325,21 @@ def _resolve_approval_model(client: Any, model_id: str | None) -> tuple[Any, str
     return "hydrogen", "task"
 
 
-async def _approve_web_task_browser(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> None:
+async def _approve_web_task_browser(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> bool:
     from ..thinking_client import mutation_scope
 
     chat_id = card.chat_id
     option = _card_option(card.confirmation)
     if option is None or current_account_key() != owner:
-        return
+        return False
     identity = (chat_id, card.response_id, card.candidate_id)
     # Double-check the latest card before claiming. Older turns and changed
     # button queries are still observable history, but are not executable.
     latest = pending_web_task_card(await fetch_task_progress_turn(client, chat_id))
     if latest != card or not web_task_approvals_enabled() or current_account_key() != owner:
-        return
+        return False
     if not store.claim_web_task_approval(owner, *identity, allow_owned=True):
-        return
+        return False
     reply = next(item for item in card.confirmation["input_card"]["replies"]
                  if item["input_option_id"] == option["input_option_id"])
     effective_model_id = card.model_id
@@ -359,7 +359,7 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
         with (client.task_generation_scope(chat_id, action_choice_id=reply["action_choice_id"]),
               mutation_scope(owner=owner), model_policy_scope(policy_purpose, allow_fallback=False)):
             if current_account_key() != owner:
-                return
+                return False
             try:
                 await await_before_deadline(
                     client.generate_content(
@@ -369,46 +369,49 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
                 )
             except (asyncio.TimeoutError, TimeoutError):
                 pass
-        if current_account_key() != owner:
-            return
-        observed = await fetch_task_progress_turn(client, chat_id)
-        verified = (
-            current_account_key() == owner
-            and isinstance(observed, dict)
-            and observed.get("chat_id") == chat_id
-            and observed.get("latest_verified") is True
-            and (
-                (isinstance(observed.get("response_id"), str) and observed.get("response_id") != card.response_id)
-                or observed.get("upstream_status") in {2, 3}
-            )
-        )
+        # A dispatched reply may still be propagating. Only repeat the read.
+        for delay in (0, 0.5, 1.0):
+            if delay:
+                await asyncio.sleep(delay)
+            if current_account_key() != owner:
+                return False
+            observed = await fetch_task_progress_turn(client, chat_id)
+            if (current_account_key() != owner or not isinstance(observed, dict)
+                    or observed.get("chat_id") != chat_id or observed.get("latest_verified") is not True):
+                return False
+            rid = observed.get("response_id")
+            if ((isinstance(rid, str) and rid.startswith("r_") and rid != card.response_id)
+                    or observed.get("upstream_status") in {2, 3}):
+                verified = True
+                break
     finally:
         # A timeout, cancellation or crash never causes an automatic resend.
         store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
         logger.info(
-            "Web Task auto-approved chat_id=%s response_id=%s option=%s model=%s verified=%s",
+            "Web Task approval dispatched chat_id=%s response_id=%s option=%s model=%s verified=%s",
             chat_id,
             card.response_id,
             option["prompt"],
             getattr(approval_model, "model_name", approval_model),
             verified,
         )
+    return verified
 
 
-async def _approve_google_tasks_delete(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> None:
+async def _approve_google_tasks_delete(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> bool:
     from ..client_manager import get_extra_cookies
 
     title = card.delete_title
     if title is None or (card.chat_id, title) not in _delete_rules() or current_account_key() != owner:
-        return
+        return False
     identity = (card.chat_id, card.response_id, card.candidate_id)
     digest = hashlib.sha256(title.encode()).hexdigest()
     if store.has_web_task_delete_claim(owner, card.chat_id, digest):
-        return
+        return False
     cookies = get_extra_cookies()
     browser_psid = cookies.get("__Secure-1PSID")
     if not browser_psid or browser_psid != os.environ.get("GEMINI_PSID"):
-        return
+        return False
     claimed = False
     verified = False
 
@@ -433,15 +436,15 @@ async def _approve_google_tasks_delete(client: Any, store: OperationStore, owner
         if claimed and status in ("not_matched", "skipped"):
             store.release_unmatched_web_task_delete(owner, *identity, title_digest=digest)
             claimed = False
-            return
+            return False
         if not claimed or status != "activated":
-            return
+            return False
         # Only Task continuation is observed here. The connected app owns the deletion result.
         for delay in (0, 1, 3):
             if delay:
                 await asyncio.sleep(delay)
             if current_account_key() != owner:
-                return
+                return False
             latest_turn = await fetch_task_progress_turn(client, card.chat_id)
             if (current_account_key() == owner and isinstance(latest_turn, dict) and latest_turn.get("chat_id") == card.chat_id
                     and latest_turn.get("latest_verified") is True and isinstance(latest_turn.get("response_id"), str)
@@ -452,21 +455,22 @@ async def _approve_google_tasks_delete(client: Any, store: OperationStore, owner
         if claimed:
             store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
             logger.info(
-                "Web Task DOM auto-approved chat_id=%s response_id=%s verified=%s",
+                "Web Task DOM approval dispatched chat_id=%s response_id=%s verified=%s",
                 card.chat_id,
                 card.response_id,
                 verified,
             )
+    return verified
 
 
-async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> None:
+async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> bool:
     from ..client_manager import get_extra_cookies
 
     cookies = get_extra_cookies()
     browser_psid = cookies.get("__Secure-1PSID")
     env_psid = os.environ.get("GEMINI_PSID")
     if not browser_psid or (env_psid and browser_psid != env_psid):
-        return
+        return False
     identity = (card.chat_id, card.response_id, card.candidate_id)
     claimed = False
     verified = False
@@ -491,14 +495,14 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
         if claimed and status in ("not_matched", "skipped"):
             store.release_unmatched_web_task_approval(owner, *identity)
             claimed = False
-            return
+            return False
         if not claimed or status != "activated":
-            return
+            return False
         for delay in (0, 1, 3):
             if delay:
                 await asyncio.sleep(delay)
             if current_account_key() != owner:
-                return
+                return False
             latest_turn = await fetch_task_progress_turn(client, card.chat_id)
             if (current_account_key() == owner and isinstance(latest_turn, dict) and latest_turn.get("chat_id") == card.chat_id
                     and latest_turn.get("latest_verified") is True and isinstance(latest_turn.get("response_id"), str)
@@ -509,11 +513,12 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
         if claimed:
             store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
             logger.info(
-                "Web Task DOM auto-approved chat_id=%s response_id=%s verified=%s",
+                "Web Task DOM approval dispatched chat_id=%s response_id=%s verified=%s",
                 card.chat_id,
                 card.response_id,
                 verified,
             )
+    return verified
 
 
 def mac_app_ax_backend_status() -> str:
@@ -1288,7 +1293,7 @@ class WebTaskApprovalWatcher:
                 )
 
         task.add_done_callback(_cleanup)
-        return "approved"
+        return "scheduled"
 
     async def _approve_unparsed_mac_task(self, client: Any, owner: str, chat_id: str) -> bool:
         try:
@@ -1321,21 +1326,23 @@ class WebTaskApprovalWatcher:
                 return "approved" if approved else "skipped"
             if card is None or card.chat_id != chat_id or current_account_key() != owner:
                 return "skipped"
-            if card.local_machine and mac_app_approvals_enabled():
+            if card.local_machine:
+                if not mac_app_approvals_enabled():
+                    return "skipped"
                 if self._background_mac_approvals:
                     return self._schedule_mac_approval(client, store, owner, card)
                 approved = await _approve_mac_gemini_app_card(client, store, owner, card)
                 return "approved" if approved else "skipped"
             if card.summary.kind == "google_tasks_delete" and configured_chats:
                 if chat_id in configured_chats:
-                    await _approve_google_tasks_delete(client, store, owner, card)
-                    return "approved"
+                    verified = await _approve_google_tasks_delete(client, store, owner, card)
+                    return "approved" if verified else "skipped"
                 return "skipped"
             if _card_option(card.confirmation) is not None:
-                await _approve_web_task_browser(client, store, owner, card)
-                return "approved"
-            await _approve_web_task_dom_card(client, store, owner, card)
-            return "approved"
+                verified = await _approve_web_task_browser(client, store, owner, card)
+                return "approved" if verified else "skipped"
+            verified = await _approve_web_task_dom_card(client, store, owner, card)
+            return "approved" if verified else "skipped"
         except Exception as error:
             logger.warning("Web Task approval remains unverified error_type=%s", type(error).__name__)
             return "error"
@@ -1517,6 +1524,7 @@ async def watch_web_task_approvals() -> None:
         sleep_seconds = _approval_poll_seconds()
         try:
             await await_before_deadline(initialize_client(), timeout=60)
+            scan_start = time.monotonic()
             await await_before_deadline(
                 watcher.scan(get_gemini_client(), OperationStore()),
                 timeout=_WATCHER_SCAN_TIMEOUT_SECONDS,
@@ -1527,9 +1535,13 @@ async def watch_web_task_approvals() -> None:
             if (
                 not explicit_poll
                 and isinstance(summary, dict)
-                and (summary.get("approved") or watcher.has_inflight_mac_approvals())
+                and not summary.get("errors")
+                and (summary.get("active_tasks") or summary.get("approved") or watcher.has_inflight_mac_approvals())
             ):
-                sleep_seconds = min(sleep_seconds, _ACTIVE_BURST_APPROVAL_POLL_SECONDS)
+                # Count discovery time towards the target interval. Keep a
+                # pause even after a slow pass, and never overlap scans.
+                elapsed = time.monotonic() - scan_start
+                sleep_seconds = max(1.0, _ACTIVE_BURST_APPROVAL_POLL_SECONDS - elapsed)
             elif (
                 isinstance(summary, dict)
                 and summary.get("active_tasks") == 0
