@@ -160,3 +160,55 @@ def test_mac_conversation_scope_requires_local_card_and_bound_chat(monkeypatch):
     assert w._find_mac_app_approval_button(tree, "s") == ("s:5", "允许一次")
     assert w._find_local_mac_app_approval_button(tree.replace("在此对话中允许", "始终允许"), "s") == ("s:5", "允许一次")
     assert w._find_local_mac_app_approval_button(tree.replace("在本机上", "云端"), "s") is None
+
+
+def test_metadata_outage_switches_only_scan_client(monkeypatch):
+    from gemini_web_core import client_manager
+    from gemini_web_core.services.web_context_transport import WebContextUnavailable
+    shared, private = Mock(), Mock()
+    private.init = AsyncMock()
+    manager = Mock()
+    manager.get_client.return_value = private
+    manager.reset_async = AsyncMock()
+    factory = Mock(return_value=manager)
+    monkeypatch.setattr(client_manager, "ClientManager", factory)
+    monkeypatch.setattr(w, "current_account_key", lambda: "owner")
+    watcher = Mock()
+    watcher.has_inflight_mac_approvals.return_value = False
+    watcher.scan = AsyncMock(side_effect=[WebContextUnavailable()] * 3 + [None, None, None])
+
+    async def run():
+        conn = w._ApprovalConnection()
+        for _ in range(3):
+            with pytest.raises(WebContextUnavailable):
+                await conn.scan(watcher, shared, None)
+        factory.assert_not_called()
+        await conn.scan(watcher, shared, None)
+        await conn.scan(watcher, shared, None)
+        monkeypatch.setattr(w, "current_account_key", lambda: "other")
+        await conn.scan(watcher, shared, None)
+        await conn.close()
+
+    asyncio.run(run())
+    assert [call.args[0] for call in watcher.scan.await_args_list] == [shared] * 3 + [private, private, shared]
+    private.init.assert_awaited_once_with(timeout=30, verbose=False, auto_close=False, auto_refresh=False)
+    manager.reset_async.assert_awaited_once()
+    shared.close.assert_not_called()
+
+
+def test_changed_owner_during_private_init_cannot_approve(monkeypatch):
+    from gemini_web_core import client_manager
+    from gemini_web_core.services.web_context_transport import WebContextUnavailable
+    manager = Mock()
+    manager.get_client.return_value.init = AsyncMock()
+    manager.reset_async = AsyncMock()
+    monkeypatch.setattr(client_manager, "ClientManager", lambda: manager)
+    monkeypatch.setattr(w, "current_account_key", Mock(side_effect=["a", "b"]))
+    watcher = Mock()
+    watcher.has_inflight_mac_approvals.return_value = False
+    conn = w._ApprovalConnection()
+    conn.owner, conn.failures = "a", 3
+    with pytest.raises(WebContextUnavailable):
+        asyncio.run(conn.scan(watcher, Mock(), None))
+    watcher.scan.assert_not_called()
+    manager.reset_async.assert_awaited_once()

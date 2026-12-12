@@ -27,3 +27,5 @@ By default, active Tasks target a two-second polling interval, including time sp
 The watcher checks for a new turn or resumed Task after sending a Web approval. It can repeat the check twice without sending the approval again. The `approved` list excludes unverified Web actions and queued Mac checks. Local Mac cards stay on the Gemini.app path, which requests the window title to verify the current conversation for scheduled Tasks.
 
 Set `GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true` on the watcher to prefer “Allow in this conversation” on verified permission cards with separate one-time and deny controls. This lets similar operations proceed within that conversation. The default leaves the preference off. The watcher uses the one-time option when no matching conversation grant is available. It never treats “Always allow” as conversation scope. Mac grants also require a matching conversation and a local action group in Gemini.app.
+
+After three consecutive Task metadata failures, the watcher opens a separate connection using the same account. It keeps the gateway client running and discards its private connection when the account changes or the watcher stops.

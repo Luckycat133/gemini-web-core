@@ -1516,11 +1516,68 @@ class WebTaskApprovalWatcher:
         }
 
 
+class _ApprovalConnection:
+    """Keep a failed Task-list read isolated from unrelated gateway requests."""
+
+    def __init__(self) -> None:
+        self.failures = 0
+        self.owner: str | None = None
+        self.private: Any = None
+        self.client: Any = None
+
+    async def close(self) -> None:
+        manager = self.private
+        self.private = self.client = self.owner = None
+        self.failures = 0
+        if manager is not None:
+            await manager.reset_async()
+
+    async def scan(self, watcher: WebTaskApprovalWatcher, shared: Any, store: OperationStore) -> None:
+        from ..client_manager import ClientManager
+        from .web_context_transport import WebContextUnavailable
+
+        owner = current_account_key()
+        if self.owner != owner:
+            await self.close()
+            self.owner = owner
+        if owner and self.failures >= 3 and not watcher.has_inflight_mac_approvals():
+            await self.close()
+            self.owner = owner
+            self.private = ClientManager()
+            try:
+                # Reuse the currently bound credentials. Do not run browser
+                # discovery, rotate cookies or reset the shared SDK client.
+                candidate = self.private.get_client()
+                await await_before_deadline(
+                    candidate.init(timeout=30, verbose=False, auto_close=False, auto_refresh=False), timeout=45,
+                )
+                if current_account_key() != owner:
+                    raise WebContextUnavailable("Approval account changed while reconnecting.")
+                self.client = candidate
+            except BaseException:
+                await self.close()
+                raise
+            logger.info("Web Task approval client reconnected independently")
+        try:
+            await watcher.scan(self.client if self.client is not None else shared, store)
+        except WebContextUnavailable:
+            self.failures += 1
+            raise
+        except Exception:
+            if self.private is not None:
+                await self.close()
+            self.failures = 0
+            raise
+        else:
+            self.failures = 0
+
+
 async def watch_web_task_approvals() -> None:
     from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
     from ..client_wrapper import get_gemini_client, initialize_client, recover_client_connection
 
     watcher = WebTaskApprovalWatcher(background_mac_approvals=True)
+    connection = _ApprovalConnection()
     consecutive_failures = 0
     consecutive_rate_limits = 0
     gateway_absent_checks = 0
@@ -1542,7 +1599,7 @@ async def watch_web_task_approvals() -> None:
             await await_before_deadline(initialize_client(), timeout=60)
             scan_start = time.monotonic()
             await await_before_deadline(
-                watcher.scan(get_gemini_client(), OperationStore()),
+                connection.scan(watcher, get_gemini_client(), OperationStore()),
                 timeout=_WATCHER_SCAN_TIMEOUT_SECONDS,
             )
             consecutive_failures = 0
@@ -1608,11 +1665,11 @@ async def watch_web_task_approvals() -> None:
                 # macOS TCC blocks Chrome reads until the shared cache file updates on disk.
                 should_recover = (
                     not active_busy
+                    and not is_context_hiccup
                     and not is_tcc_stale
                     and (
                         is_auth_error
-                        or (not is_context_hiccup and consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD)
-                        or (is_context_hiccup and consecutive_failures >= 5)
+                        or consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD
                     )
                 )
                 logger.warning(
@@ -1649,7 +1706,7 @@ async def watch_web_task_approvals() -> None:
                             "Mac Gemini.app auth-fallback approval failed error_type=%s",
                             type(mac_error).__name__,
                         )
-                if mac_approved > 0:
+                if mac_approved > 0 or (is_context_hiccup and connection.failures == consecutive_failures == 3):
                     sleep_seconds = _approval_poll_seconds()
                 elif is_auth_error and mac_app_approvals_enabled():
                     sleep_seconds = min(
@@ -1664,3 +1721,4 @@ async def watch_web_task_approvals() -> None:
         await asyncio.sleep(sleep_seconds)
     finally:
       watcher.cancel_inflight_mac_approvals()
+      await connection.close()
