@@ -12,7 +12,7 @@ import tempfile
 import threading
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Optional, Any, Dict, TypedDict
@@ -159,10 +159,13 @@ def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Option
     return normalized_cookies, source
 
 
-def _save_verified_browser_session_cache(cookies: Dict[str, str], source: str) -> None:
+def _save_verified_browser_session_cache(
+    cookies: Dict[str, str], source: str, *, guard: Callable[[], bool] | None = None,
+) -> bool:
     cache_path = _verified_browser_session_cache_path()
     if cache_path is None or not source.startswith("browser_") or not cookies.get("__Secure-1PSID"):
-        return
+        return False
+    temporary_path: Path | None = None
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(
@@ -174,11 +177,23 @@ def _save_verified_browser_session_cache(cookies: Dict[str, str], source: str) -
             },
             ensure_ascii=False,
         )
-        fd = os.open(cache_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd, temporary_name = tempfile.mkstemp(prefix=".cli_browser_session.", suffix=".tmp", dir=cache_path.parent)
+        temporary_path = Path(temporary_name)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if guard is not None and not guard():
+            return False
+        os.replace(temporary_path, cache_path)
+        temporary_path = None
+        return True
     except OSError:
-        pass
+        return False
+    finally:
+        if temporary_path is not None:
+            with suppress(OSError):
+                temporary_path.unlink()
 
 
 def invalidate_verified_browser_session_cache() -> None:

@@ -10,17 +10,23 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
+import math
 import os
 import random
 import re
 import string
 import time
+from pathlib import Path
 from typing import Any
 import urllib.parse
 import uuid
 
+from gemini_webapi.utils.upload_file import upload_file as _sdk_upload_file
+
 from ..constants import resolve_thinking_level_id, resolve_thinking_mode_id
+from ..infrastructure.rpc_contracts import process_session_file_attachment
 from .cleanup_scope import observe_upstream_identity
+from .resilience import parse_retry_after_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -32,10 +38,10 @@ _DEFAULT_CAPABILITY_BYTES = bytes.fromhex("04211605060810131426")
 _DEFAULT_CLIENT_FLAGS = bytes.fromhex("041b1c10130c")
 _API_KEY_RE = re.compile(r'"d2zJAe":"(AIza[0-9A-Za-z_-]{30,45})"')
 _SERVER_TOKEN_RE = re.compile(r'"PI9WOb":"([A-Za-z0-9_=-]{50,})"')
-# Hydrogen /v1/processSession is empirically verified stable up to 150 KB; Neon and Carbon
-# remain supported and opt-in via GEMINI_API_PROCESS_SESSION_MODELS=hydrogen,neon[,carbon]
-# because Google's Pro/Thinking processSession backend frequently stalls or returns canned errors.
-_DEFAULT_PS_MODELS = frozenset({"hydrogen"})
+# Prefer native Chat for every supported model. The legacy StreamGenerate path
+# can return 1095 for Neon/Carbon while the same account's processSession works.
+# Keep the explicit model allowlist override and bounded pre-emission fallback.
+_DEFAULT_PS_MODELS = frozenset({"hydrogen", "neon", "carbon"})
 _SHELL_CONFIG_TTL_SECONDS = 1800.0
 
 _MODEL_IDS: dict[str, str] = {
@@ -49,6 +55,81 @@ _SHELL_CONFIG_CACHE: dict[str, tuple[str, str | None, float]] = {}
 _API_KEY_LOCK = asyncio.Lock()
 
 PS_CONTINUATION_PREFIX = "ps:"
+
+
+@dataclass(frozen=True)
+class ProcessSessionFile:
+    reference: str
+    filename: str
+    attachment_id: str
+
+
+class ProcessSessionAttachmentError(RuntimeError):
+    """An unverified attachment must not silently use a different transport."""
+
+
+class ProcessSessionAttachmentScopeChanged(ProcessSessionAttachmentError):
+    """An upload must not continue or fall back using another account/session."""
+
+
+class ProcessSessionUncertainError(RuntimeError):
+    """An accepted turn has no verified terminal result; do not submit it again."""
+
+
+def supports_process_session_files(files: list[str]) -> bool:
+    """Only enable the ordinary text-file path verified against native Chat."""
+    return all(Path(path).suffix.lower() == ".txt" for path in files)
+
+
+async def _upload_process_session_files(
+    client: Any,
+    files: list[str],
+    *,
+    expected_account: str | None,
+    expected_session: Any,
+) -> tuple[ProcessSessionFile, ...]:
+    if not files:
+        return ()
+    if not supports_process_session_files(files):
+        raise ProcessSessionAttachmentError("Native Chat currently supports text-file attachments only.")
+    from ..infrastructure.account_identity import current_account_key
+
+    owner = expected_account
+    session = expected_session
+    push_id = getattr(client, "push_id", None)
+
+    def verify_owner() -> None:
+        if (not owner or current_account_key() != owner
+                or not getattr(client, "_running", False)
+                or client._live_client is not session
+                or hashlib.sha256(str(client.cookies.get("__Secure-1PSID", "")).encode()).hexdigest() != owner
+                or not isinstance(push_id, str) or not push_id
+                or len(push_id) > 512 or any(c.isspace() or ord(c) < 32 for c in push_id)
+                or getattr(client, "push_id", None) != push_id):
+            raise ProcessSessionAttachmentScopeChanged("Chat attachment account or client changed.")
+
+    uploaded = []
+    for path in files:
+        verify_owner()
+        try:
+            reference = await _sdk_upload_file(Path(path), client=session, push_id=push_id)
+        except Exception as error:
+            verify_owner()
+            raise ProcessSessionAttachmentError(
+                f"Chat attachment upload failed before dispatch ({type(error).__name__})."
+            ) from error
+        verify_owner()
+        if not isinstance(reference, str):
+            raise ProcessSessionAttachmentError("Chat attachment upload could not be verified.")
+        reference = reference.strip()
+        filename = Path(path).name
+        attachment_id = str(uuid.uuid4())
+        try:
+            process_session_file_attachment(reference, filename, attachment_id=attachment_id)
+        except ValueError:
+            raise ProcessSessionAttachmentError("Chat attachment upload could not be verified.") from None
+        uploaded.append(ProcessSessionFile(reference, filename, attachment_id))
+    return tuple(uploaded)
 
 
 def process_session_enabled() -> bool:
@@ -284,10 +365,19 @@ def build_init_frame(
     temporary: bool = False,
     continuation: tuple[str, str] | None = None,
     language: str = "zh-CN",
+    files: tuple[ProcessSessionFile, ...] = (),
+    recovery: tuple[str, str] | None = None,
 ) -> bytes:
+    if recovery is not None and (continuation is not None or not re.fullmatch(r"c_[0-9a-f]{16}", recovery[0])):
+        raise ValueError("Invalid native Chat recovery identity.")
     is_cont = continuation is not None
     inner = bytearray()
-    inner += pb_bytes(1, pb_bytes(1, b"") + pb_varint(2, 0) + pb_varint(7, 0))
+    query = pb_str(1, recovery[1] if recovery is not None else "") + pb_varint(2, 0) + pb_varint(7, 0)
+    for attachment in files:
+        query += pb_bytes(4, process_session_file_attachment(
+            attachment.reference, attachment.filename, attachment_id=attachment.attachment_id,
+        ))
+    inner += pb_bytes(1, query)
     inner += pb_bytes(2, pb_str(1, language))
     inner += pb_str(5, uuid.uuid4().hex)
     inner += pb_bytes(7, pb_varint(1, 0))
@@ -310,19 +400,30 @@ def build_init_frame(
     if continuation is not None:
         cont_cid, cont_token = continuation
         inner += pb_bytes(72, pb_str(1, cont_cid) + pb_str(8, cont_token))
+    elif recovery is not None:
+        inner += pb_bytes(72, pb_str(1, recovery[0]))
     inner += pb_varint(80, model_number)
     inner += pb_varint(81, thinking_level_id)
     inner += pb_varint(92, 1)
-    inner += pb_varint(97, 0 if is_cont else 1)
+    inner += pb_varint(97, 0 if is_cont or recovery is not None else 1)
     inner += pb_varint(99, 1)
+    if recovery is not None:
+        inner += pb_varint(100, 2) + pb_varint(104, 1)
 
     header_msg = pb_varint(1, 1) + pb_str(2, model_id) + pb_str(3, language) + pb_str(4, req_uuid)
     field8 = pb_bytes(5, pb_bytes(1, bytes(inner)) + pb_varint(4, 1))
     return pb_bytes(1, pb_bytes(1, header_msg) + pb_varint(2, 0) + pb_bytes(8, field8))
 
 
-def build_prompt_frame(prompt: str) -> bytes:
-    return pb_bytes(2, pb_varint(1, 1) + pb_bytes(9, pb_str(1, prompt)))
+def build_prompt_frame(prompt: str, *, files: tuple[ProcessSessionFile, ...] = ()) -> bytes:
+    query = pb_str(1, prompt)
+    if files:
+        query += pb_bytes(3, b"".join(
+            pb_bytes(3, process_session_file_attachment(
+                attachment.reference, attachment.filename, attachment_id=attachment.attachment_id,
+            )) for attachment in files
+        ))
+    return pb_bytes(2, pb_varint(1, 1) + pb_bytes(9, query))
 
 
 def build_end_frame() -> bytes:
@@ -506,21 +607,46 @@ async def stream_process_session(
     thinking_level: str = "medium",
     temporary: bool = False,
     continuation: tuple[str, str] | None = None,
-    timeout: float = 60.0,
+    timeout: float = 0.0,
     first_content_timeout: float | None = None,
+    files: list[str] | None = None,
 ) -> AsyncIterator[ProcessSessionChunk]:
     """Stream one Gemini 4 turn via /v1/processSession without triggering Task mode."""
     from curl_cffi.requests import AsyncSession
+    from curl_cffi.requests.exceptions import RequestException
     from ..client_manager import get_extra_cookies
     from ..infrastructure.account_identity import current_account_key
 
+    if math.isnan(timeout):
+        raise ValueError("Chat generation timeout must be a number.")
+    if timeout <= 0:
+        timeout = math.inf
+    started = time.monotonic()
+    attachment_owner = current_account_key()
+    attachment_session = client._live_client if files else None
     cookies = dict(get_extra_cookies() or {})
     if not cookies:
         raw_cookies = getattr(client, "cookies", None)
         if isinstance(raw_cookies, Mapping):
             cookies = {str(k): str(v) for k, v in raw_cookies.items()}
+
+    def verify_attachment_account() -> None:
+        if files and (
+            not attachment_owner or current_account_key() != attachment_owner
+            or hashlib.sha256(cookies.get("__Secure-1PSID", "").encode()).hexdigest() != attachment_owner
+        ):
+            raise ProcessSessionAttachmentScopeChanged("Chat attachment account changed during transport.")
+
     account_key = current_account_key() or "default"
-    api_key, server_token = await _ensure_shell_config(cookies, account_key)
+    try:
+        api_key, server_token = await _ensure_shell_config(cookies, account_key)
+    except Exception:
+        verify_attachment_account()
+        raise
+    verify_attachment_account()
+    uploaded_files = await _upload_process_session_files(
+        client, files or [], expected_account=attachment_owner, expected_session=attachment_session,
+    )
     auth_header = compute_sapisidhash_header(cookies)
 
     model_id = _resolve_model_id(client, model)
@@ -576,37 +702,86 @@ async def stream_process_session(
     best_text = ""
     best_thoughts = ""
     identity_reported = False
+    server_cid_observed = False
 
     queue: asyncio.Queue[ProcessSessionChunk | BaseException | None] = asyncio.Queue()
+    prompt_submitted = False
+    terminal_observed = False
+    prompt_ready = asyncio.Event()
+    generation_deadline = math.inf
+    channel_valid = False
+    sid_failure: RuntimeError | None = None
+    recovered_cid: str | None = None
+    recovered_rid: str | None = None
+    recovered_rcid: str | None = None
+    recovery_identity_confirmed = False
 
     async with AsyncSession(cookies=cookies, impersonate="chrome") as session:
+        async def post_checked(*args: Any, **kwargs: Any) -> Any:
+            verify_attachment_account()
+            try:
+                response = await session.post(*args, **kwargs)
+            except Exception:
+                verify_attachment_account()
+                raise
+            verify_attachment_account()
+            return response
+
+        async def post_prompt(*args: Any, **kwargs: Any) -> Any:
+            nonlocal prompt_submitted
+            # The server may accept a POST even if its HTTP response is lost.
+            # Observe this SID instead of dispatching another generation.
+            prompt_submitted = True
+            logger.info(
+                "process_session prompt_dispatch request=%s model=%s thinking=%s continuation=%d files=%d",
+                req_uuid, model, thinking_level, int(continuation is not None), len(uploaded_files),
+            )
+            try:
+                response = await post_checked(*args, **kwargs)
+            except RequestException as error:
+                verify_attachment_account()
+                logger.warning("process_session prompt_response_missing request=%s code=%d", req_uuid, error.code)
+                return None
+            if response.status_code >= 500 or response.status_code == 408:
+                logger.warning("process_session prompt_response_uncertain request=%s status=%d", req_uuid, response.status_code)
+                return None
+            return response
+
+        async def handshake(network_timeout: float) -> tuple[str, str]:
+            # Refresh authentication timing while keeping the original request,
+            # model and temporary-Chat headers across a WebChannel replacement.
+            headers_param = "\r\n".join([
+                f"Authorization:{compute_sapisidhash_header(cookies)}", *http_headers_param.split("\r\n")[1:],
+            ])
+            response = await post_checked(
+                PROCESS_SESSION_URL,
+                params={
+                    "VER": "8", "RID": str(rid_counter), "CVER": "22",
+                    "X-HTTP-Session-Id": "gsessionid", "$httpHeaders": headers_param,
+                    "zx": _rand_zx(), "t": "1",
+                },
+                data="count=0",
+                headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
+                timeout=network_timeout,
+            )
+            if response.status_code != 200:
+                _SHELL_CONFIG_CACHE.pop(account_key, None)
+                raise RuntimeError(f"processSession handshake failed (HTTP {response.status_code})")
+            new_gsessionid = str(response.headers.get("x-http-session-id") or "")
+            new_sid = ""
+            batches, _ = drain_webchannel_batches(response.text)
+            for batch in batches:
+                for item in batch:
+                    if (isinstance(item, list) and len(item) >= 2 and isinstance(item[1], list)
+                            and len(item[1]) >= 2 and item[1][0] == "c" and isinstance(item[1][1], str)):
+                        new_sid = item[1][1]
+            if not new_gsessionid or not new_sid:
+                raise RuntimeError("processSession handshake missing gsessionid or SID")
+            return new_gsessionid, new_sid
+
         # 1. Handshake
-        r1 = await session.post(
-            PROCESS_SESSION_URL,
-            params={
-                "VER": "8",
-                "RID": str(rid_counter),
-                "CVER": "22",
-                "X-HTTP-Session-Id": "gsessionid",
-                "$httpHeaders": http_headers_param,
-                "zx": _rand_zx(),
-                "t": "1",
-            },
-            data="count=0",
-            headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
-            timeout=min(20.0, timeout),
-        )
-        if r1.status_code != 200:
-            _SHELL_CONFIG_CACHE.pop(account_key, None)
-            raise RuntimeError(f"processSession handshake failed (HTTP {r1.status_code})")
-        gsessionid = str(r1.headers.get("x-http-session-id") or "")
-        batches, _ = drain_webchannel_batches(r1.text)
-        for batch in batches:
-            for item in batch:
-                if isinstance(item, list) and len(item) >= 2 and isinstance(item[1], list) and item[1] and item[1][0] == "c":
-                    sid = str(item[1][1])
-        if not gsessionid or not sid:
-            raise RuntimeError("processSession handshake missing gsessionid or SID")
+        gsessionid, sid = await handshake(min(20.0, timeout))
+        channel_valid = True
 
         # 2. Send InitProto (ofs=0)
         init_b64 = base64.b64encode(
@@ -617,138 +792,18 @@ async def stream_process_session(
                 req_uuid=req_uuid,
                 temporary=temporary,
                 continuation=continuation,
+                files=uploaded_files,
             )
         ).decode("ascii")
+        prompt_b64 = base64.b64encode(build_prompt_frame(prompt, files=uploaded_files)).decode("ascii")
+        init_payload = {"count": "1", "ofs": "0", "req0___data__": init_b64}
+        if uploaded_files:
+            # Native Chat binds attachments to both frames and submits them together.
+            init_payload.update({"count": "2", "req1___data__": prompt_b64})
         rid_counter += 1
-        r2 = await session.post(
-            PROCESS_SESSION_URL,
-            params={
-                "VER": "8",
-                "gsessionid": gsessionid,
-                "SID": sid,
-                "RID": str(rid_counter),
-                "AID": "0",
-                "zx": _rand_zx(),
-                "t": "1",
-            },
-            data=urllib.parse.urlencode({"count": "1", "ofs": "0", "req0___data__": init_b64}),
-            headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
-            timeout=min(20.0, timeout),
-        )
-        if r2.status_code != 200:
-            raise RuntimeError(f"processSession init failed (HTTP {r2.status_code})")
-
-        reader_deadline = time.monotonic() + timeout + 10.0
-
-        async def _reader() -> None:
-            nonlocal last_seq, cid, r_id, rcid, cont_token, best_text, best_thoughts, identity_reported
-            try:
-                # Google WebChannel VER=8 rotates idle GET long-poll connections every ~60s
-                # with a clean HTTP 200 EOF. Re-poll with AID=last_seq until explicit close,
-                # __sm__, continuation_token, or total deadline so long Neon/Carbon turns finish.
-                while True:
-                    remaining = reader_deadline - time.monotonic()
-                    if remaining <= 0:
-                        await queue.put(asyncio.TimeoutError("processSession GET stream timed out"))
-                        return
-                    buf = ""
-                    saw_any_batch = False
-                    async with session.stream(
-                        "GET",
-                        PROCESS_SESSION_URL,
-                        params={
-                            "VER": "8",
-                            "gsessionid": gsessionid,
-                            "SID": sid,
-                            "RID": "rpc",
-                            "AID": str(last_seq),
-                            "CI": "0",
-                            "TYPE": "xmlhttp",
-                            "zx": _rand_zx(),
-                            "t": "1",
-                        },
-                        headers=common_headers,
-                        timeout=min(75.0, max(10.0, remaining)),
-                    ) as resp:
-                        if resp.status_code != 200:
-                            await queue.put(RuntimeError(f"processSession GET stream failed (HTTP {resp.status_code})"))
-                            return
-                        async for raw_chunk in resp.aiter_content():
-                            if not raw_chunk:
-                                continue
-                            buf += raw_chunk.decode("utf-8", errors="replace")
-                            parsed_batches, buf = drain_webchannel_batches(buf)
-                            for batch in parsed_batches:
-                                saw_any_batch = True
-                                for item in batch:
-                                    if not (isinstance(item, list) and len(item) >= 2):
-                                        continue
-                                    if isinstance(item[0], int):
-                                        last_seq = max(last_seq, item[0])
-                                    payload = item[1]
-                                    if payload == ["close"]:
-                                        await queue.put(None)
-                                        return
-                                    if isinstance(payload, dict) and "__sm__" in payload:
-                                        status_blob = json.dumps(payload["__sm__"], ensure_ascii=False)
-                                        if '"error"' in status_blob:
-                                            await queue.put(RuntimeError(f"processSession upstream error: {status_blob[:240]}"))
-                                            return
-                                        await queue.put(None)
-                                        return
-                                    if isinstance(payload, list) and payload and isinstance(payload[0], str) and len(payload[0]) > 8:
-                                        b64 = payload[0]
-                                        try:
-                                            raw_pb = base64.b64decode(b64 + "=" * (-len(b64) % 4))
-                                        except Exception:
-                                            continue
-                                        frame = parse_process_session_frame(raw_pb)
-                                        if frame.cid:
-                                            cid = frame.cid
-                                        if frame.rid:
-                                            r_id = frame.rid
-                                        if frame.rcid:
-                                            rcid = frame.rcid
-                                        if frame.text:
-                                            best_text = frame.text
-                                        if frame.thoughts:
-                                            best_thoughts = frame.thoughts
-                                        if frame.continuation_token:
-                                            cont_token = frame.continuation_token
-                                        if cid and not identity_reported:
-                                            identity_reported = True
-                                            observe_upstream_identity(
-                                                ProcessSessionChunk(cid=cid, rid=r_id, rcid=rcid, continuation_token=cont_token)
-                                            )
-                                        if frame.text or frame.thoughts or frame.is_final_candidate or frame.continuation_token:
-                                            chunk = ProcessSessionChunk(
-                                                text=best_text,
-                                                thoughts=best_thoughts,
-                                                cid=cid,
-                                                rid=r_id,
-                                                rcid=rcid,
-                                                continuation_token=cont_token,
-                                                is_final=bool(frame.continuation_token),
-                                            )
-                                            await queue.put(chunk)
-                                        if frame.continuation_token:
-                                            await queue.put(None)
-                                            return
-                    if not saw_any_batch:
-                        await queue.put(None)
-                        return
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                await queue.put(exc)
-
-        reader_task = asyncio.create_task(_reader())
+        reader_task: asyncio.Task[None] | None = None
         try:
-            await asyncio.sleep(0.05)
-            # 3. Send PromptProto (ofs=1)
-            prompt_b64 = base64.b64encode(build_prompt_frame(prompt)).decode("ascii")
-            rid_counter += 1
-            r3 = await session.post(
+            r2 = await (post_prompt if uploaded_files else post_checked)(
                 PROCESS_SESSION_URL,
                 params={
                     "VER": "8",
@@ -759,15 +814,311 @@ async def stream_process_session(
                     "zx": _rand_zx(),
                     "t": "1",
                 },
-                data=urllib.parse.urlencode({"count": "1", "ofs": "1", "req0___data__": prompt_b64}),
+                data=urllib.parse.urlencode(init_payload),
                 headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
                 timeout=min(20.0, timeout),
             )
-            if r3.status_code != 200:
-                raise RuntimeError(f"processSession prompt send failed (HTTP {r3.status_code})")
+            if r2 is not None and r2.status_code != 200:
+                raise RuntimeError(f"processSession init failed (HTTP {r2.status_code})")
+
+            reader_deadline = time.monotonic() + timeout + 10.0
+
+            async def _reader() -> None:
+                nonlocal last_seq, cid, r_id, rcid, cont_token, best_text, best_thoughts, identity_reported, terminal_observed
+                nonlocal server_cid_observed
+                nonlocal sid_failure, channel_valid, recovered_cid, recovered_rid, recovered_rcid, recovery_identity_confirmed
+                poll_failures = 0
+                recovery_attempted = False
+
+                def verify_recovery_owner() -> None:
+                    if recovered_cid is not None and (
+                        not attachment_owner or current_account_key() != attachment_owner
+                        or hashlib.sha256(cookies.get("__Secure-1PSID", "").encode()).hexdigest() != attachment_owner
+                    ):
+                        assert sid_failure is not None
+                        raise sid_failure
+
+                async def recover_channel(original_error: RuntimeError) -> None:
+                    nonlocal recovery_attempted, sid, gsessionid, rid_counter, last_seq, channel_valid
+                    nonlocal recovered_cid, recovered_rid, recovered_rcid, recovery_identity_confirmed
+                    await prompt_ready.wait()
+                    if (recovery_attempted or not prompt_submitted or not server_cid_observed or uploaded_files
+                            or not isinstance(cid, str) or not re.fullmatch(r"c_[0-9a-f]{16}", cid)):
+                        raise original_error
+
+                    def verify_owner() -> None:
+                        if (not attachment_owner or current_account_key() != attachment_owner
+                                or hashlib.sha256(cookies.get("__Secure-1PSID", "").encode()).hexdigest() != attachment_owner):
+                            raise original_error
+
+                    def network_timeout() -> float:
+                        remaining = generation_deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise original_error
+                        return min(20.0, remaining)
+
+                    verify_owner()
+                    recovery_attempted = True
+                    recovered_cid, recovered_rid, recovered_rcid = cid, r_id, rcid
+                    try:
+                        rid_counter += 1
+                        new_gsessionid, new_sid = await handshake(network_timeout())
+                        verify_owner()
+                        gsessionid, sid, last_seq = new_gsessionid, new_sid, 0
+                        channel_valid = True
+                        resume = build_init_frame(
+                            model_id=model_id, model_number=model_number, thinking_level_id=level_id,
+                            req_uuid=req_uuid, temporary=temporary, recovery=(recovered_cid, prompt),
+                        )
+                        rid_counter += 1
+                        verify_owner()
+                        response = await post_checked(
+                            PROCESS_SESSION_URL,
+                            params={"VER": "8", "gsessionid": gsessionid, "SID": sid,
+                                    "RID": str(rid_counter), "AID": "0", "zx": _rand_zx(), "t": "1"},
+                            data=urllib.parse.urlencode({
+                                "count": "2", "ofs": "0", "req0___data__": base64.b64encode(resume).decode("ascii"),
+                                "req1___data__": prompt_b64,
+                            }),
+                            headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
+                            timeout=network_timeout(),
+                        )
+                        verify_owner()
+                        if response.status_code != 200:
+                            raise original_error
+                        recovery_identity_confirmed = False
+                        logger.info("process_session sid_recovered request=%s model=%s", req_uuid, model)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        if error is original_error:
+                            raise
+                        raise original_error from error
+
+                async def retry_poll(retry_after: str | None = None) -> None:
+                    nonlocal poll_failures
+                    poll_failures += 1
+                    delay = min(15.0, 0.5 * 2 ** min(poll_failures - 1, 5))
+                    server_delay = parse_retry_after_seconds(retry_after, now=time.time())
+                    if server_delay is not None:
+                        delay = max(delay, server_delay)
+                    await asyncio.sleep(delay)
+
+                try:
+                    # Google WebChannel VER=8 rotates idle GET long-poll connections every ~60s
+                    # with a clean HTTP 200 EOF. Re-poll with AID=last_seq until explicit close,
+                    # __sm__, continuation_token, or total deadline so long Neon/Carbon turns finish.
+                    while True:
+                        verify_attachment_account()
+                        verify_recovery_owner()
+                        remaining = reader_deadline - time.monotonic()
+                        if remaining <= 0:
+                            await queue.put(asyncio.TimeoutError("processSession GET stream timed out"))
+                            return
+                        buf = ""
+                        saw_progress = False
+                        try:
+                            async with session.stream(
+                                "GET",
+                                PROCESS_SESSION_URL,
+                                params={
+                                    "VER": "8",
+                                    "gsessionid": gsessionid,
+                                    "SID": sid,
+                                    "RID": "rpc",
+                                    "AID": str(last_seq),
+                                    "CI": "0",
+                                    "TYPE": "xmlhttp",
+                                    "zx": _rand_zx(),
+                                    "t": "1",
+                                },
+                                headers=common_headers,
+                                timeout=min(75.0, max(10.0, remaining)),
+                            ) as resp:
+                                verify_attachment_account()
+                                verify_recovery_owner()
+                                if resp.status_code == 400:
+                                    channel_valid = False
+                                    if sid_failure is None:
+                                        sid_failure = RuntimeError("processSession GET stream failed (HTTP 400)")
+                                    await recover_channel(sid_failure)
+                                    continue
+                                if resp.status_code in {408, 429, 500, 502, 503, 504}:
+                                    logger.warning(
+                                        "process_session poll_retry request=%s status=%d aid=%d",
+                                        req_uuid, resp.status_code, last_seq,
+                                    )
+                                    await retry_poll(resp.headers.get("Retry-After"))
+                                    continue
+                                if resp.status_code != 200:
+                                    await queue.put(RuntimeError(f"processSession GET stream failed (HTTP {resp.status_code})"))
+                                    return
+                                async for raw_chunk in resp.aiter_content():
+                                    verify_attachment_account()
+                                    verify_recovery_owner()
+                                    if not raw_chunk:
+                                        continue
+                                    buf += raw_chunk.decode("utf-8", errors="replace")
+                                    parsed_batches, buf = drain_webchannel_batches(buf)
+                                    for batch in parsed_batches:
+                                        for item in batch:
+                                            if not (isinstance(item, list) and len(item) >= 2):
+                                                continue
+                                            sequence = item[0] if isinstance(item[0], int) else None
+                                            if sequence is not None and sequence <= last_seq:
+                                                continue
+                                            payload = item[1]
+                                            if payload == ["close"]:
+                                                await queue.put(None)
+                                                return
+                                            if isinstance(payload, dict) and "__sm__" in payload:
+                                                if recovered_cid is not None and not recovery_identity_confirmed:
+                                                    assert sid_failure is not None
+                                                    raise sid_failure
+                                                terminal_observed = True
+                                                status_blob = json.dumps(payload["__sm__"], ensure_ascii=False)
+                                                if '"error"' in status_blob:
+                                                    await queue.put(RuntimeError(f"processSession upstream error: {status_blob[:240]}"))
+                                                    return
+                                                await queue.put(None)
+                                                return
+                                            if isinstance(payload, list) and payload and isinstance(payload[0], str) and len(payload[0]) > 8:
+                                                b64 = payload[0]
+                                                try:
+                                                    raw_pb = base64.b64decode(b64 + "=" * (-len(b64) % 4))
+                                                except Exception:
+                                                    continue
+                                                frame = parse_process_session_frame(raw_pb)
+                                                if recovered_cid is not None:
+                                                    if ((frame.cid is not None and frame.cid != recovered_cid)
+                                                            or (frame.rid is not None and recovered_rid is not None
+                                                                and frame.rid != recovered_rid)
+                                                            or (frame.rcid is not None and recovered_rcid is not None
+                                                                and frame.rcid != recovered_rcid)):
+                                                        if frame.cid and frame.cid != recovered_cid:
+                                                            observe_upstream_identity(ProcessSessionChunk(cid=frame.cid, rid=frame.rid))
+                                                        assert sid_failure is not None
+                                                        raise sid_failure
+                                                    if frame.cid == recovered_cid:
+                                                        recovery_identity_confirmed = True
+                                                    if not recovery_identity_confirmed and (frame.text or frame.thoughts or frame.continuation_token):
+                                                        assert sid_failure is not None
+                                                        raise sid_failure
+                                                    if frame.rid is not None:
+                                                        recovered_rid = frame.rid
+                                                    if frame.rcid is not None:
+                                                        recovered_rcid = frame.rcid
+                                                    for previous, incoming in ((best_text, frame.text), (best_thoughts, frame.thoughts)):
+                                                        if previous and incoming and (
+                                                            not (incoming.startswith(previous) or previous.startswith(incoming))
+                                                            or (frame.continuation_token and len(incoming) < len(previous))
+                                                        ):
+                                                            assert sid_failure is not None
+                                                            raise sid_failure
+                                                # Acknowledge only a decoded frame, not partial bytes.
+                                                if sequence is not None:
+                                                    last_seq = sequence
+                                                    saw_progress = True
+                                                    poll_failures = 0
+                                                if frame.cid:
+                                                    cid = frame.cid
+                                                    server_cid_observed = True
+                                                if frame.rid:
+                                                    r_id = frame.rid
+                                                if frame.rcid:
+                                                    rcid = frame.rcid
+                                                prior_content = (best_text, best_thoughts)
+                                                if frame.text and not (recovered_cid is not None and best_text.startswith(frame.text)):
+                                                    best_text = frame.text
+                                                if frame.thoughts and not (recovered_cid is not None and best_thoughts.startswith(frame.thoughts)):
+                                                    best_thoughts = frame.thoughts
+                                                if frame.continuation_token:
+                                                    cont_token = frame.continuation_token
+                                                if cid and not identity_reported:
+                                                    identity_reported = True
+                                                    logger.info("process_session identity request=%s model=%s cid=%s", req_uuid, model, cid)
+                                                    observe_upstream_identity(
+                                                        ProcessSessionChunk(cid=cid, rid=r_id, rcid=rcid, continuation_token=cont_token)
+                                                    )
+                                                emit = bool(frame.text or frame.thoughts or frame.is_final_candidate or frame.continuation_token)
+                                                if recovered_cid is not None:
+                                                    emit = prior_content != (best_text, best_thoughts) or bool(frame.continuation_token)
+                                                if emit:
+                                                    chunk = ProcessSessionChunk(
+                                                        text=best_text,
+                                                        thoughts=best_thoughts,
+                                                        cid=cid,
+                                                        rid=r_id,
+                                                        rcid=rcid,
+                                                        continuation_token=cont_token,
+                                                        is_final=bool(frame.continuation_token),
+                                                    )
+                                                    await queue.put(chunk)
+                                                if frame.continuation_token:
+                                                    terminal_observed = True
+                                                    await queue.put(None)
+                                                    return
+                                            elif sequence is not None:
+                                                last_seq = sequence
+                                                saw_progress = True
+                                                poll_failures = 0
+                                verify_attachment_account()
+                                verify_recovery_owner()
+                            verify_attachment_account()
+                            verify_recovery_owner()
+                        except RequestException as error:
+                            verify_attachment_account()
+                            # GET observes the accepted turn. Reconnect the same SID/AID;
+                            # neither a poll timeout nor a reset justifies a new Prompt.
+                            if int(error.code) not in {18, 28, 52, 55, 56, 92}:
+                                raise
+                            logger.warning(
+                                "process_session poll_reconnect request=%s code=%d aid=%d",
+                                req_uuid, error.code, last_seq,
+                            )
+                            await retry_poll()
+                            continue
+                        if not saw_progress:
+                            # A successful empty poll/partial batch does not close the turn.
+                            # Only an explicit close, terminal status, or continuation does.
+                            await retry_poll()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    try:
+                        verify_attachment_account()
+                    except ProcessSessionAttachmentScopeChanged as scope_error:
+                        await queue.put(scope_error)
+                    else:
+                        await queue.put(exc)
+
+            reader_task = asyncio.create_task(_reader())
+            await asyncio.sleep(0.05)
+            # 3. Send PromptProto (ofs=1)
+            if not uploaded_files:
+                rid_counter += 1
+                r3 = await post_prompt(
+                    PROCESS_SESSION_URL,
+                    params={
+                        "VER": "8",
+                        "gsessionid": gsessionid,
+                        "SID": sid,
+                        "RID": str(rid_counter),
+                        "AID": "0",
+                        "zx": _rand_zx(),
+                        "t": "1",
+                    },
+                    data=urllib.parse.urlencode({"count": "1", "ofs": "1", "req0___data__": prompt_b64}),
+                    headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
+                    timeout=min(20.0, timeout),
+                )
+                if r3 is not None and r3.status_code != 200:
+                    raise RuntimeError(f"processSession prompt send failed (HTTP {r3.status_code})")
 
             now_mono = time.monotonic()
             deadline = now_mono + timeout
+            generation_deadline = deadline
+            prompt_ready.set()
             first_deadline = (
                 min(deadline, now_mono + first_content_timeout)
                 if first_content_timeout is not None and first_content_timeout > 0
@@ -785,7 +1136,10 @@ async def stream_process_session(
                     )
                     raise asyncio.TimeoutError(msg)
                 try:
-                    item = await asyncio.wait_for(queue.get(), timeout=remaining)
+                    item = (
+                        await queue.get() if math.isinf(remaining)
+                        else await asyncio.wait_for(queue.get(), timeout=remaining)
+                    )
                 except asyncio.TimeoutError as exc:
                     msg = (
                         "processSession response timed out"
@@ -798,48 +1152,49 @@ async def stream_process_session(
                 if isinstance(item, BaseException):
                     raise item
                 if item.text or item.thoughts:
+                    if not emitted_any_content:
+                        logger.info("process_session first_content request=%s elapsed_ms=%d", req_uuid, (time.monotonic() - started) * 1000)
                     emitted_any_content = True
                 yield item
+            if not terminal_observed:
+                raise ProcessSessionUncertainError("processSession response ended before verified completion")
             if not emitted_any_content:
                 raise RuntimeError("processSession stream completed without output")
+            logger.info("process_session completed request=%s elapsed_ms=%d", req_uuid, (time.monotonic() - started) * 1000)
+        except asyncio.CancelledError as error:
+            if prompt_submitted and not terminal_observed:
+                setattr(error, "process_session_uncertain", True)
+                setattr(error, "process_session_cid", cid)
+            raise
+        except Exception as error:
+            if sid_failure is not None and not terminal_observed and not isinstance(error, ProcessSessionAttachmentError):
+                raise ProcessSessionUncertainError(str(sid_failure)) from error
+            if prompt_submitted and not terminal_observed and not isinstance(error, (ProcessSessionAttachmentError, ProcessSessionUncertainError)):
+                raise ProcessSessionUncertainError(str(error)) from error
+            raise
         finally:
-            if not reader_task.done():
+            if reader_task is not None and not reader_task.done():
                 reader_task.cancel()
                 with suppress(asyncio.CancelledError, Exception):
                     await asyncio.wait_for(reader_task, timeout=1.0)
-            with suppress(Exception):
-                rid_counter += 1
-                await session.post(
-                    PROCESS_SESSION_URL,
-                    params={
-                        "VER": "8",
-                        "gsessionid": gsessionid,
-                        "SID": sid,
-                        "RID": str(rid_counter),
-                        "AID": str(last_seq),
-                        "zx": _rand_zx(),
-                        "t": "1",
-                    },
-                    data=urllib.parse.urlencode({
-                        "count": "1",
-                        "ofs": "2",
-                        "req0___data__": base64.b64encode(build_end_frame()).decode("ascii"),
-                    }),
-                    headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
-                    timeout=3.0,
-                )
-            with suppress(Exception):
-                rid_counter += 1
-                await session.post(
-                    PROCESS_SESSION_URL,
-                    params={
-                        "VER": "8",
-                        "gsessionid": gsessionid,
-                        "SID": sid,
-                        "RID": str(rid_counter),
-                        "TYPE": "terminate",
-                        "zx": _rand_zx(),
-                    },
-                    headers={**common_headers, "Content-Type": "text/plain;charset=UTF-8"},
-                    timeout=3.0,
-                )
+            # Closing an observation must not cancel an accepted generation
+            # whose terminal outcome remains unknown, including after recovery.
+            if channel_valid and (terminal_observed or not prompt_submitted):
+                for terminate in (False, True):
+                    with suppress(Exception):
+                        rid_counter += 1
+                        params = {"VER": "8", "gsessionid": gsessionid, "SID": sid,
+                                  "RID": str(rid_counter), "zx": _rand_zx()}
+                        options: dict[str, Any] = {"params": params, "timeout": 3.0}
+                        if terminate:
+                            params["TYPE"] = "terminate"
+                            content_type = "text/plain;charset=UTF-8"
+                        else:
+                            params.update({"AID": str(last_seq), "t": "1"})
+                            content_type = "application/x-www-form-urlencoded"
+                            options["data"] = urllib.parse.urlencode({
+                                "count": "1", "ofs": "2",
+                                "req0___data__": base64.b64encode(build_end_frame()).decode("ascii"),
+                            })
+                        options["headers"] = {**common_headers, "Content-Type": content_type}
+                        await session.post(PROCESS_SESSION_URL, **options)

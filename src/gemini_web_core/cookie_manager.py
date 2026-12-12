@@ -925,6 +925,7 @@ class CookieManager:
         extra_cookies: Optional[Dict[str, str]] = None,
         notify: bool = True,
         guard: Optional[Callable[[], bool]] = None,
+        expected_psid: Optional[str] = None,
     ) -> bool:
         """
         更新 Cookie
@@ -938,6 +939,8 @@ class CookieManager:
             是否更新成功
         """
         with self._lock:
+            if expected_psid is not None and self._cookie_data is not None and self._cookie_data.psid != expected_psid:
+                return False
             if guard is not None and not guard():
                 return False
             if not psid:

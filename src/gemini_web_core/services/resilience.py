@@ -220,6 +220,25 @@ def persist_client_quota_snapshot(client: Any, *, account_key: str | None = None
     return snapshot
 
 
+def parse_retry_after_seconds(raw: object, *, now: float) -> int | None:
+    """Parse a complete Retry-After delay without shortening the server's wait."""
+    try:
+        raw_value = str(raw).strip()
+        if raw_value.isascii() and raw_value.isdecimal():
+            seconds = int(raw_value)
+        else:
+            retry_at = parsedate_to_datetime(raw_value)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            seconds = math.ceil(retry_at.timestamp() - now)
+        if seconds > 0:
+            _format_local_iso(now + seconds)
+            return seconds
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    return None
+
+
 def _retry_after_header_seconds(error: BaseException | None, now: float) -> int | None:
     if error is None:
         return None
@@ -227,23 +246,10 @@ def _retry_after_header_seconds(error: BaseException | None, now: float) -> int 
     if not isinstance(headers, Mapping):
         return None
     for key in ("Retry-After", "retry-after"):
-        raw = headers.get(key)
-        if raw is None:
-            continue
-        try:
-            raw_value = str(raw).strip()
-            if raw_value.isascii() and raw_value.isdecimal():
-                seconds = int(raw_value)
-            else:
-                retry_at = parsedate_to_datetime(raw_value)
-                if retry_at.tzinfo is None:
-                    retry_at = retry_at.replace(tzinfo=timezone.utc)
-                seconds = math.ceil(retry_at.timestamp() - now)
-            if seconds > 0:
-                _format_local_iso(now + seconds)
+        if key in headers:
+            seconds = parse_retry_after_seconds(headers[key], now=now)
+            if seconds is not None:
                 return seconds
-        except (ValueError, TypeError, OverflowError, OSError):
-            continue
     return None
 
 

@@ -192,6 +192,45 @@ def _proto_bytes(field: int, value: bytes) -> bytes:
     return _varint_bytes((field << 3) | 2) + _varint_bytes(len(value)) + value
 
 
+def process_session_file_attachment(
+    upload_reference: str, filename: str, *, attachment_id: str, upload_type: int = 1, mime_type: str = "text/plain",
+) -> bytes:
+    """Encode one ordinary File shared by ProcessSession Init and Prompt.
+
+    SDK multipart uploads use type 1 (controlled Carbon 276167-byte marker read
+    on 2026-12-11). Native browser resumable uploads use type 3 (Neon 110055-byte
+    capture): identical File bytes and UUID occur in Init Query field 4 and
+    Prompt field 2.9.3.3, batched together. This is not the Notebook oneof.
+    """
+    if (not isinstance(upload_reference, str) or len(upload_reference) > 8192
+            or not re.fullmatch(r"/contrib_service/[A-Za-z0-9/_-]+", upload_reference)):
+        raise ValueError("Invalid ProcessSession upload reference.")
+    if (not isinstance(filename, str) or not filename.strip() or len(filename) > 256
+            or filename == "." or ".." in filename or "/" in filename or "\\" in filename
+            or any(not character.isprintable() for character in filename)):
+        raise ValueError("Invalid ProcessSession attachment filename.")
+    if (not isinstance(attachment_id, str)
+            or not re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", attachment_id)):
+        raise ValueError("Invalid ProcessSession attachment ID.")
+    if type(upload_type) is not int or upload_type not in {1, 3}:
+        raise ValueError("Invalid ProcessSession attachment upload type.")
+    if (not isinstance(mime_type, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*", mime_type)):
+        raise ValueError("Invalid ProcessSession attachment MIME type.")
+
+    uploaded_file = (
+        _proto_bytes(1, upload_reference.encode("utf-8"))
+        + _varint_bytes(2 << 3) + _varint_bytes(upload_type)
+        + _proto_bytes(4, mime_type.encode("ascii"))
+        + _proto_bytes(5, attachment_id.encode("ascii"))
+    )
+    return (
+        _proto_bytes(1, uploaded_file)
+        + _proto_bytes(2, filename.encode("utf-8"))
+        + _proto_bytes(9, _varint_bytes(1 << 3) + _varint_bytes(0))
+    )
+
+
 def notebook_file_reference(notebook_id: str, title: str) -> str:
     """Public picker File builder, independently byte-matched to the Web request.
 
