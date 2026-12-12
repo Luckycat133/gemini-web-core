@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from typing import Any
 
 _MAX_CHOICES = 20
@@ -35,6 +36,35 @@ def _permission_label(value: str) -> str:
     return " ".join(value.casefold().replace("’", "'").split())
 
 
+CONVERSATION_ALLOW = frozenset({"在此对话中允许", "在此對話中允許", "allow in this conversation", "allow in this chat"})
+ALLOW_ONCE = frozenset({"允许一次", "允許一次", "allow once"})
+
+
+def prefer_conversation_allow() -> bool:
+    return os.getenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _conversation_grant(card: dict[str, Any], options: list[Any], replies: list[Any]) -> dict[str, str] | None:
+    """Only the observed conversation/once/deny triplet can grant conversation scope."""
+    if len(options) != 3 or card.get("requires_option_id") is not False:
+        return None
+    ids: set[str] = set()
+    for slot, (option, reply, labels) in enumerate(
+        zip(options, replies, (CONVERSATION_ALLOW, ALLOW_ONCE, _BROWSER_DENY), strict=True), start=6,
+    ):
+        if not isinstance(option, dict) or not isinstance(reply, dict):
+            return None
+        label, oid = option.get("label"), option.get("input_option_id")
+        if (not isinstance(label, str) or _permission_label(label) not in labels
+                or not isinstance(oid, str) or not oid or oid in ids
+                or option.get("prompt") != label or reply.get("prompt") != label
+                or reply.get("input_option_id") != oid or reply.get("action_path") != [slot, 0]
+                or reply.get("action_choice_id") is not None or reply.get("subagent_conversation_id") is not None):
+            return None
+        ids.add(oid)
+    return {"input_option_id": options[0]["input_option_id"], "prompt": options[0]["prompt"]}
+
+
 def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
     """Select the safest affirmative action from any verified interactive confirmation card."""
     browser_choice = one_time_browser_option(turn)
@@ -54,6 +84,12 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
     if not isinstance(replies, list) or len(replies) != len(options):
         return None
 
+    scoped = prefer_conversation_allow()
+    if scoped:
+        grant = _conversation_grant(card, options, replies)
+        if grant is not None:
+            return grant
+
     non_deny: list[tuple[dict[str, Any], dict[str, Any], str]] = []
     saw_deny = False
     for option, reply in zip(options, replies, strict=True):
@@ -66,6 +102,8 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
             continue
         if label in _CARD_DENY_LABELS:
             saw_deny = True
+            continue
+        if label in CONVERSATION_ALLOW or (scoped and label in _BROWSER_ALWAYS_ALLOW):
             continue
         non_deny.append((option, reply, label))
 

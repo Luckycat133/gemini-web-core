@@ -113,3 +113,50 @@ def test_targeted_mac_scan_requests_window_and_checks_title(monkeypatch):
     assert "AXWindow" in read.await_args.args[1]["query"]
     read.return_value["tree_markdown"] = tree.replace("Gemini - Example", "Gemini - Other")
     assert asyncio.run(w._query_mac_approval_button(1, 2, chat_id="c_t")) is None
+
+
+def _permission_turn(first="在此对话中允许"):
+    from gemini_web_core.infrastructure.task_confirmation import parse_confirmation_replies
+    card = [None] * 13
+    for slot, label in enumerate((first, "允许一次", "不允许"), start=6):
+        card[slot] = [[label, [None, None, None, label]]]
+    return parse_confirmation_replies(card, chat_id="c_t", response_id="r_one", candidate_id="rc_one")
+
+
+def test_scoped_grant_is_opt_in_and_bound_to_native_reply(monkeypatch):
+    turn = _permission_turn()
+    monkeypatch.delenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", raising=False)
+    assert w._card_option(turn)["prompt"] == "允许一次"
+    monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "true")
+    assert w._card_option(turn) == {
+        "input_option_id": turn["input_options"][0]["input_option_id"], "prompt": "在此对话中允许",
+    }
+    assert w._card_option(_permission_turn("始终允许"))["prompt"] == "允许一次"
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("action_choice_id", "other"), ("action_path", [6, 1]), ("subagent_conversation_id", "c_other"),
+    ("prompt", "始终允许"), ("input_option_id", "unknown"),
+])
+def test_mismatched_scoped_action_never_grants_conversation(monkeypatch, field, value):
+    monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "1")
+    turn = _permission_turn()
+    turn["input_card"]["replies"][0][field] = value
+    assert w._card_option(turn)["prompt"] == "允许一次"
+
+
+def test_mac_conversation_scope_requires_local_card_and_bound_chat(monkeypatch):
+    monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "true")
+    tree = """- [1] AXWindow "Gemini - Example"
+  - [2] AXButton (Example) [id=sidebar.conversation.c_t, press]
+  - [3] AXGroup (要运行 在本机上)
+    - [4] AXButton (在此对话中允许) [press]
+    - [5] AXButton (允许一次) [press]
+    - [6] AXButton (不允许) [press]"""
+    read = AsyncMock(return_value={"snapshot_id": "s", "tree_markdown": tree})
+    monkeypatch.setattr(w, "_run_cua_tool", read)
+    assert asyncio.run(w._query_mac_approval_button(1, 2, chat_id="c_t")) == ("s:4", "在此对话中允许")
+    assert asyncio.run(w._query_mac_approval_button(1, 2, chat_id="c_other")) is None
+    assert w._find_mac_app_approval_button(tree, "s") == ("s:5", "允许一次")
+    assert w._find_local_mac_app_approval_button(tree.replace("在此对话中允许", "始终允许"), "s") == ("s:5", "允许一次")
+    assert w._find_local_mac_app_approval_button(tree.replace("在本机上", "云端"), "s") is None

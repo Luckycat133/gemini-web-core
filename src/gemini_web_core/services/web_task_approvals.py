@@ -25,9 +25,12 @@ from ..infrastructure.account_identity import current_account_key
 from ..infrastructure.macos_ax import native_macos_ax_available, run_native_ax_tool
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.task_confirmation import (
+    ALLOW_ONCE,
+    CONVERSATION_ALLOW,
     native_confirmation_card,
     one_time_browser_option,
     parse_confirmation_replies,
+    prefer_conversation_allow,
     select_auto_approve_option,
 )
 from ..infrastructure.task_approval_browser import run_task_approval_browser
@@ -101,6 +104,7 @@ _AX_SHORTCUT_SUFFIX_RE = re.compile(
 )
 _AX_DELETE_GROUP_RE = re.compile(r"AXGroup\s+\([^)]*(?:删除|delete)[^)]*\)", re.IGNORECASE)
 _MAC_APPROVAL_QUERY = (
+    "在此对话中允许|在此對話中允許|Allow in this conversation|Allow in this chat|"
     "tab_stop_允许|tab_stop_取消|tab_stop_不允许|tab_stop_拒绝|"
     "tab_stop_Allow|tab_stop_Cancel|tab_stop_Deny|"
     "允许一次|始终允许|Allow once|Always allow|允许|取消|不允许|Allow|Cancel|Deny"
@@ -281,10 +285,7 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
         if mac_app_approvals_enabled():
             notice = TaskPendingApproval("local_machine", "Approve in Mac Gemini app", "local_app_required", url)
         else:
-            state_label = "auto_approval_available" if auto_enabled else "native_review_required"
-            notice = TaskPendingApproval(
-                "local_machine", "Auto-approve local machine confirmation card", state_label, url
-            )
+            notice = TaskPendingApproval("local_machine", "Review in Mac Gemini app", "native_review_required", url)
     elif one_time_browser_option(confirmation) is not None:
         notice = TaskPendingApproval("browser", "Allow browser use for this step", "browser_grant_available", url)
     elif (len(native) > 2 and native[1] == "Google Tasks" and isinstance(native[2], str)
@@ -611,6 +612,7 @@ def _find_mac_app_approval_button(
     snapshot_id: str,
     *,
     allow_delete_group: bool = False,
+    bound_local_group: bool = False,
 ) -> tuple[str, str] | None:
     """Return (element_token, label) when a paired Allow + Cancel/Deny card is present."""
     if not allow_delete_group and _AX_DELETE_GROUP_RE.search(tree_markdown):
@@ -618,6 +620,13 @@ def _find_mac_app_approval_button(
     buttons = _parse_ax_buttons(tree_markdown)
     if not any(lbl in _MAC_DENY_LABELS for _, lbl in buttons):
         return None
+    if prefer_conversation_allow():
+        scoped = [(row, label) for row, label in buttons if label in CONVERSATION_ALLOW]
+        once = [(row, label) for row, label in buttons if label in ALLOW_ONCE]
+        if bound_local_group and len(buttons) == 3 and len(scoped) == len(once) == 1:
+            row, label = scoped[0]
+            return f"{snapshot_id}:{row}", label
+        buttons = [(row, label) for row, label in buttons if label not in {"always allow", "始终允许", "一律允許"}]
     for priority_group in _MAC_AFFIRM_PRIORITY:
         matches = [(row, lbl) for row, lbl in buttons if lbl in priority_group]
         if matches:
@@ -691,7 +700,7 @@ def _find_local_mac_app_approval_button(tree: str, snapshot_id: str) -> tuple[st
     for chunks in groups.values():
         group = "\n".join(chunks)
         if _LOCAL_MACHINE_CARD_RE.search(group):
-            found = _find_mac_app_approval_button(group, snapshot_id) or found
+            found = _find_mac_app_approval_button(group, snapshot_id, bound_local_group=True) or found
     return found
 
 
@@ -844,6 +853,10 @@ async def _approve_mac_gemini_app_card_locked(
             else None
         )
         matching_sidebar = [(r, cid, lbl) for r, cid, lbl in sidebar_rows if cid == card.chat_id]
+        if (prefer_conversation_allow() and orig_title and len(matching_sidebar) == 1
+                and _mac_sidebar_title_matches(matching_sidebar[0][2], orig_title)
+                and isinstance(snap, str) and isinstance(tree, str) and not state.get("truncated")):
+            visible_button = _find_local_mac_app_approval_button(tree, snap) or visible_button
         card_in_sidebar_but_not_current = bool(
             matching_sidebar
             and orig_title
@@ -924,7 +937,10 @@ async def _approve_mac_gemini_app_card_locked(
                     if switched_from is None:
                         switched_from = orig_title
                     await asyncio.sleep(0.8)
-                    found = await _query_mac_approval_button(pid, wid)
+                    if prefer_conversation_allow() and cid == card.chat_id:
+                        found = await _query_mac_approval_button(pid, wid, chat_id=card.chat_id)
+                    else:
+                        found = await _query_mac_approval_button(pid, wid)
                     if found:
                         break
 
