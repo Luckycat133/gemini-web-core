@@ -10,6 +10,13 @@ import hashlib
 import json
 from typing import Any
 
+from gemini_auto_approver.approver import (
+    ALLOW_ONCE,
+    CONVERSATION_ALLOW,
+    LOCAL_MACHINE_CARD_RE,
+    prefer_conversation_allow_enabled as prefer_conversation_allow,
+)
+
 _MAX_CHOICES = 20
 _MAX_BUTTONS = 50
 _BROWSER_PERMISSION_TITLES = frozenset({"browser", "browser permission", "浏览器", "浏览器权限", "瀏覽器", "瀏覽器權限"})
@@ -35,6 +42,40 @@ def _permission_label(value: str) -> str:
     return " ".join(value.casefold().replace("’", "'").split())
 
 
+def is_local_machine_card(native: list[Any]) -> bool:
+    """Detect cards executed by the Mac Gemini.app local bridge rather than cloud MCP."""
+    for idx in (1, 2):
+        if len(native) > idx and isinstance(native[idx], str) and LOCAL_MACHINE_CARD_RE.search(native[idx]):
+            return True
+    details = native[11] if len(native) > 11 else None
+    if isinstance(details, list):
+        for item in details:
+            if isinstance(item, list) and item and item[0] == "terminal":
+                return True
+    return False
+
+
+def _conversation_grant(card: dict[str, Any], options: list[Any], replies: list[Any]) -> dict[str, str] | None:
+    """Only the observed conversation/once/deny triplet can grant conversation scope."""
+    if len(options) != 3 or card.get("requires_option_id") is not False:
+        return None
+    ids: set[str] = set()
+    for slot, (option, reply, labels) in enumerate(
+        zip(options, replies, (CONVERSATION_ALLOW, ALLOW_ONCE, _BROWSER_DENY), strict=True), start=6,
+    ):
+        if not isinstance(option, dict) or not isinstance(reply, dict):
+            return None
+        label, oid = option.get("label"), option.get("input_option_id")
+        if (not isinstance(label, str) or _permission_label(label) not in labels
+                or not isinstance(oid, str) or not oid or oid in ids
+                or option.get("prompt") != label or reply.get("prompt") != label
+                or reply.get("input_option_id") != oid or reply.get("action_path") != [slot, 0]
+                or reply.get("action_choice_id") is not None or reply.get("subagent_conversation_id") is not None):
+            return None
+        ids.add(oid)
+    return {"input_option_id": options[0]["input_option_id"], "prompt": options[0]["prompt"]}
+
+
 def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
     """Select the safest affirmative action from any verified interactive confirmation card."""
     browser_choice = one_time_browser_option(turn)
@@ -45,6 +86,7 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
     if (
         not isinstance(card, dict)
         or card.get("unsupported")
+        or card.get("local_machine") is True
         or card.get("browser_permission_card") is True
         or not isinstance(options, list)
         or not options
@@ -53,6 +95,12 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
     replies = card.get("replies")
     if not isinstance(replies, list) or len(replies) != len(options):
         return None
+
+    scoped = prefer_conversation_allow()
+    if scoped:
+        grant = _conversation_grant(card, options, replies)
+        if grant is not None:
+            return grant
 
     non_deny: list[tuple[dict[str, Any], dict[str, Any], str]] = []
     saw_deny = False
@@ -66,6 +114,8 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
             continue
         if label in _CARD_DENY_LABELS:
             saw_deny = True
+            continue
+        if label in CONVERSATION_ALLOW or (scoped and label in _BROWSER_ALWAYS_ALLOW):
             continue
         non_deny.append((option, reply, label))
 
@@ -92,7 +142,8 @@ def one_time_browser_option(turn: dict[str, Any]) -> dict[str, str] | None:
     """Select the native one-step browser grant in a verified confirmation card."""
     card = turn.get("input_card")
     options = turn.get("input_options")
-    if (not isinstance(card, dict) or card.get("unsupported") or card.get("browser_permission_card") is not True
+    if (not isinstance(card, dict) or card.get("unsupported") or card.get("local_machine") is True
+            or card.get("browser_permission_card") is not True
             or not isinstance(options, list) or len(options) not in (2, 3)):
         return None
     replies = card.get("replies")
@@ -189,6 +240,8 @@ def parse_confirmation_replies(card: list[Any], *, chat_id: str, response_id: st
     replies: list[dict[str, Any]] = []
     choices = _field(card, 13)
     context: dict[str, Any] = {"requires_option_id": bool(choices), "replies": replies}
+    if is_local_machine_card(card):
+        context["local_machine"] = True
     title = _field(card, 1)
     if isinstance(title, str) and _permission_label(title) in _BROWSER_PERMISSION_TITLES:
         context["browser_permission_card"] = True
