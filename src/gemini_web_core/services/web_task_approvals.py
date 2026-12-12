@@ -34,10 +34,13 @@ from ..infrastructure.task_approval_browser import run_task_approval_browser
 from ..infrastructure.task_setup import parse_app_setup_card
 from .deadlines import await_before_deadline
 from .model_policy import model_policy_family, model_policy_scope
-from .task_inputs import task_auto_approve_enabled
 from .web_context_transport import fetch_recent_task_turns, fetch_task_metadata_page, fetch_task_progress_turn
 
 logger = logging.getLogger(__name__)
+
+
+def task_auto_approve_enabled() -> bool:
+    return os.environ.get("GEMINI_TASK_AUTO_APPROVE", "true").strip().lower() not in {"false", "0", "no", "off"}
 _TASK_CHAT_ID = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
 _DELETE_RULES_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
 _SUBAGENT_PARENT_SCAN_LIMIT = 20

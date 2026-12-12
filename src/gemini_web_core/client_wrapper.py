@@ -509,6 +509,22 @@ async def _drain_due_cleanup() -> None:
         logger.warning("Deferred cleanup could not run error_type=%s", type(error).__name__)
 
 
+_maintenance_hooks: list[Any] = []
+_shutdown_hooks: list[Any] = []
+
+
+def register_maintenance_hook(hook: Any) -> None:
+    """Register an optional async/sync maintenance callback invoked during server_lifespan."""
+    if hook not in _maintenance_hooks:
+        _maintenance_hooks.append(hook)
+
+
+def register_shutdown_hook(hook: Any) -> None:
+    """Register an optional async/sync shutdown callback invoked during server_lifespan teardown."""
+    if hook not in _shutdown_hooks:
+        _shutdown_hooks.append(hook)
+
+
 def _parent_process_gone(initial_ppid: int) -> bool:
     """Return True when a POSIX stdio MCP server has been reparented after parent exit."""
     if os.name != "posix" or initial_ppid <= 1 or os.environ.get("PYTEST_CURRENT_TEST"):
@@ -534,16 +550,10 @@ async def server_lifespan(_server: Any):
                 os.kill(os.getpid(), signal.SIGTERM)
                 return
             try:
-                try:
-                    from .infrastructure.operation_store import OperationStore
-                    from .services.background import maintain_background_operations, repair_operation_cleanup
-                except ImportError:
-                    pass
-                else:
-                    await maintain_background_operations()
-                    repair_operation_cleanup(
-                        OperationStore(), _cleanup_manager.get_cleanup_observation, schedule_remote_chat_cleanup,
-                    )
+                for hook in tuple(_maintenance_hooks):
+                    outcome = hook()
+                    if inspect.isawaitable(outcome):
+                        await outcome
                 await _drain_due_cleanup()
             except Exception as error:
                 logger.warning("Cleanup queue remains unverified error_type=%s", type(error).__name__)
@@ -573,13 +583,12 @@ async def server_lifespan(_server: Any):
                 if approval_watch is not None:
                     with suppress(asyncio.CancelledError):
                         await _await_shutdown_step(approval_watch, deadline)
-                if asyncio.get_running_loop().time() < deadline:
-                    try:
-                        from .services.task_browser_sessions import close_task_browser_sessions
-                    except ImportError:
-                        pass
-                    else:
-                        await _await_shutdown_step(close_task_browser_sessions(), deadline)
+                for hook in tuple(_shutdown_hooks):
+                    if asyncio.get_running_loop().time() >= deadline:
+                        break
+                    outcome = hook()
+                    if inspect.isawaitable(outcome):
+                        await _await_shutdown_step(outcome, deadline)
                 if asyncio.get_running_loop().time() < deadline:
                     await _await_shutdown_step(
                         _lifecycle_service.reset_all(delete_callback=delete_remote_chat_result), deadline,
