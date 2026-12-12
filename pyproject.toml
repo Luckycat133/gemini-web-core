@@ -31,7 +31,7 @@ where = ["src"]
 include = ["gemini_web_core*"]
 
 [tool.setuptools.package-data]
-gemini_web_core = ["data/*.js"]
+gemini_web_core = ["py.typed", "data/*.js"]
 
 [tool.ruff]
 line-length = 120
