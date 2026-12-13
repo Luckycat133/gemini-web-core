@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-13)
+
+- Proactively trigger the installed macOS on-demand browser cookie refresh helper in the background once the verified session cache exceeds 45 minutes (`GEMINI_BROWSER_PROACTIVE_REFRESH_SECONDS`, default `2700`, `0` disables), preventing silent `__Secure-1PSIDTS` expiry from breaking remote cleanup and Web Task approvals while `/v1/processSession` stays active.
+
 ## 0.1.4 (2026-12-13)
 
 - Default `GEMINI_API_PS_NOOP_STALL_SECONDS` to `0` (disabled / uncapped, opt-in) so deep slow Neon/Carbon thinking turns are never prematurely aborted; refresh `_DEFAULT_BUILD_LABEL` fallback to `boq_gemini-web-uiserver_20261212.10_p0` and allow up to `1.5s` for `GET` stream readiness before sending `POST prompt`.

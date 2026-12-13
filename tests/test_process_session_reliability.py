@@ -140,3 +140,44 @@ def test_stream_text_accumulator_deduplicates_cumulative_revisions():
     second = acc.consume(SimpleNamespace(text="Hello world, this is a streamed suffix!"))
     assert first == "Hello world, this is a streamed prefix."
     assert second == "suffix!"
+
+
+def test_proactive_browser_cookie_refresh_schedules_once_and_respects_suppression(monkeypatch):
+    import time
+    from gemini_web_core import client_manager as cm
+    from gemini_web_core.services import browser_cookie_refresh as bcr
+
+    monkeypatch.setenv("GEMINI_PSID", "proactive-psid")
+    monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
+    monkeypatch.delenv("GEMINI_BROWSER_PROACTIVE_REFRESH_SECONDS", raising=False)
+    assert cm._proactive_browser_refresh_seconds() == 2700.0
+
+    calls: list[str] = []
+
+    async def fake_refresh(expected_psid: str):
+        calls.append(expected_psid)
+        return None
+
+    monkeypatch.setattr(cm, "COOKIE_MANAGER_AVAILABLE", True)
+    monkeypatch.setattr(cm, "get_cookie_manager", lambda: SimpleNamespace(get_cookie=lambda: SimpleNamespace(source="browser_chrome:Default")))
+    monkeypatch.setattr(bcr, "_installed_on_demand_helper", lambda: bcr.browser_cookie_refresh_allowed())
+    monkeypatch.setattr(bcr, "refresh_browser_cookies_on_demand", fake_refresh)
+
+    old_mtime_ns = int((time.time() - 3600.0) * 1_000_000_000)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        mgr = cm.ClientManager()
+        # Background metadata observation must NOT trigger proactive refresh
+        with bcr.without_browser_cookie_refresh():
+            mgr._maybe_schedule_proactive_browser_refresh(loop, (old_mtime_ns, 3300))
+        await asyncio.sleep(0)
+        assert calls == []
+        # Foreground call triggers exactly once and debounces subsequent calls
+        mgr._maybe_schedule_proactive_browser_refresh(loop, (old_mtime_ns, 3300))
+        mgr._maybe_schedule_proactive_browser_refresh(loop, (old_mtime_ns, 3300))
+        assert mgr._proactive_refresh_task is not None
+        await mgr._proactive_refresh_task
+        assert calls == ["proactive-psid"]
+
+    asyncio.run(run())

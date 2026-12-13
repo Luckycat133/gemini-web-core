@@ -109,6 +109,18 @@ def _verified_browser_session_cache_path() -> Optional[Path]:
     return cache_dir / _VERIFIED_BROWSER_SESSION_FILENAME
 
 
+def _proactive_browser_refresh_seconds() -> float:
+    """Proactively wake the macOS on-demand cookie helper before ~60m __Secure-1PSIDTS expiry (0 disables)."""
+    raw = os.environ.get("GEMINI_BROWSER_PROACTIVE_REFRESH_SECONDS", "").strip()
+    if not raw:
+        return 2700.0
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return 2700.0
+    return max(0.0, parsed) if math.isfinite(parsed) else 2700.0
+
+
 def _verified_browser_session_cache_stat() -> Optional[tuple[int, int]]:
     cache_path = _verified_browser_session_cache_path()
     if cache_path is None:
@@ -366,6 +378,8 @@ class ClientManager:
         self._loaded_cache_sig: str | None = None
         self._loaded_cache_stat: tuple[int, int] | None = None
         self._rejected_stale_cache_sig: str | None = None
+        self._proactive_refresh_retry_at = 0.0
+        self._proactive_refresh_task: Optional[asyncio.Task[None]] = None
         self._auth_retry_failure: tuple[str | None, str | None] | None = None
         self._auth_retry_at = 0.0
         self._auth_retry_inputs: tuple[int, str, str | None] | None = None
@@ -626,6 +640,7 @@ class ClientManager:
                                     self._initialized = False
                                     need_auth_restore = True
                         if not need_auth_restore:
+                            self._maybe_schedule_proactive_browser_refresh(loop, disk_stat)
                             return client
                 if need_closed_reset:
                     pass
@@ -662,6 +677,51 @@ class ClientManager:
                     retried_background_auth = True
                     continue
                 raise
+
+    def _maybe_schedule_proactive_browser_refresh(
+        self, loop: asyncio.AbstractEventLoop, disk_stat: Optional[tuple[int, int]],
+    ) -> None:
+        """Wake the macOS on-demand helper before __Secure-1PSIDTS silently expires under processSession-only traffic."""
+        if disk_stat is None or not COOKIE_MANAGER_AVAILABLE or not browser_cookie_auto_load_enabled():
+            return
+        max_age = _proactive_browser_refresh_seconds()
+        if max_age <= 0:
+            return
+        cache_age = time.time() - (disk_stat[0] / 1_000_000_000.0)
+        if cache_age < max_age:
+            return
+        now = time.monotonic()
+        if now < self._proactive_refresh_retry_at:
+            return
+        if self._proactive_refresh_task is not None and not self._proactive_refresh_task.done():
+            return
+        bound_psid = os.environ.get("GEMINI_PSID", "")
+        if not bound_psid:
+            return
+        try:
+            cookie_info = get_cookie_manager().get_cookie()
+            cookie_source = str(getattr(cookie_info, "source", "") or "")
+        except Exception:
+            cookie_source = ""
+        if not cookie_source.startswith(("browser_", "browser_worker")):
+            return
+        from .services.browser_cookie_refresh import _installed_on_demand_helper
+        if not _installed_on_demand_helper():
+            return
+        self._proactive_refresh_retry_at = now + 600.0
+        self._proactive_refresh_task = loop.create_task(
+            self._run_proactive_browser_refresh(bound_psid),
+            name="gemini-proactive-browser-refresh",
+        )
+
+    async def _run_proactive_browser_refresh(self, expected_psid: str) -> None:
+        from .services.browser_cookie_refresh import refresh_browser_cookies_on_demand
+        try:
+            refreshed = await refresh_browser_cookies_on_demand(expected_psid)
+            if refreshed is not None:
+                logger.info("Proactive browser cookie refresh completed source=%s", refreshed.source)
+        except Exception as error:
+            logger.debug("Proactive browser cookie refresh skipped error_type=%s", type(error).__name__)
 
     async def _initialize_generation(self, client: Any, generation: int, *, restore_auth: bool = False) -> Any:
         """Initialize one client generation without publishing stale state."""
