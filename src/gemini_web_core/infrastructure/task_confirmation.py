@@ -112,6 +112,7 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
         return None
 
     non_deny: list[tuple[dict[str, Any], dict[str, Any], str]] = []
+    saw_deny = False
     for option, reply in zip(options, replies, strict=True):
         if not isinstance(option, dict) or not isinstance(reply, dict):
             continue
@@ -121,6 +122,7 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
         if not isinstance(opt_id, str) or not opt_id or not isinstance(prompt, str) or not prompt:
             continue
         if label in _CARD_DENY_LABELS:
+            saw_deny = True
             continue
         if label in CONVERSATION_ALLOW or label in _PERSISTENT_LABELS:
             continue
@@ -140,7 +142,15 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
             chosen = matches[0][0]
             return {"input_option_id": chosen["input_option_id"], "prompt": chosen["prompt"]}
 
-    # A deny button does not prove that an unknown alternative is safe.
+    # A deny button by itself is not evidence of scope. Restrict the
+    # existing generic fallback to an exact, bound, single-use reply.
+    if saw_deny and card.get("requires_option_id") is True and len(options) == 2 and len(non_deny) == 1:
+        option, reply, _ = non_deny[0]
+        if (reply.get("action_path") == [7, 0]
+                and reply.get("input_option_id") == option["input_option_id"]
+                and reply.get("prompt") == option["prompt"]
+                and _permission_label(option["prompt"]) in _BROWSER_ALLOW_ONCE):
+            return {"input_option_id": option["input_option_id"], "prompt": option["prompt"]}
     return None
 
 
