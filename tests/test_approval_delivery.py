@@ -131,7 +131,7 @@ def test_scoped_grant_is_opt_in_and_bound_to_native_reply(monkeypatch):
     assert w._card_option(turn) == {
         "input_option_id": turn["input_options"][0]["input_option_id"], "prompt": "在此对话中允许",
     }
-    assert w._card_option(_permission_turn("始终允许"))["prompt"] == "允许一次"
+    assert w._card_option(_permission_turn("始终允许"))["prompt"] == "始终允许"
 
 
 @pytest.mark.parametrize(("field", "value"), [
@@ -158,7 +158,7 @@ def test_mac_conversation_scope_requires_local_card_and_bound_chat(monkeypatch):
     assert asyncio.run(w._query_mac_approval_button(1, 2, chat_id="c_t")) == ("s:4", "在此对话中允许")
     assert asyncio.run(w._query_mac_approval_button(1, 2, chat_id="c_other")) is None
     assert w._find_mac_app_approval_button(tree, "s") == ("s:5", "允许一次")
-    assert w._find_local_mac_app_approval_button(tree.replace("在此对话中允许", "始终允许"), "s") == ("s:5", "允许一次")
+    assert w._find_local_mac_app_approval_button(tree.replace("在此对话中允许", "始终允许"), "s") == ("s:4", "始终允许")
     assert w._find_local_mac_app_approval_button(tree.replace("在本机上", "云端"), "s") is None
 
 

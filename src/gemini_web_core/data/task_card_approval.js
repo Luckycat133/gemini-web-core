@@ -24,15 +24,16 @@ async ({taskId, responseId}) => {
         "不允许", "拒绝", "取消", "否", "不允許", "拒絕",
     ]);
     const preferredLabels = [
-        "允许一次", "allow once",
+        "始终允许", "always allow", "一律允許",
+        "在此对话中允许", "在此對話中允許", "allow in this conversation", "allow in this chat",
         "允许", "allow",
+        "允许一次", "allow once",
         "确认", "confirm",
         "继续", "continue", "proceed",
         "批准", "approve",
         "同意", "accept", "agree",
         "确定", "ok", "yes", "是",
         "执行", "run", "submit", "提交", "authorize", "授权",
-        "始终允许", "always allow", "一律允許",
     ];
 
     function scrollToLatest() {

@@ -109,6 +109,17 @@ def _verified_browser_session_cache_path() -> Optional[Path]:
     return cache_dir / _VERIFIED_BROWSER_SESSION_FILENAME
 
 
+def _verified_browser_session_cache_stat() -> Optional[tuple[int, int]]:
+    cache_path = _verified_browser_session_cache_path()
+    if cache_path is None:
+        return None
+    try:
+        st = cache_path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
 def _verified_browser_session_cache_signature() -> Optional[str]:
     cache_path = _verified_browser_session_cache_path()
     if cache_path is None:
@@ -353,6 +364,7 @@ class ClientManager:
         self._rate_limit_reset_timestamp = 0.0
         self.browser_auth_reason: str | None = None
         self._loaded_cache_sig: str | None = None
+        self._loaded_cache_stat: tuple[int, int] | None = None
         self._rejected_stale_cache_sig: str | None = None
         self._auth_retry_failure: tuple[str | None, str | None] | None = None
         self._auth_retry_at = 0.0
@@ -551,6 +563,7 @@ class ClientManager:
         loop = asyncio.get_running_loop()
         retried_closed_reset = False
         retried_background_auth = False
+        retried_browser_reload = False
 
         while True:
             self._check_auth_retry()
@@ -586,7 +599,34 @@ class ClientManager:
                         retried_closed_reset = True
                         need_closed_reset = True
                     else:
-                        return client
+                        disk_stat = _verified_browser_session_cache_stat()
+                        if (
+                            not retried_browser_reload
+                            and disk_stat is not None
+                            and disk_stat != self._loaded_cache_stat
+                            and COOKIE_MANAGER_AVAILABLE
+                            and browser_cookie_auto_load_enabled()
+                        ):
+                            disk_sig = _verified_browser_session_cache_signature()
+                            self._loaded_cache_stat = disk_stat
+                            if (
+                                disk_sig is not None
+                                and disk_sig != self._loaded_cache_sig
+                                and disk_sig != self._rejected_stale_cache_sig
+                            ):
+                                disk_cached = _load_verified_browser_session_cache(allow_stale=True)
+                                bound_psid = os.environ.get("GEMINI_PSID", "")
+                                if (
+                                    disk_cached is not None
+                                    and bound_psid
+                                    and disk_cached[0].get("__Secure-1PSID") == bound_psid
+                                    and disk_cached[0].get("__Secure-1PSIDTS", "") != os.environ.get("GEMINI_PSIDTS", "")
+                                ):
+                                    retried_browser_reload = True
+                                    self._initialized = False
+                                    need_auth_restore = True
+                        if not need_auth_restore:
+                            return client
                 if need_closed_reset:
                     pass
                 else:
@@ -695,6 +735,7 @@ class ClientManager:
             self.browser_auth_reason = None
             self._browser_retry_at = 0.0
             self._rejected_stale_cache_sig = None
+            self._loaded_cache_stat = _verified_browser_session_cache_stat()
             logger.info("✅ GeminiClient 初始化完成！")
             return client
         except ClientAuthenticationRequired as error:
@@ -762,7 +803,7 @@ class ClientManager:
                     and (published_payload is None or cached == published_payload)
                     and _verified_browser_session_cache_signature() == disk_sig)
 
-        disk_cached = _load_verified_browser_session_cache()
+        disk_cached = _load_verified_browser_session_cache(allow_stale=True)
         if disk_cached is not None:
             disk_cookies, disk_source = disk_cached
             disk_psid = disk_cookies.get("__Secure-1PSID", "")

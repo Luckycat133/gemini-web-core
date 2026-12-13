@@ -28,13 +28,13 @@ _CARD_DENY_LABELS = frozenset({
     "不允许", "拒绝", "取消", "否", "不允許", "拒絕", "跳过", "跳過", "略过", "略過", "停止",
 })
 _CARD_AFFIRM_PRIORITY = (
-    frozenset({"allow once", "允许一次", "允許一次"}),
+    _BROWSER_ALWAYS_ALLOW,
     frozenset({"allow", "允许", "允許"}),
+    frozenset({"allow once", "允许一次", "允許一次"}),
     frozenset({"confirm", "确认", "確認", "确定", "確定"}),
     frozenset({"continue", "proceed", "继续", "繼續"}),
     frozenset({"approve", "批准", "同意", "accept"}),
     frozenset({"yes", "ok", "run", "submit", "authorize", "grant", "delete", "send", "create", "update", "是", "执行", "授权", "提交"}),
-    _BROWSER_ALWAYS_ALLOW,
 )
 
 
@@ -96,12 +96,6 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
     if not isinstance(replies, list) or len(replies) != len(options):
         return None
 
-    scoped = prefer_conversation_allow()
-    if scoped:
-        grant = _conversation_grant(card, options, replies)
-        if grant is not None:
-            return grant
-
     non_deny: list[tuple[dict[str, Any], dict[str, Any], str]] = []
     saw_deny = False
     for option, reply in zip(options, replies, strict=True):
@@ -115,9 +109,19 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
         if label in _CARD_DENY_LABELS:
             saw_deny = True
             continue
-        if label in CONVERSATION_ALLOW or (scoped and label in _BROWSER_ALWAYS_ALLOW):
+        if label in CONVERSATION_ALLOW:
             continue
         non_deny.append((option, reply, label))
+
+    always_matches = [entry for entry in non_deny if entry[2] in _BROWSER_ALWAYS_ALLOW]
+    if always_matches:
+        chosen = always_matches[0][0]
+        return {"input_option_id": chosen["input_option_id"], "prompt": chosen["prompt"]}
+
+    if prefer_conversation_allow():
+        grant = _conversation_grant(card, options, replies)
+        if grant is not None:
+            return grant
 
     if not non_deny:
         return None
@@ -176,7 +180,8 @@ def one_time_browser_option(turn: dict[str, Any]) -> dict[str, str] | None:
         return None
     if any(len({option[key] for option in options}) != len(options) for key in ("input_option_id", "prompt")):
         return None
-    return {"input_option_id": options[-2]["input_option_id"], "prompt": options[-2]["prompt"]}
+    chosen = options[0] if len(options) == 3 else options[-2]
+    return {"input_option_id": chosen["input_option_id"], "prompt": chosen["prompt"]}
 
 
 def _field(value: list[Any], index: int) -> Any:

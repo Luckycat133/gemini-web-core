@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 PROCESS_SESSION_URL = "https://geminiweb-pa.clients6.google.com/v1/processSession"
 GEMINI_ORIGIN = "https://gemini.google.com"
-_DEFAULT_BUILD_LABEL = "boq_gemini-web-uiserver_20261204.08_p0"
+_DEFAULT_BUILD_LABEL = "boq_gemini-web-uiserver_20261212.10_p0"
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _DEFAULT_CAPABILITY_BYTES = bytes.fromhex("04211605060810131426")
 _DEFAULT_CLIENT_FLAGS = bytes.fromhex("041b1c10130c")
@@ -107,6 +107,12 @@ async def _upload_process_session_files(
                 or len(push_id) > 512 or any(c.isspace() or ord(c) < 32 for c in push_id)
                 or getattr(client, "push_id", None) != push_id):
             raise ProcessSessionAttachmentScopeChanged("Chat attachment account or client changed.")
+        try:
+            from gemini_webapi.constants import AccountStatus
+        except ImportError:
+            AccountStatus = None  # type: ignore[assignment]
+        if AccountStatus is not None and getattr(client, "account_status", None) == AccountStatus.UNAUTHENTICATED:
+            raise ProcessSessionAttachmentError("Chat attachment upload requires an authenticated Gemini session.")
 
     uploaded = []
     for path in files:
@@ -464,6 +470,18 @@ def drain_webchannel_batches(buffer: str) -> tuple[list[list[Any]], str]:
     return batches, ""
 
 
+def _noop_stall_timeout_seconds() -> float:
+    """Optional watchdog to abort silent ['noop']-only stalls (0 disables by default so slow turns never cut off)."""
+    raw = os.environ.get("GEMINI_API_PS_NOOP_STALL_SECONDS", "").strip()
+    if not raw:
+        return 0.0
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return 0.0
+    return max(0.0, parsed) if math.isfinite(parsed) else 0.0
+
+
 @dataclass
 class ProcessSessionFrame:
     cid: str | None = None
@@ -473,6 +491,7 @@ class ProcessSessionFrame:
     thoughts: str = ""
     continuation_token: str | None = None
     is_final_candidate: bool = False
+    has_status_update: bool = False
 
 
 def parse_process_session_frame(raw_pb: bytes) -> ProcessSessionFrame:
@@ -513,6 +532,8 @@ def parse_process_session_frame(raw_pb: bytes) -> ProcessSessionFrame:
                                         frame.text = text
                                     if thoughts:
                                         frame.thoughts = thoughts
+                                elif fc == 7 and bc:
+                                    frame.has_status_update = True
                                 elif fc == 26 and bc:
                                     frame.continuation_token = bytes(bc).decode("utf-8", errors="replace")
     return frame
@@ -708,6 +729,8 @@ async def stream_process_session(
     prompt_submitted = False
     terminal_observed = False
     prompt_ready = asyncio.Event()
+    get_connected = asyncio.Event()
+    noop_stall_seconds = _noop_stall_timeout_seconds()
     generation_deadline = math.inf
     channel_valid = False
     sid_failure: RuntimeError | None = None
@@ -939,6 +962,8 @@ async def stream_process_session(
                     # Google WebChannel VER=8 rotates idle GET long-poll connections every ~60s
                     # with a clean HTTP 200 EOF. Re-poll with AID=last_seq until explicit close,
                     # __sm__, continuation_token, or total deadline so long Neon/Carbon turns finish.
+                    noop_streak = 0
+                    noop_started: float | None = None
                     while True:
                         verify_attachment_account()
                         verify_recovery_owner()
@@ -984,6 +1009,7 @@ async def stream_process_session(
                                 if resp.status_code != 200:
                                     await queue.put(RuntimeError(f"processSession GET stream failed (HTTP {resp.status_code})"))
                                     return
+                                get_connected.set()
                                 async for raw_chunk in resp.aiter_content():
                                     verify_attachment_account()
                                     verify_recovery_owner()
@@ -1071,6 +1097,9 @@ async def stream_process_session(
                                                     observe_upstream_identity(
                                                         ProcessSessionChunk(cid=cid, rid=r_id, rcid=rcid, continuation_token=cont_token)
                                                     )
+                                                if frame.text or frame.thoughts or frame.has_status_update or frame.is_final_candidate or frame.continuation_token:
+                                                    noop_streak = 0
+                                                    noop_started = None
                                                 emit = bool(frame.text or frame.thoughts or frame.is_final_candidate or frame.continuation_token)
                                                 if recovered_cid is not None:
                                                     emit = prior_content != (best_text, best_thoughts) or bool(frame.continuation_token)
@@ -1093,6 +1122,26 @@ async def stream_process_session(
                                                 last_seq = sequence
                                                 saw_progress = True
                                                 poll_failures = 0
+                                                if payload == ["noop"]:
+                                                    noop_streak += 1
+                                                    if noop_started is None:
+                                                        noop_started = time.monotonic()
+                                                    elif (
+                                                        noop_stall_seconds > 0
+                                                        and noop_streak >= 6
+                                                        and (time.monotonic() - noop_started) >= noop_stall_seconds
+                                                    ):
+                                                        elapsed_noop = time.monotonic() - noop_started
+                                                        logger.warning(
+                                                            "process_session noop_stall request=%s cid=%s noops=%d elapsed_s=%.1f",
+                                                            req_uuid, cid, noop_streak, elapsed_noop,
+                                                        )
+                                                        await queue.put(
+                                                            asyncio.TimeoutError(
+                                                                "processSession stalled with noop keepalives and no server activity"
+                                                            )
+                                                        )
+                                                        return
                                 verify_attachment_account()
                                 verify_recovery_owner()
                             verify_attachment_account()
@@ -1124,7 +1173,10 @@ async def stream_process_session(
                         await queue.put(exc)
 
             reader_task = asyncio.create_task(_reader())
-            await asyncio.sleep(0.05)
+            if not uploaded_files:
+                connect_wait = 0.35 if os.environ.get("PYTEST_CURRENT_TEST") else 1.5
+                with suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(get_connected.wait(), timeout=connect_wait)
             # 3. Send PromptProto (ofs=1)
             if not uploaded_files:
                 rid_counter += 1
