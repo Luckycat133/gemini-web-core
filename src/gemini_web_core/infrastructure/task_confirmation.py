@@ -22,13 +22,17 @@ _MAX_BUTTONS = 50
 _BROWSER_PERMISSION_TITLES = frozenset({"browser", "browser permission", "浏览器", "浏览器权限", "瀏覽器", "瀏覽器權限"})
 _BROWSER_ALLOW_ONCE = frozenset({"allow", "allow once", "允许", "允许一次", "允許", "允許一次"})
 _BROWSER_ALWAYS_ALLOW = frozenset({"always allow", "始终允许", "一律允許"})
+# Deny-list only. Never use localized persistent labels as actionable options.
+_PERSISTENT_LABELS = _BROWSER_ALWAYS_ALLOW | frozenset({
+    "總是允許", "常に許可", "항상 허용", "toujours autoriser", "immer zulassen",
+    "immer erlauben", "permitir siempre", "permitir sempre", "consenti sempre", "всегда разрешать",
+})
 _BROWSER_DENY = frozenset({"deny", "do not allow", "don't allow", "不允许", "拒绝", "不允許", "拒絕"})
 _CARD_DENY_LABELS = frozenset({
     "deny", "do not allow", "don't allow", "cancel", "reject", "no", "decline", "skip", "stop",
     "不允许", "拒绝", "取消", "否", "不允許", "拒絕", "跳过", "跳過", "略过", "略過", "停止",
 })
 _CARD_AFFIRM_PRIORITY = (
-    _BROWSER_ALWAYS_ALLOW,
     frozenset({"allow", "允许", "允許"}),
     frozenset({"allow once", "允许一次", "允許一次"}),
     frozenset({"confirm", "确认", "確認", "确定", "確定"}),
@@ -55,25 +59,27 @@ def is_local_machine_card(native: list[Any]) -> bool:
     return False
 
 
-def _conversation_grant(card: dict[str, Any], options: list[Any], replies: list[Any]) -> dict[str, str] | None:
-    """Only the observed conversation/once/deny triplet can grant conversation scope."""
+def _is_scope_triplet(
+    card: dict[str, Any], options: list[Any], replies: list[Any], first_labels: frozenset[str],
+) -> bool:
+    """Check the complete scope / once / deny schema before considering a scoped card."""
     if len(options) != 3 or card.get("requires_option_id") is not False:
-        return None
+        return False
     ids: set[str] = set()
     for slot, (option, reply, labels) in enumerate(
-        zip(options, replies, (CONVERSATION_ALLOW, ALLOW_ONCE, _BROWSER_DENY), strict=True), start=6,
+        zip(options, replies, (first_labels, ALLOW_ONCE, _BROWSER_DENY), strict=True), start=6,
     ):
         if not isinstance(option, dict) or not isinstance(reply, dict):
-            return None
+            return False
         label, oid = option.get("label"), option.get("input_option_id")
         if (not isinstance(label, str) or _permission_label(label) not in labels
                 or not isinstance(oid, str) or not oid or oid in ids
                 or option.get("prompt") != label or reply.get("prompt") != label
                 or reply.get("input_option_id") != oid or reply.get("action_path") != [slot, 0]
                 or reply.get("action_choice_id") is not None or reply.get("subagent_conversation_id") is not None):
-            return None
+            return False
         ids.add(oid)
-    return {"input_option_id": options[0]["input_option_id"], "prompt": options[0]["prompt"]}
+    return True
 
 
 def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
@@ -96,8 +102,16 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
     if not isinstance(replies, list) or len(replies) != len(options):
         return None
 
+    # A persistent grant is never implied by a single request. For mixed
+    # scopes a missing or ambiguous one-time alternative needs human review.
+    persistent = any(
+        _permission_label(str(option.get(key) or "")) in _PERSISTENT_LABELS
+        for option in options if isinstance(option, dict) for key in ("label", "prompt")
+    )
+    if persistent and not _is_scope_triplet(card, options, replies, _BROWSER_ALWAYS_ALLOW):
+        return None
+
     non_deny: list[tuple[dict[str, Any], dict[str, Any], str]] = []
-    saw_deny = False
     for option, reply in zip(options, replies, strict=True):
         if not isinstance(option, dict) or not isinstance(reply, dict):
             continue
@@ -107,21 +121,13 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
         if not isinstance(opt_id, str) or not opt_id or not isinstance(prompt, str) or not prompt:
             continue
         if label in _CARD_DENY_LABELS:
-            saw_deny = True
             continue
-        if label in CONVERSATION_ALLOW:
+        if label in CONVERSATION_ALLOW or label in _PERSISTENT_LABELS:
             continue
         non_deny.append((option, reply, label))
 
-    always_matches = [entry for entry in non_deny if entry[2] in _BROWSER_ALWAYS_ALLOW]
-    if always_matches:
-        chosen = always_matches[0][0]
-        return {"input_option_id": chosen["input_option_id"], "prompt": chosen["prompt"]}
-
-    if prefer_conversation_allow():
-        grant = _conversation_grant(card, options, replies)
-        if grant is not None:
-            return grant
+    if prefer_conversation_allow() and _is_scope_triplet(card, options, replies, CONVERSATION_ALLOW):
+        return {"input_option_id": options[0]["input_option_id"], "prompt": options[0]["prompt"]}
 
     if not non_deny:
         return None
@@ -134,11 +140,7 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
             chosen = matches[0][0]
             return {"input_option_id": chosen["input_option_id"], "prompt": chosen["prompt"]}
 
-    if saw_deny:
-        slot7 = [entry for entry in non_deny if (entry[1].get("action_path") or [None])[0] == 7]
-        chosen = (slot7[0] if slot7 else non_deny[0])[0]
-        return {"input_option_id": chosen["input_option_id"], "prompt": chosen["prompt"]}
-
+    # A deny button does not prove that an unknown alternative is safe.
     return None
 
 
@@ -156,11 +158,10 @@ def one_time_browser_option(turn: dict[str, Any]) -> dict[str, str] | None:
     if any(not isinstance(option, dict) or not all(isinstance(option.get(key), str) and option[key].strip()
                for key in ("label", "prompt", "input_option_id")) for option in options):
         return None
-    if card.get("requires_option_id") is True:
+    if card.get("requires_option_id") is True and len(options) == 2:
         choice_id = "vm"
         labels_by_slot: tuple[tuple[int, frozenset[str]], ...] = ((7, _BROWSER_ALLOW_ONCE), (8, _BROWSER_DENY))
     elif card.get("requires_option_id") is False and len(options) == 3:
-        # Gemini's general browser-use card follows the saved browser mode.
         # Its separate persistent/once/deny actions occupy slots 6/7/8.
         choice_id = None
         labels_by_slot = ((6, _BROWSER_ALWAYS_ALLOW), (7, _BROWSER_ALLOW_ONCE), (8, _BROWSER_DENY))
@@ -180,7 +181,11 @@ def one_time_browser_option(turn: dict[str, Any]) -> dict[str, str] | None:
         return None
     if any(len({option[key] for option in options}) != len(options) for key in ("input_option_id", "prompt")):
         return None
-    chosen = options[0] if len(options) == 3 else options[-2]
+    # In both recognized layouts the last option is deny. The preceding
+    # option is the only bounded choice; never select the persistent one.
+    chosen = options[-2]
+    if _permission_label(chosen["prompt"]) in _PERSISTENT_LABELS | CONVERSATION_ALLOW:
+        return None
     return {"input_option_id": chosen["input_option_id"], "prompt": chosen["prompt"]}
 
 

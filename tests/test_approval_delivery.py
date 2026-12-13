@@ -131,7 +131,11 @@ def test_scoped_grant_is_opt_in_and_bound_to_native_reply(monkeypatch):
     assert w._card_option(turn) == {
         "input_option_id": turn["input_options"][0]["input_option_id"], "prompt": "在此对话中允许",
     }
-    assert w._card_option(_permission_turn("始终允许"))["prompt"] == "始终允许"
+    # Opting into conversation scope is not consent to permanent access.
+    persistent = _permission_turn("始终允许")
+    assert w._card_option(persistent) == {
+        "input_option_id": persistent["input_options"][1]["input_option_id"], "prompt": "允许一次",
+    }
 
 
 @pytest.mark.parametrize(("field", "value"), [
