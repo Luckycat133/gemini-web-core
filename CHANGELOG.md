@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 (2026-12-13)
+
+- Synchronize `/v1/processSession` prompt submission after `GET` stream connection, recognize field-7 status frames as progress, abort silent `['noop']`-only server stalls (`GEMINI_API_PS_NOOP_STALL_SECONDS`, default `180s`), and reject attachment uploads on explicitly unauthenticated SDK clients.
+- Hot-reload fresher verified browser cookie caches from disk in `ClientManager` (including valid caches older than 15 minutes during auth restore) and prevent `_ApprovalConnection` from storing unauthenticated reconnected clients.
+- Deduplicate revised cumulative stream chunks in `StreamTextAccumulator`.
+
 ## 0.1.2 (2026-12-12)
 
 - Reuse `gemini-auto-approver` (`>=0.1.1,<0.2`) for Gemini.app button detection, conversation identification, and native macOS Accessibility (`AX`) handling while preserving the Core Web protocol and single-scheduler loop.

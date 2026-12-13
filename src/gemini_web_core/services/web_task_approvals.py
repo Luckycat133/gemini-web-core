@@ -1371,6 +1371,12 @@ class _ApprovalConnection:
                 await await_before_deadline(
                     candidate.init(timeout=30, verbose=False, auto_close=False, auto_refresh=False), timeout=45,
                 )
+                try:
+                    from gemini_webapi.constants import AccountStatus
+                except ImportError:
+                    AccountStatus = None  # type: ignore[assignment]
+                if AccountStatus is not None and getattr(candidate, "account_status", None) == AccountStatus.UNAUTHENTICATED:
+                    raise WebContextUnavailable("Approval reconnection returned an unauthenticated session.")
                 if current_account_key() != owner:
                     raise WebContextUnavailable("Approval account changed while reconnecting.")
                 self.client = candidate
