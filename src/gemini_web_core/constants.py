@@ -26,6 +26,8 @@ DEFAULT_CHAT_RETENTION_SECONDS = 0
 # 本地会话状态的最大存活时间（秒）。
 DEFAULT_SESSION_MAX_AGE_SECONDS = 1800
 
+OMNI_VIDEO_MODEL = "gemini-omni-1.2-flash"
+OMNI_VIDEO_API_BACKEND = "Gemini API (Omni 1.2 Flash)"
 NATIVE_MEDIA_BROWSER_BACKEND = "Gemini Web native browser"
 GEMINI_GENERIC_FAILURE_REPLY = (
     "I'm having a hard time fulfilling your request. Can I help you with something else instead?"
@@ -445,6 +447,15 @@ def resolve_media_request(
     """Resolve Web selectors without asserting the hidden generator version."""
     omitted = model is None or not model.strip()
     alias = "hydrogen" if omitted else normalize_model_alias(model)
+
+    if media_type == "video" and alias == OMNI_VIDEO_MODEL:
+        return {
+            "requested_alias": alias,
+            "effective_alias": alias,
+            "request_model": OMNI_VIDEO_MODEL,
+            "backend_label": OMNI_VIDEO_API_BACKEND,
+            "note": "Explicit Gemini API video generation with GEMINI_API_KEY.",
+        }
 
     if media_type == "image":
         return {

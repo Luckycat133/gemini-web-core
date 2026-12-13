@@ -747,23 +747,54 @@ async def stream_process_session(
                 return None
             return response
 
-        async def handshake(network_timeout: float) -> tuple[str, str]:
+        async def handshake(network_timeout: float, *, retry_transient: bool = False) -> tuple[str, str]:
             # Refresh authentication timing while keeping the original request,
             # model and temporary-Chat headers across a WebChannel replacement.
             headers_param = "\r\n".join([
                 f"Authorization:{compute_sapisidhash_header(cookies)}", *http_headers_param.split("\r\n")[1:],
             ])
-            response = await post_checked(
-                PROCESS_SESSION_URL,
-                params={
-                    "VER": "8", "RID": str(rid_counter), "CVER": "22",
-                    "X-HTTP-Session-Id": "gsessionid", "$httpHeaders": headers_param,
-                    "zx": _rand_zx(), "t": "1",
-                },
-                data="count=0",
-                headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
-                timeout=network_timeout,
-            )
+            response = None
+            for attempt in range(3 if retry_transient else 1):
+                if retry_transient:
+                    if (current_account_key() or "default") != account_key:
+                        raise ProcessSessionAttachmentScopeChanged("Chat account changed before dispatch.")
+                    remaining = started + timeout - time.monotonic()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError("processSession initial handshake timed out")
+                    network_timeout = min(network_timeout, remaining)
+                server_delay = None
+                try:
+                    response = await post_checked(
+                        PROCESS_SESSION_URL,
+                        params={
+                            "VER": "8", "RID": str(rid_counter), "CVER": "22",
+                            "X-HTTP-Session-Id": "gsessionid", "$httpHeaders": headers_param,
+                            "zx": _rand_zx(), "t": "1",
+                        },
+                        data="count=0",
+                        headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
+                        timeout=network_timeout,
+                    )
+                except RequestException as error:
+                    if not retry_transient:
+                        raise
+                    if (current_account_key() or "default") != account_key:
+                        raise ProcessSessionAttachmentScopeChanged("Chat account changed before dispatch.") from error
+                    if attempt == 2 or int(error.code) not in {5, 6, 7, 18, 28, 35, 52, 55, 56, 92}:
+                        raise
+                else:
+                    if retry_transient and (current_account_key() or "default") != account_key:
+                        raise ProcessSessionAttachmentScopeChanged("Chat account changed before dispatch.")
+                    if not retry_transient or attempt == 2 or response.status_code not in {500, 502, 503, 504}:
+                        break
+                    server_delay = parse_retry_after_seconds(response.headers.get("Retry-After"), now=time.time())
+                # Only count=0 setup is retried. No Init or Prompt has been sent.
+                remaining = started + timeout - time.monotonic()
+                if remaining <= 0 or (server_delay is not None and server_delay >= remaining):
+                    raise asyncio.TimeoutError("processSession initial handshake timed out")
+                logger.warning("process_session handshake_retry request=%s attempt=%d", req_uuid, attempt + 1)
+                await asyncio.sleep(min(max(0.25 * 2 ** attempt, server_delay or 0), remaining))
+            assert response is not None
             if response.status_code != 200:
                 _SHELL_CONFIG_CACHE.pop(account_key, None)
                 raise RuntimeError(f"processSession handshake failed (HTTP {response.status_code})")
@@ -780,7 +811,7 @@ async def stream_process_session(
             return new_gsessionid, new_sid
 
         # 1. Handshake
-        gsessionid, sid = await handshake(min(20.0, timeout))
+        gsessionid, sid = await handshake(min(20.0, timeout), retry_transient=True)
         channel_valid = True
 
         # 2. Send InitProto (ofs=0)
@@ -1070,7 +1101,7 @@ async def stream_process_session(
                             verify_attachment_account()
                             # GET observes the accepted turn. Reconnect the same SID/AID;
                             # neither a poll timeout nor a reset justifies a new Prompt.
-                            if int(error.code) not in {18, 28, 52, 55, 56, 92}:
+                            if int(error.code) not in {5, 6, 7, 18, 28, 35, 52, 55, 56, 92}:
                                 raise
                             logger.warning(
                                 "process_session poll_reconnect request=%s code=%d aid=%d",

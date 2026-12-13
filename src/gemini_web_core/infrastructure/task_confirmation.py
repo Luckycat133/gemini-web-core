@@ -25,12 +25,12 @@ _BROWSER_ALWAYS_ALLOW = frozenset({"always allow", "始终允许", "一律允許
 _BROWSER_DENY = frozenset({"deny", "do not allow", "don't allow", "不允许", "拒绝", "不允許", "拒絕"})
 _CARD_DENY_LABELS = frozenset({
     "deny", "do not allow", "don't allow", "cancel", "reject", "no", "decline", "skip", "stop",
-    "不允许", "拒绝", "取消", "否", "不允許", "拒絕",
+    "不允许", "拒绝", "取消", "否", "不允許", "拒絕", "跳过", "跳過", "略过", "略過", "停止",
 })
 _CARD_AFFIRM_PRIORITY = (
     frozenset({"allow once", "允许一次", "允許一次"}),
     frozenset({"allow", "允许", "允許"}),
-    frozenset({"confirm", "确认", "確認", "确定"}),
+    frozenset({"confirm", "确认", "確認", "确定", "確定"}),
     frozenset({"continue", "proceed", "继续", "繼續"}),
     frozenset({"approve", "批准", "同意", "accept"}),
     frozenset({"yes", "ok", "run", "submit", "authorize", "grant", "delete", "send", "create", "update", "是", "执行", "授权", "提交"}),
@@ -154,13 +154,18 @@ def one_time_browser_option(turn: dict[str, Any]) -> dict[str, str] | None:
         return None
     if card.get("requires_option_id") is True:
         choice_id = "vm"
+        labels_by_slot: tuple[tuple[int, frozenset[str]], ...] = ((7, _BROWSER_ALLOW_ONCE), (8, _BROWSER_DENY))
     elif card.get("requires_option_id") is False and len(options) == 3:
         # Gemini's general browser-use card follows the saved browser mode.
         # Its separate persistent/once/deny actions occupy slots 6/7/8.
         choice_id = None
+        labels_by_slot = ((6, _BROWSER_ALWAYS_ALLOW), (7, _BROWSER_ALLOW_ONCE), (8, _BROWSER_DENY))
+    elif card.get("requires_option_id") is False and len(options) == 2:
+        # Two-button browser interaction card places allow in slot 6 and deny in slot 8.
+        choice_id = None
+        labels_by_slot = ((6, _BROWSER_ALLOW_ONCE), (8, _BROWSER_DENY))
     else:
         return None
-    labels_by_slot = ((6, _BROWSER_ALWAYS_ALLOW), (7, _BROWSER_ALLOW_ONCE), (8, _BROWSER_DENY))[-len(options):]
     if any(
         not isinstance(reply, dict) or reply.get("action_choice_id") != choice_id
         or reply.get("subagent_conversation_id") is not None or reply.get("action_path") != [slot, 0]
@@ -192,16 +197,42 @@ def native_confirmation_card(candidate: list[Any]) -> list[Any] | None:
     if not isinstance(cards, list):
         return None
     fallback: list[Any] | None = None
+    subagent_with_buttons: list[Any] | None = None
     for entry in cards:
         group = _field(entry, 1) if isinstance(entry, list) else None
-        card = group.get("154") if isinstance(group, dict) else None
+        if not isinstance(group, dict):
+            continue
+        card = group.get("154")
         if not isinstance(card, list):
             continue
         if fallback is None:
             fallback = card
         if any(_present(_field(card, slot)) for slot in (6, 7, 8)):
+            if _present(group.get("8")) or _present(_field(card, 18)):
+                if subagent_with_buttons is None:
+                    subagent_with_buttons = card
+                continue
             return card
-    return fallback
+    return subagent_with_buttons if subagent_with_buttons is not None else fallback
+
+
+def native_clarification_card(candidate: list[Any]) -> list[Any] | None:
+    """Detect native multi-choice clarification/question cards (field 151) requiring human answers."""
+    details = _field(candidate, 12)
+    cards = _field(details, 34) if isinstance(details, list) else None
+    if not isinstance(cards, list):
+        return None
+    for entry in cards:
+        groups: list[Any] = []
+        if isinstance(entry, dict):
+            groups.append(entry)
+        elif isinstance(entry, list):
+            groups.extend(item for item in entry if isinstance(item, dict))
+        for group in groups:
+            card = group.get("151")
+            if isinstance(card, list) and card:
+                return card
+    return None
 
 
 def _query_button(button: Any) -> tuple[str, str] | None:
@@ -255,7 +286,12 @@ def parse_confirmation_replies(card: list[Any], *, chat_id: str, response_id: st
             raise ValueError("Agent authentication requires a native handoff.")
         if _present(_field(card, 3)) or _present(_field(card, 4)):
             raise ValueError("Unsupported legacy confirmation button groups.")
-        if _present(_field(card, 16)) or any(_present(value) for value in card[20:]):
+        suppress_checkbox = _field(card, 16)
+        if _present(suppress_checkbox) and not (
+            _field(card, 15) == "shield_lock_rond100" and isinstance(suppress_checkbox, str)
+        ):
+            raise ValueError("Unsupported confirmation context fields.")
+        if any(_present(value) for value in card[20:]):
             raise ValueError("Unsupported confirmation context fields.")
         encoded = json.dumps(card, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         if len(encoded) > 1_000_000:

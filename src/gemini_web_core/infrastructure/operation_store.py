@@ -12,8 +12,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .account_identity import account_key_scope, account_matches, current_account_key
-from ..constants import NATIVE_MEDIA_BROWSER_BACKEND
+from .account_identity import account_key_scope, account_matches, current_account_key, omni_video_api_key, omni_video_owner
+from ..constants import NATIVE_MEDIA_BROWSER_BACKEND, OMNI_VIDEO_API_BACKEND
 from ..domain.artifacts import Artifact
 
 RETENTION_SECONDS = 7 * 24 * 60 * 60
@@ -42,6 +42,7 @@ _MEDIA_TERMINAL = {"completed", "failed", "unavailable", "cancelled"}
 # conversation still needs protection until there is durable outcome evidence.
 _UNVERIFIED_WEB_MEDIA = """
     media_type IS NOT NULL AND upstream_chat_id IS NOT NULL
+    AND effective_backend IS NOT ?
     AND cleanup_state NOT IN ('completed', 'already_completed')
     AND NOT (
         (state='completed' AND artifact_state IS 'local' AND EXISTS (
@@ -266,7 +267,7 @@ class OperationStore:
         with self._connect() as db:
             db.execute(
                 f"DELETE FROM operations WHERE created_at <= ? AND cleanup_protected=0 AND NOT ({_UNVERIFIED_WEB_MEDIA})",
-                (now - RETENTION_SECONDS,),
+                (now - RETENTION_SECONDS, OMNI_VIDEO_API_BACKEND),
             )
             db.execute("DELETE FROM operation_artifacts WHERE operation_id NOT IN (SELECT operation_id FROM operations)")
             db.execute(
@@ -289,14 +290,15 @@ class OperationStore:
                       source_artifact_id: str | None = None) -> tuple[OperationRecord, bool]:
         """Atomically claim a caller handle; never replace an existing claim."""
         now = self.clock()
-        account = current_account_key()
+        account = (omni_video_owner(omni_video_api_key()) if effective_backend == OMNI_VIDEO_API_BACKEND
+                   else current_account_key())
         if (source_operation_id is None) != (source_artifact_id is None):
             raise ValueError("image lineage requires both source operation and artifact IDs")
         with self._connect() as db:
             db.execute(
                 f"""DELETE FROM operations WHERE created_at <= ? AND cleanup_protected=0
                      AND operation_id <> ? AND NOT ({_UNVERIFIED_WEB_MEDIA})""",
-                (now - RETENTION_SECONDS, operation_id),
+                (now - RETENTION_SECONDS, operation_id, OMNI_VIDEO_API_BACKEND),
             )
             db.execute("DELETE FROM operation_artifacts WHERE operation_id NOT IN (SELECT operation_id FROM operations)")
             cursor = db.execute(
@@ -510,7 +512,7 @@ class OperationStore:
             db.execute(
                 f"""DELETE FROM operations WHERE operation_id=? AND created_at <= ? AND cleanup_protected=0
                      AND NOT ({_UNVERIFIED_WEB_MEDIA})""",
-                (operation_id, self.clock() - RETENTION_SECONDS),
+                (operation_id, self.clock() - RETENTION_SECONDS, OMNI_VIDEO_API_BACKEND),
             )
             db.execute("DELETE FROM operation_artifacts WHERE operation_id=? AND NOT EXISTS (SELECT 1 FROM operations WHERE operation_id=?)",
                        (operation_id, operation_id))
@@ -527,7 +529,7 @@ class OperationStore:
             return db.execute(
                 f"""SELECT 1 FROM operations WHERE upstream_chat_id=?
                      AND (cleanup_protected=1 OR ({_UNVERIFIED_WEB_MEDIA})) LIMIT 1""",
-                (chat_id,),
+                (chat_id, OMNI_VIDEO_API_BACKEND),
             ).fetchone() is not None
 
     def has_owned_task_chat(self, account_key: str, chat_id: str) -> bool:
@@ -666,10 +668,10 @@ class OperationStore:
                           EXISTS(SELECT 1 FROM operation_artifacts a WHERE a.operation_id=operations.operation_id)
                               AS has_local_artifact
                    FROM operations WHERE operation_id=? AND account_key=? AND upstream_chat_id=?
-                     AND media_type=? AND retain_chat=0 AND cleanup_protected=0
+                     AND media_type=? AND effective_backend IS NOT ? AND retain_chat=0 AND cleanup_protected=0
                      AND worker_token IS ? AND updated_at=?""",
                 (expected.operation_id, expected.account_key, expected.upstream_chat_id, expected.media_type,
-                 expected.worker_token, expected.updated_at),
+                 OMNI_VIDEO_API_BACKEND, expected.worker_token, expected.updated_at),
             ).fetchone()
             if row is None or not account_matches(expected.account_key, current_account_key()):
                 return False
@@ -747,9 +749,12 @@ class OperationStore:
                 """UPDATE operations SET worker_token=?, worker_pid=NULL, heartbeat_at=?, updated_at=?
                    WHERE operation_id=? AND (state NOT IN ('completed','failed','unavailable','cancelled')
                      OR (state='completed' AND media_type IS NOT NULL
-                         AND retain_chat=0
+                         AND (retain_chat=0 OR (effective_backend=? AND cleanup_protected=1))
                          AND cleanup_state NOT IN ('completed','already_completed')
                          AND EXISTS (SELECT 1 FROM operation_artifacts WHERE operation_id=?))
+                     OR (state='failed' AND effective_backend=? AND phase='omni_rejected'
+                         AND (retain_chat=0 OR cleanup_protected=1) AND upstream_operation_id IS NOT NULL
+                         AND cleanup_state NOT IN ('completed','already_completed'))
                      OR (state='completed' AND operation IN ('gemini_research','gemini_deep_research')
                          AND retain_chat=0 AND cleanup_state NOT IN ('completed','already_completed')
                          AND (cleanup_protected=1 OR verification_status='research_artifact_verified'))
@@ -757,7 +762,7 @@ class OperationStore:
                          AND (state != 'failed' OR phase IN ('task_failed','task_failure_saved'))
                          AND (cleanup_protected=1 OR (retain_chat=0 AND cleanup_state NOT IN ('completed','already_completed')))))
                      AND (worker_token IS NULL OR heartbeat_at IS NULL OR heartbeat_at < ?)""",
-                (worker_token, now, now, operation_id, operation_id,
+                (worker_token, now, now, operation_id, OMNI_VIDEO_API_BACKEND, operation_id, OMNI_VIDEO_API_BACKEND,
                  now - stale_after_seconds),
             )
             return cursor.rowcount == 1
@@ -807,6 +812,42 @@ class OperationStore:
                 (cutoff,),
             )
             return cursor.rowcount
+
+    def begin_omni_video(self, operation_id: str, *, worker_token: str) -> bool:
+        """Durably claim the one paid submission before sending it."""
+        with self._connect() as db:
+            return db.execute(
+                """UPDATE operations SET state='running',phase='omni_dispatching',updated_at=?
+                   WHERE operation_id=? AND worker_token=? AND account_key=? AND effective_backend=?
+                     AND phase='created' AND upstream_operation_id IS NULL""",
+                (self.clock(), operation_id, worker_token, omni_video_owner(omni_video_api_key()),
+                 OMNI_VIDEO_API_BACKEND),
+            ).rowcount == 1
+
+    def checkpoint_omni_interaction(self, operation_id: str, interaction_id: str, *, worker_token: str) -> bool:
+        """Save the first accepted interaction, so recovery can only read it."""
+        with self._connect() as db:
+            return db.execute(
+                """UPDATE operations SET upstream_operation_id=?,state='queued',phase='omni_observing',
+                   verification_status='upstream_identity_observed',updated_at=?
+                   WHERE operation_id=? AND worker_token=? AND account_key=? AND effective_backend=?
+                     AND phase='omni_dispatching' AND upstream_operation_id IS NULL""",
+                (interaction_id, self.clock(), operation_id, worker_token,
+                 omni_video_owner(omni_video_api_key()), OMNI_VIDEO_API_BACKEND),
+            ).rowcount == 1
+
+    def finish_omni_cleanup(self, operation_id: str, state: str, *, worker_token: str) -> bool:
+        """Record an explicit retention decision or verified interaction absence."""
+        if state not in {"pending", "completed", "retained"}:
+            raise ValueError("unsupported Omni cleanup state")
+        with self._connect() as db:
+            return db.execute(
+                """UPDATE operations SET cleanup_state=?,cleanup_protected=?,updated_at=?
+                   WHERE operation_id=? AND worker_token=? AND account_key=? AND effective_backend=?
+                     AND (state='completed' OR (state='failed' AND phase='omni_rejected'))""",
+                (state, int(state == "pending"), self.clock(), operation_id, worker_token,
+                 omni_video_owner(omni_video_api_key()), OMNI_VIDEO_API_BACKEND),
+            ).rowcount == 1
 
     def checkpoint_media(self, operation_id: str, *, worker_token: str, chat_id: str,
                          response_id: str | None = None, candidate_id: str | None = None,
@@ -1078,9 +1119,9 @@ class OperationStore:
         with self._connect() as db:
             return tuple(_record_from_row(row) for row in db.execute(
                 """SELECT * FROM operations WHERE upstream_chat_id IS NOT NULL
-                   AND account_key IN (?,?)
+                   AND ((effective_backend=? AND account_key=?) OR (effective_backend IS NOT ? AND account_key IN (?,?)))
                    AND cleanup_state NOT IN ('completed','already_completed')""",
-                _account_parameters(account_key),
+                (OMNI_VIDEO_API_BACKEND, account_key, OMNI_VIDEO_API_BACKEND, *_account_parameters(account_key)),
             ))
 
     def has_active_worker(self, *, now: float | None = None) -> bool:
@@ -1097,11 +1138,12 @@ class OperationStore:
 
     def recoverable_media(self, *, limit: int = 20) -> tuple[OperationRecord, ...]:
         self.reap_stale_workers()
+        api_owner = omni_video_owner(omni_video_api_key())
         web_owner = current_account_key()
         with self._connect() as db:
             return tuple(_record_from_row(row) for row in db.execute(
                 """SELECT * FROM operations WHERE media_type IS NOT NULL
-                   AND account_key IN (?,?)
+                   AND ((effective_backend=? AND account_key=?) OR (effective_backend IS NOT ? AND account_key IN (?,?)))
                    AND (worker_token IS NULL OR heartbeat_at IS NULL OR heartbeat_at < ?)
                    AND updated_at <= ?
                    AND ((state NOT IN ('completed','failed','unavailable','cancelled') AND upstream_chat_id IS NOT NULL
@@ -1110,11 +1152,15 @@ class OperationStore:
                          AND ((upstream_response_id IS NOT NULL AND upstream_candidate_id IS NOT NULL)
                               OR (phase='native_media_submitted' AND media_type IN ('music','video')
                                   AND upstream_response_id IS NULL AND upstream_candidate_id IS NULL)))
-                     OR (state='completed' AND retain_chat=0
+                     OR (effective_backend=? AND upstream_operation_id IS NOT NULL
+                         AND (state NOT IN ('completed','failed','unavailable','cancelled')
+                              OR (state='failed' AND phase='omni_rejected' AND (retain_chat=0 OR cleanup_protected=1)
+                                  AND cleanup_state NOT IN ('completed','already_completed'))))
+                     OR (state='completed' AND (retain_chat=0 OR (effective_backend=? AND cleanup_protected=1))
                          AND cleanup_state NOT IN ('completed','already_completed')))
                    ORDER BY updated_at LIMIT ?""",
-                (*_account_parameters(web_owner),
-                 self.clock() - 60, self.clock() - 60, limit),
+                (OMNI_VIDEO_API_BACKEND, api_owner, OMNI_VIDEO_API_BACKEND, *_account_parameters(web_owner),
+                 self.clock() - 60, self.clock() - 60, OMNI_VIDEO_API_BACKEND, OMNI_VIDEO_API_BACKEND, limit),
             ))
 
     def recoverable_web_workflows(self, *, limit: int = 20) -> tuple[OperationRecord, ...]:

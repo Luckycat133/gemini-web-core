@@ -14,8 +14,11 @@ from ..domain import (
 class StreamTextAccumulator:
     """Collect delta, cumulative, and mixed upstream chunks without duplication."""
 
+    _CUMULATIVE_REVISION_MIN_PREFIX = 16
+
     def __init__(self) -> None:
         self._text = ""
+        self._last_cumulative = ""
         self._chunk_count = 0
         self._emitted_piece_count = 0
         self._duplicate_chunk_count = 0
@@ -79,16 +82,38 @@ class StreamTextAccumulator:
     def _consume_unlabelled_text(self, value: str) -> str:
         if not self._text:
             self._observe(StreamChunkSemantics.CUMULATIVE)
+            self._last_cumulative = value
             return value
-        if value.startswith(self._text):
+        baseline = self._last_cumulative or self._text
+        if value.startswith(baseline):
             self._observe(StreamChunkSemantics.CUMULATIVE)
-            return value[len(self._text) :]
-        if self._text.startswith(value):
+            self._last_cumulative = value
+            return value[len(baseline) :]
+        if baseline.startswith(value):
             self._observe(StreamChunkSemantics.CUMULATIVE)
             return ""
+        if (
+            StreamChunkSemantics.CUMULATIVE in self._observed_semantics
+            and StreamChunkSemantics.DELTA not in self._observed_semantics
+            and len(baseline) >= self._CUMULATIVE_REVISION_MIN_PREFIX
+        ):
+            lcp = self._common_prefix_len(baseline, value)
+            if lcp >= self._CUMULATIVE_REVISION_MIN_PREFIX:
+                self._observe(StreamChunkSemantics.CUMULATIVE)
+                self._last_cumulative = value
+                return value[lcp:]
 
+        self._last_cumulative = ""
         self._observe(StreamChunkSemantics.DELTA)
         return value
+
+    @staticmethod
+    def _common_prefix_len(left: str, right: str) -> int:
+        limit = min(len(left), len(right))
+        idx = 0
+        while idx < limit and left[idx] == right[idx]:
+            idx += 1
+        return idx
 
     def _observe(self, semantics: StreamChunkSemantics) -> None:
         self._observed_semantics.add(semantics)

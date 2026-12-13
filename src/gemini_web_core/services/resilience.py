@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
+import hashlib
+import json
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -10,6 +13,7 @@ import logging
 import math
 import os
 import time
+import threading
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -71,89 +75,194 @@ def is_transient_error(error: BaseException) -> bool:
     return any(marker in lowered for marker in _TRANSIENT_MARKERS)
 
 
+@dataclass
+class _AuthRefreshState:
+    manager: Any
+    loop: asyncio.AbstractEventLoop
+    lock: asyncio.Lock
+    inputs: tuple[str, str | None, int | None] | None = None
+    completed_inputs: tuple[str, str | None, int | None] | None = None
+    retry_at: float = 0.0
+    recovered: bool = False
+
+
+_AUTH_REFRESH_STATE: _AuthRefreshState | None = None
+_AUTH_REFRESH_STATE_LOCK = threading.Lock()
+
+
+def _auth_refresh_state(manager: Any) -> _AuthRefreshState | None:
+    global _AUTH_REFRESH_STATE
+    loop = asyncio.get_running_loop()
+    with _AUTH_REFRESH_STATE_LOCK:
+        state = _AUTH_REFRESH_STATE
+        if state is None or state.manager is not manager or state.loop is not loop:
+            # Never start a second refresh against the process-wide credentials
+            # while another event loop still owns a refresh transaction.
+            if state is not None and state.lock.locked():
+                return None
+            state = _AuthRefreshState(manager=manager, loop=loop, lock=asyncio.Lock())
+            _AUTH_REFRESH_STATE = state
+        return state
+
+
+def _refresh_account_current(manager: Any, bound_psid: str) -> bool:
+    from ..client_manager import _load_verified_browser_session_cache
+
+    info = manager.get_cookie()
+    cached = _load_verified_browser_session_cache(allow_stale=True)
+    return all(not value or value == bound_psid for value in (
+        os.environ.get("GEMINI_PSID", ""), str(getattr(info, "psid", "") or ""),
+        cached[0].get("__Secure-1PSID", "") if cached else "",
+    ))
+
+
+async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, bound_psid: str) -> bool:
+    """Verify and publish a same-account candidate without invalidating the old session."""
+    from ..client_manager import (
+        _configured_browser_profile,
+        _load_verified_browser_session_cache,
+        _save_verified_browser_session_cache,
+        _verified_browser_session_cache_signature,
+    )
+
+    generation = getattr(client_manager, "_generation", None)
+    previous_signature = _verified_browser_session_cache_signature()
+
+    def external_owner_current() -> bool:
+        current = _load_verified_browser_session_cache(allow_stale=True)
+        cache_psid = current[0].get("__Secure-1PSID", "") if current else ""
+        return (
+            getattr(client_manager, "_generation", None) == generation
+            and all(not value or value == bound_psid for value in (os.environ.get("GEMINI_PSID", ""), cache_psid))
+        )
+
+    def owner_current() -> bool:
+        info = manager.get_cookie()
+        current_psid = str(getattr(info, "psid", "") or "")
+        return (not current_psid or current_psid == bound_psid) and external_owner_current()
+
+    if not owner_current():
+        return False
+    cached = _load_verified_browser_session_cache()
+    helper_published = False
+    if (
+        cached is not None and previous_signature is not None
+        and previous_signature != getattr(client_manager, "_loaded_cache_sig", None)
+    ):
+        cached_cookies, cached_source = cached
+        if cached_cookies.get("__Secure-1PSID") != bound_psid:
+            return False
+        discovery = await manager._verify_cookie_candidates([(cached_source, cached_cookies)])
+    else:
+        from .browser_cookie_refresh import refresh_browser_cookies_on_demand
+        refreshed = await refresh_browser_cookies_on_demand(bound_psid)
+        if refreshed is not None:
+            from ..cookie_manager import BrowserCookieDiscovery
+            discovery = BrowserCookieDiscovery(cookies=refreshed.cookies, source=refreshed.source)
+            previous_signature = refreshed.signature
+            helper_published = True
+        else:
+            discovery = await asyncio.to_thread(
+                manager.discover_browser_cookies, expected_psid=bound_psid, **_configured_browser_profile(),
+            )
+    cookies = discovery.cookies
+    if not cookies or cookies.get("__Secure-1PSID") != bound_psid or not owner_current():
+        return False
+    source = discovery.source or "browser_refresh"
+
+    def publish_current() -> bool:
+        # A newer session published by another process wins over this probe.
+        return owner_current() and _verified_browser_session_cache_signature() == previous_signature
+
+    if helper_published and not publish_current():
+        return False
+    if not helper_published and not _save_verified_browser_session_cache(cookies, source, guard=publish_current):
+        return False
+    published = _load_verified_browser_session_cache()
+    if published != (cookies, source) or not owner_current():
+        return False
+    if not manager.update_cookie(
+        bound_psid, cookies.get("__Secure-1PSIDTS", ""), source=source, extra_cookies=cookies,
+        notify=False, expected_psid=bound_psid, guard=external_owner_current,
+    ) or not owner_current():
+        return False
+    os.environ["GEMINI_PSID"] = bound_psid
+    if cookies.get("__Secure-1PSIDTS"):
+        os.environ["GEMINI_PSIDTS"] = cookies["__Secure-1PSIDTS"]
+    else:
+        os.environ.pop("GEMINI_PSIDTS", None)
+    return True
+
+
 async def try_auto_refresh_auth(error: BaseException) -> bool:
-    """Silently reload fresh browser cookies once when a borrowed session expired."""
+    """Refresh verified same-account credentials before retiring only the transport."""
     from ..client_manager import (
         COOKIE_MANAGER_AVAILABLE,
+        ClientAuthenticationRequired,
+        _verified_browser_session_cache_signature,
         browser_cookie_auto_load_enabled,
         get_cookie_manager,
-        invalidate_verified_browser_session_cache,
-        prepare_browser_cookie_cache,
     )
-    from ..client_wrapper import _client_manager, ensure_web_cookie, initialize_client, reset_client_async
+    from ..client_wrapper import _client_manager, initialize_client
     from ..domain.results import DomainErrorCode, classify_exception
 
-    if not browser_cookie_auto_load_enabled():
+    if not browser_cookie_auto_load_enabled() or not COOKIE_MANAGER_AVAILABLE:
         return False
     classified = classify_exception(error)
     if classified.error is None or classified.error.code not in {
-        DomainErrorCode.AUTH_EXPIRED,
-        DomainErrorCode.AUTH_REQUIRED,
+        DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED,
     }:
         return False
-    cookie_source = ""
-    if COOKIE_MANAGER_AVAILABLE:
-        try:
-            cookie_info = get_cookie_manager().get_cookie()
-            cookie_source = str(getattr(cookie_info, "source", "") or "")
-        except Exception:
-            cookie_source = ""
-    if os.environ.get("GEMINI_PSID") and not cookie_source.startswith(("browser_", "browser_worker")):
-        return False
-    cache_path = None
-    backup_bytes: bytes | None = None
-    cache_has_newer_cookies = False
-    failing_psidts = os.environ.get("GEMINI_PSIDTS", "")
+    check_retry = getattr(_client_manager, "_check_auth_retry", None)
     try:
-        from ..client_manager import (
-            _load_verified_browser_session_cache,
-            _verified_browser_session_cache_path,
-            _verified_browser_session_cache_signature,
-        )
+        if callable(check_retry):
+            check_retry()
+        manager = get_cookie_manager()
+        info = manager.get_cookie()
+        source = str(getattr(info, "source", "") or "")
+        bound_psid = os.environ.get("GEMINI_PSID") or str(getattr(info, "psid", "") or "")
+        if not bound_psid or not source.startswith(("browser_", "browser_worker")):
+            return False
+        state = _auth_refresh_state(_client_manager)
+        if state is None:
+            return False
+        def refresh_inputs() -> tuple[str, str | None, int | None]:
+            generation = getattr(_client_manager, "_generation", None)
+            return (
+                hashlib.sha256(json.dumps([bound_psid, os.environ.get("GEMINI_PSIDTS", "")]).encode()).hexdigest(),
+                _verified_browser_session_cache_signature(), generation if isinstance(generation, int) else None,
+            )
 
-        cache_path = _verified_browser_session_cache_path()
-        if cache_path is not None and cache_path.is_file():
-            backup_bytes = cache_path.read_bytes()
-        disk_cached = _load_verified_browser_session_cache()
-        if disk_cached is not None:
-            disk_cookies, _ = disk_cached
-            disk_psidts = disk_cookies.get("__Secure-1PSIDTS", "")
-            if disk_psidts and disk_psidts != failing_psidts:
-                cache_has_newer_cookies = True
-    except Exception:
-        backup_bytes = None
-        _verified_browser_session_cache_signature = None  # type: ignore[assignment]
-    try:
-        if not cache_has_newer_cookies:
-            if callable(_verified_browser_session_cache_signature):
-                sig = _verified_browser_session_cache_signature()
-                if sig is not None and hasattr(_client_manager, "_rejected_stale_cache_sig"):
-                    _client_manager._rejected_stale_cache_sig = sig
-            invalidate_verified_browser_session_cache()
-        prepare_browser_cookie_cache(force=True, preserve_verified_session_cache=cache_has_newer_cookies)
-        await reset_client_async()
-        os.environ.pop("GEMINI_PSID", None)
-        os.environ.pop("GEMINI_PSIDTS", None)
-        if getattr(_client_manager, "browser_auth_reason", None) != "BROWSER_COOKIE_RATE_LIMITED":
-            _client_manager.browser_auth_reason = None
-            _client_manager._browser_retry_at = 0.0
-        await asyncio.to_thread(ensure_web_cookie)
-        await initialize_client()
-        return True
-    except Exception as refresh_error:
-        if (
-            backup_bytes is not None
-            and cache_path is not None
-            and not cache_path.is_file()
-            and getattr(_client_manager, "browser_auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
-        ):
+        waited = state.lock.locked()
+        async with state.lock:
+            if not _refresh_account_current(manager, bound_psid):
+                return False
+            inputs = refresh_inputs()
+            if (waited and state.recovered and state.completed_inputs == inputs
+                    and time.monotonic() < state.retry_at):
+                return True
+            if state.inputs == inputs and time.monotonic() < state.retry_at:
+                return state.recovered
+            if callable(check_retry):
+                check_retry()
+            recovered = False
             try:
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(cache_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(backup_bytes)
-            except OSError:
-                pass
+                if await _refresh_verified_browser_cookies(manager, _client_manager, bound_psid):
+                    # reset_client_async clears active sessions and may delete their
+                    # remote chats. Authentication recovery owns only this client.
+                    await _client_manager.reset_async()
+                    if _refresh_account_current(manager, bound_psid):
+                        await initialize_client()
+                        recovered = _refresh_account_current(manager, bound_psid)
+            finally:
+                state.inputs = inputs
+                state.completed_inputs = refresh_inputs() if recovered else None
+                state.retry_at = time.monotonic() + 30.0
+                state.recovered = recovered
+            return recovered
+    except ClientAuthenticationRequired:
+        return False
+    except Exception as refresh_error:
         logger.debug("Silent cookie refresh did not recover auth error_type=%s", type(refresh_error).__name__)
         return False
 

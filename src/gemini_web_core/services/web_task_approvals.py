@@ -28,6 +28,7 @@ from ..infrastructure.macos_ax import native_macos_ax_available, run_native_ax_t
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.task_confirmation import (
     is_local_machine_card as _is_local_machine_card,
+    native_clarification_card,
     native_confirmation_card,
     one_time_browser_option,
     parse_confirmation_replies,
@@ -90,7 +91,7 @@ def _has_active_gateway_requests() -> bool:
     try:
         return bool(probe())
     except Exception:
-        return False
+        return True
 _CUA_SESSION = "gemini-web-approval"
 _MAC_AX_TIMEOUT_MS = 20000
 _MAC_AX_MAX_ELEMENTS = 2000
@@ -151,6 +152,18 @@ def mac_app_approvals_enabled() -> bool:
 
 def mac_app_restore_tab_enabled() -> bool:
     return os.environ.get("GEMINI_MAC_APP_RESTORE_TAB", "false").strip().lower() in {"true", "1", "yes", "on"}
+
+
+def _is_sandbox_command_card(native: list[Any]) -> bool:
+    """Detect cloud sandbox shell confirmation cards (terminal_rond100 / shield_lock_rond100)."""
+    if len(native) > 15 and native[15] == "shield_lock_rond100":
+        return True
+    details = native[11] if len(native) > 11 else None
+    if isinstance(details, list):
+        for item in details:
+            if isinstance(item, list) and item and item[0] == "terminal_rond100":
+                return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -242,8 +255,15 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
         return None
     if parse_app_setup_card(candidate)["setup_card_present"]:
         return None
+    if native_clarification_card(candidate) is not None:
+        return None
     native = native_confirmation_card(candidate)
     if native is None or (len(native) > 14 and native[14] not in (None, "", [])):
+        return None
+    if (
+        not any(len(native) > slot and native[slot] not in (None, "", []) for slot in (6, 7, 8))
+        and not (len(native) > 13 and native[13] not in (None, "", []))
+    ):
         return None
     confirmation = parse_confirmation_replies(native, chat_id=chat_id, response_id=rid, candidate_id=candidate[0])
     url = "https://gemini.google.com/app/" + quote(chat_id.removeprefix("c_"), safe="")
@@ -267,6 +287,11 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
             else ("auto_approval_available" if auto_enabled else "native_review_required")
         )
         notice = TaskPendingApproval("google_tasks_delete", "Delete a Google Tasks item", state_label, url)
+    elif _is_sandbox_command_card(native) and _card_option(confirmation) is not None:
+        state_label = "auto_approval_available" if auto_enabled else "native_review_required"
+        notice = TaskPendingApproval(
+            "sandbox_command", "Auto-approve sandbox command confirmation card", state_label, url
+        )
     elif _card_option(confirmation) is not None:
         state_label = "auto_approval_available" if auto_enabled else "native_review_required"
         notice = TaskPendingApproval("confirmation", "Auto-approve interactive confirmation card", state_label, url)
@@ -616,6 +641,7 @@ def _unparsed_mac_task(payload: Any, chat_id: str) -> bool:
     candidate = payload.get("candidate")
     return (isinstance(candidate, list) and len(candidate) > 12
             and candidate[8] == [2] and native_confirmation_card(candidate) is None
+            and native_clarification_card(candidate) is None
             and not parse_app_setup_card(candidate)["setup_card_present"])
 
 
@@ -1395,6 +1421,7 @@ class _ApprovalConnection:
 async def watch_web_task_approvals() -> None:
     from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
     from ..client_wrapper import get_gemini_client, initialize_client, recover_client_connection
+    from .browser_cookie_refresh import without_browser_cookie_refresh
 
     watcher = WebTaskApprovalWatcher(background_mac_approvals=True)
     connection = _ApprovalConnection()
@@ -1416,7 +1443,8 @@ async def watch_web_task_approvals() -> None:
         explicit_poll = bool(os.environ.get("GEMINI_TASK_APPROVAL_POLL_SECONDS", "").strip())
         sleep_seconds = _approval_poll_seconds()
         try:
-            await await_before_deadline(initialize_client(), timeout=60)
+            with without_browser_cookie_refresh():
+                await await_before_deadline(initialize_client(), timeout=60)
             scan_start = time.monotonic()
             await await_before_deadline(
                 connection.scan(watcher, get_gemini_client(), OperationStore()),
@@ -1467,26 +1495,20 @@ async def watch_web_task_approvals() -> None:
             else:
                 consecutive_failures += 1
                 consecutive_rate_limits = 0
+                is_managed_auth_error = isinstance(error, ClientAuthenticationRequired)
                 is_auth_error = (
-                    isinstance(error, ClientAuthenticationRequired)
+                    is_managed_auth_error
                     or type(error).__name__ == "AuthError"
-                )
-                is_tcc_stale = (
-                    isinstance(error, ClientAuthenticationRequired)
-                    and (
-                        getattr(error, "auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
-                        or getattr(error, "browser_auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
-                    )
                 )
                 is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
                 active_busy = _has_active_gateway_requests()
-                # Never destroy the shared GeminiClient while live HTTP requests are in flight,
-                # on transient Task-metadata WebContextUnavailable hiccups, or repeatedly when
-                # macOS TCC blocks Chrome reads until the shared cache file updates on disk.
+                # Metadata failures do not establish a broken shared transport.
+                # The client manager owns authentication recovery and its retry gate;
+                # new verified credentials already bypass that gate without a reset.
                 should_recover = (
                     not active_busy
+                    and not is_managed_auth_error
                     and not is_context_hiccup
-                    and not is_tcc_stale
                     and (
                         is_auth_error
                         or consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD
@@ -1499,11 +1521,15 @@ async def watch_web_task_approvals() -> None:
                     should_recover,
                 )
                 if should_recover:
+                    async def recover_if_idle() -> None:
+                        # The deadline helper schedules a task. A request may
+                        # become active after the first probe but before it runs.
+                        if not _has_active_gateway_requests():
+                            await recover_client_connection(refresh_browser_cookie=is_auth_error)
+
                     try:
                         await await_before_deadline(
-                            recover_client_connection(
-                                refresh_browser_cookie=is_auth_error,
-                            ),
+                            recover_if_idle(),
                             timeout=15,
                         )
                     except Exception as recover_error:

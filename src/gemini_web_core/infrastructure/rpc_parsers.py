@@ -11,7 +11,7 @@ from typing import Any, Callable, Literal, Mapping
 
 from ..domain.conversations import is_valid_remote_chat_id
 from .rpc_contracts import GRAPHQL_READ_CONTRACTS, GraphQLReadContract, RPCContract, get_contract
-from .task_confirmation import native_confirmation_card, parse_confirmation_replies
+from .task_confirmation import native_clarification_card, native_confirmation_card, parse_confirmation_replies
 from .task_setup import parse_app_setup_card
 
 logger = logging.getLogger(__name__)
@@ -956,8 +956,13 @@ def parse_workflow_turn(body: Any, *, chat_id: str = "", rid: str = "", rcid: st
     # answer. This marker was observed on the native Remy confirmation card.
     input_required = complete and isinstance(text, str) and "googleusercontent.com/action_card_content/" in text
     confirmation: dict[str, Any] = {"input_options": []}
+    clarification = native_clarification_card(candidate) if isinstance(candidate, list) else None
     card = native_confirmation_card(candidate) if isinstance(candidate, list) else None
-    if isinstance(card, list):
+    if isinstance(clarification, list):
+        input_required = complete
+        if complete:
+            confirmation = {"input_options": [], "input_card": {"unsupported": True, "clarification_required": True}}
+    elif isinstance(card, list):
         input_required = complete
         if complete:
             confirmation = parse_confirmation_replies(card, chat_id=chat_id, response_id=rid,
