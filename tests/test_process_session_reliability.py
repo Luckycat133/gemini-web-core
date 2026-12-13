@@ -37,6 +37,13 @@ def test_parse_process_session_frame_marks_status_update():
     assert frame.text == "" and frame.thoughts == ""
 
 
+def test_process_session_noop_stall_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_PS_NOOP_STALL_SECONDS", raising=False)
+    assert ps._noop_stall_timeout_seconds() == 0.0
+    monkeypatch.setenv("GEMINI_API_PS_NOOP_STALL_SECONDS", "240")
+    assert ps._noop_stall_timeout_seconds() == 240.0
+
+
 def test_process_session_aborts_silent_noop_stall(monkeypatch):
     from curl_cffi import requests
     from gemini_web_core import client_manager

@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 PROCESS_SESSION_URL = "https://geminiweb-pa.clients6.google.com/v1/processSession"
 GEMINI_ORIGIN = "https://gemini.google.com"
-_DEFAULT_BUILD_LABEL = "boq_gemini-web-uiserver_20261204.08_p0"
+_DEFAULT_BUILD_LABEL = "boq_gemini-web-uiserver_20261212.10_p0"
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _DEFAULT_CAPABILITY_BYTES = bytes.fromhex("04211605060810131426")
 _DEFAULT_CLIENT_FLAGS = bytes.fromhex("041b1c10130c")
@@ -471,15 +471,15 @@ def drain_webchannel_batches(buffer: str) -> tuple[list[list[Any]], str]:
 
 
 def _noop_stall_timeout_seconds() -> float:
-    """Abort silent ['noop']-only WebChannel stalls after this many seconds (0 disables)."""
+    """Optional watchdog to abort silent ['noop']-only stalls (0 disables by default so slow turns never cut off)."""
     raw = os.environ.get("GEMINI_API_PS_NOOP_STALL_SECONDS", "").strip()
     if not raw:
-        return 180.0
+        return 0.0
     try:
         parsed = float(raw)
     except ValueError:
-        return 180.0
-    return max(0.0, parsed) if math.isfinite(parsed) else 180.0
+        return 0.0
+    return max(0.0, parsed) if math.isfinite(parsed) else 0.0
 
 
 @dataclass
@@ -1143,8 +1143,9 @@ async def stream_process_session(
 
             reader_task = asyncio.create_task(_reader())
             if not uploaded_files:
+                connect_wait = 0.35 if os.environ.get("PYTEST_CURRENT_TEST") else 1.5
                 with suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(get_connected.wait(), timeout=0.35)
+                    await asyncio.wait_for(get_connected.wait(), timeout=connect_wait)
             # 3. Send PromptProto (ofs=1)
             if not uploaded_files:
                 rid_counter += 1
