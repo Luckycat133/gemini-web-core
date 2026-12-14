@@ -181,3 +181,89 @@ def test_proactive_browser_cookie_refresh_schedules_once_and_respects_suppressio
         assert calls == ["proactive-psid"]
 
     asyncio.run(run())
+
+
+def test_process_session_detects_silent_continuation_rejection(monkeypatch):
+    import base64
+    from curl_cffi import requests
+    from gemini_web_core import client_manager
+
+    monkeypatch.setenv("GEMINI_PSID", "cont-owner")
+    cookies = {"__Secure-1PSID": "cont-owner", "SAPISID": "test-auth"}
+    client = SimpleNamespace(_running=True, cookies=cookies, build_label="boq_test")
+    monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
+
+    async def fake_shell(*_args, **_kwargs):
+        return "test-api-key", None
+
+    monkeypatch.setattr(ps, "_ensure_shell_config", fake_shell)
+
+    # Server ignores expected c_expected12345678 and emits a brand-new c_fresh99999999999
+    wrong_frame = ps.pb_bytes(
+        2,
+        ps.pb_bytes(
+            7,
+            ps.pb_bytes(
+                1,
+                ps.pb_bytes(
+                    4,
+                    ps.pb_bytes(
+                        4,
+                        ps.pb_bytes(2, ps.pb_str(1, "c_fresh99999999999") + ps.pb_str(2, "r_new"))
+                        + ps.pb_bytes(5, ps.pb_str(1, "rc_new") + ps.pb_bytes(2, ps.pb_str(1, "No previous message"))),
+                    ),
+                ),
+            ),
+        ),
+    )
+    frame_b64 = base64.b64encode(wrong_frame).decode("ascii")
+
+    class WrongCidResponse:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_content(self):
+            batch = json.dumps([[1, [frame_b64]]])
+            yield f"{len(batch)}\n{batch}\n".encode()
+
+    class WrongCidSession:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, *args, **kwargs):
+            batch = '[[0,["c","cont-sid"]]]'
+            return SimpleNamespace(status_code=200, headers={"x-http-session-id": "cont-gs"}, text=f"{len(batch)}\n{batch}\n")
+
+        def stream(self, *args, **kwargs):
+            return WrongCidResponse()
+
+    monkeypatch.setattr(requests, "AsyncSession", WrongCidSession)
+
+    async def run():
+        emitted = []
+        with pytest.raises(ps.ProcessSessionContinuationRejectedError) as exc_info:
+            async for chunk in ps.stream_process_session(
+                client=client,
+                prompt="[tool_result:1] /tmp",
+                model="neon",
+                continuation=("c_expected12345678", "tok_old"),
+                timeout=0.0,
+            ):
+                emitted.append(chunk)
+        assert emitted == []
+        assert exc_info.value.expected_cid == "c_expected12345678"
+        assert exc_info.value.actual_cid == "c_fresh99999999999"
+
+    asyncio.run(run())

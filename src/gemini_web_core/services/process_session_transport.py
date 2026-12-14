@@ -76,6 +76,15 @@ class ProcessSessionUncertainError(RuntimeError):
     """An accepted turn has no verified terminal result; do not submit it again."""
 
 
+class ProcessSessionContinuationRejectedError(RuntimeError):
+    """Upstream ignored a sticky continuation and allocated a fresh blank chat."""
+
+    def __init__(self, message: str, *, expected_cid: str, actual_cid: str) -> None:
+        super().__init__(message)
+        self.expected_cid = expected_cid
+        self.actual_cid = actual_cid
+
+
 def supports_process_session_files(files: list[str]) -> bool:
     """Only enable the ordinary text-file path verified against native Chat."""
     return all(Path(path).suffix.lower() == ".txt" for path in files)
@@ -1077,6 +1086,27 @@ async def stream_process_session(
                                                     last_seq = sequence
                                                     saw_progress = True
                                                     poll_failures = 0
+                                                if (
+                                                    continuation is not None
+                                                    and recovered_cid is None
+                                                    and frame.cid
+                                                    and frame.cid != continuation[0]
+                                                ):
+                                                    observe_upstream_identity(
+                                                        ProcessSessionChunk(cid=frame.cid, rid=frame.rid, rcid=frame.rcid)
+                                                    )
+                                                    logger.warning(
+                                                        "process_session continuation_rejected request=%s expected_cid=%s actual_cid=%s",
+                                                        req_uuid, continuation[0], frame.cid,
+                                                    )
+                                                    await queue.put(
+                                                        ProcessSessionContinuationRejectedError(
+                                                            f"processSession continuation rejected (expected {continuation[0]}, got {frame.cid})",
+                                                            expected_cid=continuation[0],
+                                                            actual_cid=frame.cid,
+                                                        )
+                                                    )
+                                                    return
                                                 if frame.cid:
                                                     cid = frame.cid
                                                     server_cid_observed = True
@@ -1250,9 +1280,9 @@ async def stream_process_session(
                 setattr(error, "process_session_cid", cid)
             raise
         except Exception as error:
-            if sid_failure is not None and not terminal_observed and not isinstance(error, ProcessSessionAttachmentError):
+            if sid_failure is not None and not terminal_observed and not isinstance(error, (ProcessSessionAttachmentError, ProcessSessionContinuationRejectedError)):
                 raise ProcessSessionUncertainError(str(sid_failure)) from error
-            if prompt_submitted and not terminal_observed and not isinstance(error, (ProcessSessionAttachmentError, ProcessSessionUncertainError)):
+            if prompt_submitted and not terminal_observed and not isinstance(error, (ProcessSessionAttachmentError, ProcessSessionUncertainError, ProcessSessionContinuationRejectedError)):
                 raise ProcessSessionUncertainError(str(error)) from error
             raise
         finally:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 (2026-12-14)
+
+- Detect silent `/v1/processSession` continuation rejection (`frame.cid != continuation[0]`) before emitting any output, raising `ProcessSessionContinuationRejectedError` (while recording the orphaned `actual_cid` for cleanup) so gateways never stream amnesiac blank-chat replies when upstream drops a sticky continuation.
+
 ## 0.1.5 (2026-12-13)
 
 - Proactively trigger the installed macOS on-demand browser cookie refresh helper in the background once the verified session cache exceeds 45 minutes (`GEMINI_BROWSER_PROACTIVE_REFRESH_SECONDS`, default `2700`, `0` disables), preventing silent `__Secure-1PSIDTS` expiry from breaking remote cleanup and Web Task approvals while `/v1/processSession` stays active.
