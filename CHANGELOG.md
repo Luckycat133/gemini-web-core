@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.7 (2026-12-15)
+
+- Never silently fall back to `"hydrogen"` in `_resolve_approval_model` / `_approve_web_task_browser` when a Task conversation's `model_id` is missing or unmapped; scan up to 10 recent turns and fall back to DOM click approval instead of downgrading Carbon/Neon/Auto chats to Hydrogen.
+- Require `gemini-auto-approver>=0.1.2,<0.2` (faster targeted native macOS AX traversal and model-selector chrome guard).
+
 ## 0.1.6 (2026-12-14)
 
 - Detect silent `/v1/processSession` continuation rejection (`frame.cid != continuation[0]`) before emitting any output, raising `ProcessSessionContinuationRejectedError` (while recording the orphaned `actual_cid` for cleanup) so gateways never stream amnesiac blank-chat replies when upstream drops a sticky continuation.

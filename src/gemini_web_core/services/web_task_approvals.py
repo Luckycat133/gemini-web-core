@@ -303,21 +303,25 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
     return PendingWebTaskCard(chat_id, rid, candidate[0], confirmation, notice, delete_title, local_machine, model_id)
 
 
-def _resolve_approval_model(client: Any, model_id: str | None) -> tuple[Any, str]:
-    """Preserve the conversation's observed model_id so approvals never downgrade neon/carbon/auto to hydrogen."""
-    if model_id:
-        registry = getattr(client, "_model_registry", None)
-        if isinstance(registry, dict):
-            matched = registry.get(model_id)
-            if matched is None:
-                for entry in registry.values():
-                    if getattr(entry, "model_id", None) == model_id:
-                        matched = entry
-                        break
-            if matched is not None:
-                family = model_policy_family(matched)
-                return matched, ("unspecified" if family == "auto" else "task")
-    return "hydrogen", "task"
+def _resolve_approval_model(client: Any, model_id: str | None) -> tuple[Any, str] | None:
+    """Preserve the conversation's observed model_id so approvals never downgrade neon/carbon/auto to hydrogen.
+
+    Returns ``None`` when ``model_id`` is absent or unmapped rather than guessing ``hydrogen``.
+    """
+    if not model_id:
+        return None
+    registry = getattr(client, "_model_registry", None)
+    if isinstance(registry, dict):
+        matched = registry.get(model_id)
+        if matched is None:
+            for entry in registry.values():
+                if getattr(entry, "model_id", None) == model_id:
+                    matched = entry
+                    break
+        if matched is not None:
+            family = model_policy_family(matched)
+            return matched, ("unspecified" if family == "auto" else "task")
+    return None
 
 
 async def _approve_web_task_browser(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> bool:
@@ -333,14 +337,10 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
     latest = pending_web_task_card(await fetch_task_progress_turn(client, chat_id))
     if latest != card or not web_task_approvals_enabled() or current_account_key() != owner:
         return False
-    if not store.claim_web_task_approval(owner, *identity, allow_owned=True):
-        return False
-    reply = next(item for item in card.confirmation["input_card"]["replies"]
-                 if item["input_option_id"] == option["input_option_id"])
     effective_model_id = card.model_id
     if effective_model_id is None:
         try:
-            recent_turns = await fetch_recent_task_turns(client, chat_id, limit=4)
+            recent_turns = await fetch_recent_task_turns(client, chat_id, limit=10)
             for turn in recent_turns:
                 mid = turn.get("model_id") if isinstance(turn, dict) else None
                 if isinstance(mid, str) and mid.strip():
@@ -348,7 +348,21 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
                     break
         except Exception:
             pass
-    approval_model, policy_purpose = _resolve_approval_model(client, effective_model_id)
+    resolved_model = _resolve_approval_model(client, effective_model_id)
+    if resolved_model is None:
+        logger.warning(
+            "Refusing Web Task RPC approval without verified conversation model_id "
+            "chat_id=%s response_id=%s raw_model_id=%s; falling back to DOM click to avoid model downgrade",
+            chat_id,
+            card.response_id,
+            effective_model_id,
+        )
+        return await _approve_web_task_dom_card(client, store, owner, card)
+    approval_model, policy_purpose = resolved_model
+    if not store.claim_web_task_approval(owner, *identity, allow_owned=True):
+        return False
+    reply = next(item for item in card.confirmation["input_card"]["replies"]
+                 if item["input_option_id"] == option["input_option_id"])
     verified = False
     try:
         with (client.task_generation_scope(chat_id, action_choice_id=reply["action_choice_id"]),

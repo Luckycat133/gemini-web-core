@@ -286,3 +286,44 @@ def test_mac_dispatch_uses_shared_matcher_and_verifies_turn(monkeypatch, approva
     client.generate_content.assert_not_awaited()
     if case == "stale":
         store.release_unmatched_web_task_approval.assert_called_once()
+
+
+def test_resolve_approval_model_never_defaults_to_hydrogen():
+    client = SimpleNamespace(
+        _model_registry={
+            "95a4c0abcba24364": SimpleNamespace(
+                model_id="95a4c0abcba24364",
+                model_name="gemini-carbon",
+                display_name="4 Carbon",
+                aliases=(),
+            ),
+            "1d44b34bcaa1c04d": SimpleNamespace(
+                model_id="1d44b34bcaa1c04d",
+                model_name="gemini-自动",
+                display_name="自动",
+                aliases=(),
+            ),
+        }
+    )
+    assert w._resolve_approval_model(client, None) is None
+    assert w._resolve_approval_model(client, "unknown_id") is None
+    matched_carbon = w._resolve_approval_model(client, "95a4c0abcba24364")
+    assert matched_carbon is not None and matched_carbon[0].model_name == "gemini-carbon" and matched_carbon[1] == "task"
+    matched_auto = w._resolve_approval_model(client, "1d44b34bcaa1c04d")
+    assert matched_auto is not None and matched_auto[1] == "unspecified"
+
+
+def test_web_approval_falls_back_to_dom_instead_of_downgrading_when_model_unknown(monkeypatch, approval):
+    card, client, store = approval
+    card.model_id = None
+    monkeypatch.setattr(w, "_resolve_approval_model", lambda *_: None)
+    monkeypatch.setattr(w, "fetch_task_progress_turn", AsyncMock(return_value={"latest_verified": True}))
+    monkeypatch.setattr(w, "fetch_recent_task_turns", AsyncMock(return_value=[]))
+    dom_fallback = AsyncMock(return_value=True)
+    monkeypatch.setattr(w, "_approve_web_task_dom_card", dom_fallback)
+
+    result = asyncio.run(w._approve_web_task_browser(client, store, "owner", card))
+    assert result is True
+    dom_fallback.assert_awaited_once_with(client, store, "owner", card)
+    client.generate_content.assert_not_awaited()
+    store.claim_web_task_approval.assert_not_called()
