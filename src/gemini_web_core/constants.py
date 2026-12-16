@@ -84,7 +84,7 @@ _RESEARCH_REFUSAL_REPLIES = frozenset({
     "I cannot assist with that as I am only a language model.",
 })
 _RESEARCH_REFUSAL_PATTERN = re.compile(
-    r"\A(?:我(?:只是)?一个(?:语言模型|文本\s*AI)|"
+    r"\A(?:我只?是一个(?:语言模型|文本\s*AI)|"
     r"我没法提供(?:这方面的)?帮助|"
     r"请恕我爱莫能助|"
     r"I(?:'m| am) (?:just )?a (?:language model|text-based AI)|"

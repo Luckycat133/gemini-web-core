@@ -37,7 +37,9 @@ _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _DEFAULT_CAPABILITY_BYTES = bytes.fromhex("04211605060810131426")
 _DEFAULT_CLIENT_FLAGS = bytes.fromhex("041b1c10130c")
 _API_KEY_RE = re.compile(r'"d2zJAe":"(AIza[0-9A-Za-z_-]{30,45})"')
-_SERVER_TOKEN_RE = re.compile(r'"PI9WOb":"([A-Za-z0-9_=-]{50,})"')
+_SERVER_TOKEN_RE = re.compile(r'"PI9WOb":"((?:[^"\\]|\\.)*)"')
+_SERVER_TOKEN_VALID_RE = re.compile(r"^[A-Za-z0-9_+=/\-]{50,}$")
+_LANGUAGE_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 # Prefer native Chat for every supported model. The legacy StreamGenerate path
 # can return 1095 for Neon/Carbon while the same account's processSession works.
 # Keep the explicit model allowlist override and bounded pre-emission fallback.
@@ -334,7 +336,45 @@ def extract_process_session_api_key(html: str) -> str | None:
 
 def extract_process_session_server_token(html: str) -> str | None:
     match = _SERVER_TOKEN_RE.search(html or "")
-    return match.group(1) if match else None
+    if not match:
+        return None
+    raw = match.group(1)
+    try:
+        decoded = json.loads(f'"{raw}"')
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(decoded, str) or not _SERVER_TOKEN_VALID_RE.fullmatch(decoded):
+        return None
+    return decoded
+
+
+def _resolve_process_session_language(client: Any, default: str = "zh-CN") -> str:
+    candidate = str(getattr(client, "language", "") or "").strip()
+    if candidate and _LANGUAGE_TAG_RE.fullmatch(candidate):
+        return candidate
+    return default
+
+
+def _accept_language_header(language: str) -> str:
+    primary = language.split("-")[0].lower()
+    if primary == "en":
+        return f"{language},en;q=0.9" if language.lower() != "en" else "en-US,en;q=0.9"
+    return f"{language},{primary};q=0.9,en;q=0.8"
+
+
+def build_process_session_headers(*, language: str = "zh-CN") -> dict[str, str | None]:
+    """Build Chrome-consistent CORS XHR headers without overriding curl_cffi's matched User-Agent."""
+    return {
+        "Origin": GEMINI_ORIGIN,
+        "Referer": f"{GEMINI_ORIGIN}/",
+        "Accept": "*/*",
+        "Accept-Language": _accept_language_header(language),
+        "Sec-Fetch-Site": "same-site",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-User": None,
+        "Upgrade-Insecure-Requests": None,
+    }
 
 
 def build_ext525_header(
@@ -609,13 +649,19 @@ async def _ensure_shell_config(
         from curl_cffi.requests import AsyncSession
 
         async with AsyncSession(cookies=dict(cookies), impersonate="chrome") as session:
-            resp = await session.get(f"{GEMINI_ORIGIN}/app", timeout=20)
+            resp = await session.get(
+                f"{GEMINI_ORIGIN}/app",
+                headers={"Accept-Language": _accept_language_header("zh-CN")},
+                timeout=20,
+            )
             if resp.status_code != 200:
                 raise RuntimeError(f"Failed to fetch Gemini web app shell (HTTP {resp.status_code})")
             api_key = extract_process_session_api_key(resp.text)
             if not api_key:
                 raise RuntimeError("Could not discover d2zJAe public API key from Gemini web shell.")
             server_token = extract_process_session_server_token(resp.text)
+            if not server_token:
+                logger.warning("process_session shell_config missing PI9WOb X-Server-Token")
             _API_KEY_CACHE[account_key] = api_key
             _SHELL_CONFIG_CACHE[account_key] = (api_key, server_token, time.monotonic())
             return api_key, server_token
@@ -683,6 +729,7 @@ async def stream_process_session(
     model_number = resolve_thinking_mode_id(model) or 1
     level_id = resolve_thinking_level_id(thinking_level) or 1
     build_label = str(getattr(client, "build_label", "") or _DEFAULT_BUILD_LABEL)
+    language = _resolve_process_session_language(client)
     req_uuid = str(uuid.uuid4()).upper()
     sess_uuid = str(uuid.uuid4()).upper()
 
@@ -693,6 +740,7 @@ async def stream_process_session(
         temporary=temporary,
         build_label=build_label,
         session_uuid=sess_uuid,
+        language=language,
     )
     ext5358_b64 = base64.b64encode(pb_str(1, req_uuid) + pb_varint(2, 1)).decode("ascii")
 
@@ -712,14 +760,7 @@ async def stream_process_session(
         "",
     ])
     http_headers_param = "\r\n".join(http_header_lines)
-    common_headers = {
-        "Origin": GEMINI_ORIGIN,
-        "Referer": f"{GEMINI_ORIGIN}/",
-        "User-Agent": (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
-        ),
-    }
+    common_headers = build_process_session_headers(language=language)
 
     rid_counter = random.randint(10000, 89999)
     gsessionid = ""
@@ -855,6 +896,7 @@ async def stream_process_session(
                 req_uuid=req_uuid,
                 temporary=temporary,
                 continuation=continuation,
+                language=language,
                 files=uploaded_files,
             )
         ).decode("ascii")
@@ -931,7 +973,7 @@ async def stream_process_session(
                         channel_valid = True
                         resume = build_init_frame(
                             model_id=model_id, model_number=model_number, thinking_level_id=level_id,
-                            req_uuid=req_uuid, temporary=temporary, recovery=(recovered_cid, prompt),
+                            req_uuid=req_uuid, temporary=temporary, language=language, recovery=(recovered_cid, prompt),
                         )
                         rid_counter += 1
                         verify_owner()

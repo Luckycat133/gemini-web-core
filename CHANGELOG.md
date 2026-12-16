@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.10 (2026-12-16)
+
+- Fix `/v1/processSession` browser fingerprint mismatches: remove the stale hardcoded `User-Agent: Chrome/136.0.0.0` override (allowing `curl_cffi` `impersonate="chrome"` to emit matching UA, `sec-ch-ua`, and TLS/HTTP2 fingerprints), send authentic cross-subdomain CORS XHR headers (`Accept: */*`, `Sec-Fetch-Site: same-site`, `Sec-Fetch-Mode: cors`, `Sec-Fetch-Dest: empty`, stripping default navigation `Sec-Fetch-User` and `Upgrade-Insecure-Requests`), and align `Accept-Language` with the protobuf `language` field.
+- Fix `extract_process_session_server_token` (`PI9WOb` -> `X-Server-Token`) to JSON-unescape `\u003d` padding in `/app` HTML instead of silently dropping `X-Server-Token` ~67% of the time, and warn when `PI9WOb` is absent.
+
 ## 0.1.9 (2026-12-16)
 
 - Strictly separate Mac-attached conversations from Web RPC approvals: extract `client_origin` (`turn[2][6]`, `41` = Mac `Gemini.app`) and `bound_device` (`turn[2][12]`, e.g. `["<UUID>", "Robert's Mac Mini"]`) in `rpc_parsers._task_progress_turn` and `fetch_task_progress_turn`.

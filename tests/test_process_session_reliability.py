@@ -267,3 +267,29 @@ def test_process_session_detects_silent_continuation_rejection(monkeypatch):
         assert exc_info.value.actual_cid == "c_fresh99999999999"
 
     asyncio.run(run())
+
+
+def test_extract_process_session_server_token_decodes_json_unicode_escapes():
+    token = "CAMSxQcV" + ("A" * 80) + "=="
+    escaped_token = token.replace("=", "\\u003d")
+    escaped_html = (
+        '{"d2zJAe":"AIzaSyAPW83vTESTKEY1234567890abcdefg",'
+        f'"PI9WOb":"{escaped_token}"}}'
+    )
+    assert ps.extract_process_session_server_token(escaped_html) == token
+    assert ps.extract_process_session_server_token('{"PI9WOb":"short\\u003d"}') is None
+    assert ps.extract_process_session_server_token('{"PI9WOb":"' + ("!" * 80) + '"}') is None
+
+
+def test_build_process_session_headers_uses_cors_xhr_without_stale_ua():
+    headers = ps.build_process_session_headers(language="zh-CN")
+    assert "User-Agent" not in headers
+    assert headers["Origin"] == "https://gemini.google.com"
+    assert headers["Referer"] == "https://gemini.google.com/"
+    assert headers["Accept"] == "*/*"
+    assert headers["Accept-Language"] == "zh-CN,zh;q=0.9,en;q=0.8"
+    assert headers["Sec-Fetch-Site"] == "same-site"
+    assert headers["Sec-Fetch-Mode"] == "cors"
+    assert headers["Sec-Fetch-Dest"] == "empty"
+    assert headers["Sec-Fetch-User"] is None
+    assert headers["Upgrade-Insecure-Requests"] is None
