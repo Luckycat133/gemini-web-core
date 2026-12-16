@@ -50,7 +50,7 @@ _TASK_CHAT_ID = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
 _DELETE_RULES_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
 _SUBAGENT_PARENT_SCAN_LIMIT = 20
 _RECENT_COMPLETED_SUBAGENT_SCAN_LIMIT = 3
-_APPROVAL_DISPATCH_TIMEOUT_SECONDS = 6.0
+_APPROVAL_DISPATCH_TIMEOUT_SECONDS = 12.0
 _ACTIVE_BURST_APPROVAL_POLL_SECONDS = 2.0
 _DEFAULT_APPROVAL_POLL_SECONDS = 3.0
 _IDLE_APPROVAL_POLL_SECONDS = 8.0
@@ -379,7 +379,7 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
             except (asyncio.TimeoutError, TimeoutError):
                 pass
         # A dispatched reply may still be propagating. Only repeat the read.
-        for delay in (0, 0.5, 1.0):
+        for delay in (0, 1.0, 2.5):
             if delay:
                 await asyncio.sleep(delay)
             if current_account_key() != owner:
@@ -396,7 +396,8 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
     finally:
         # A timeout, cancellation or crash never causes an automatic resend.
         store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
-        logger.info(
+        log_fn = logger.info if verified else logger.warning
+        log_fn(
             "Web Task approval dispatched chat_id=%s response_id=%s option=%s model=%s verified=%s",
             chat_id,
             card.response_id,
@@ -463,7 +464,8 @@ async def _approve_google_tasks_delete(client: Any, store: OperationStore, owner
     finally:
         if claimed:
             store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
-            logger.info(
+            log_fn = logger.info if verified else logger.warning
+            log_fn(
                 "Web Task DOM approval dispatched chat_id=%s response_id=%s verified=%s",
                 card.chat_id,
                 card.response_id,
@@ -521,7 +523,8 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
     finally:
         if claimed:
             store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
-            logger.info(
+            log_fn = logger.info if verified else logger.warning
+            log_fn(
                 "Web Task DOM approval dispatched chat_id=%s response_id=%s verified=%s",
                 card.chat_id,
                 card.response_id,

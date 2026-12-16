@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.8 (2026-12-16)
+
+- Increase Web Task approval RPC dispatch timeout (`6s -> 12s`) and continuation verification read window (`1.5s -> 3.5s`) to prevent slow Google Task acknowledgments from falsely locking cards in `dispatch_unverified`.
+- Log unverified Web Task RPC and DOM approval dispatches at `WARNING` level so stuck cards are immediately visible under `--log-level warning`.
+
 ## 0.1.7 (2026-12-15)
 
 - Never silently fall back to `"hydrogen"` in `_resolve_approval_model` / `_approve_web_task_browser` when a Task conversation's `model_id` is missing or unmapped; scan up to 10 recent turns and fall back to DOM click approval instead of downgrading Carbon/Neon/Auto chats to Hydrogen.

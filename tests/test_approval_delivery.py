@@ -327,3 +327,16 @@ def test_web_approval_falls_back_to_dom_instead_of_downgrading_when_model_unknow
     dom_fallback.assert_awaited_once_with(client, store, "owner", card)
     client.generate_content.assert_not_awaited()
     store.claim_web_task_approval.assert_not_called()
+
+
+def test_unverified_web_approval_logs_warning_and_uses_extended_timeout(monkeypatch, approval, caplog):
+    card, client, store = approval
+    assert w._APPROVAL_DISPATCH_TIMEOUT_SECONDS >= 12.0
+    active = dict(chat_id=card.chat_id, response_id="r_1", upstream_status=5, latest_verified=True)
+    store.claim_web_task_approval.return_value = True
+    monkeypatch.setattr(w, "fetch_task_progress_turn", AsyncMock(return_value=active))
+    monkeypatch.setattr(w.asyncio, "sleep", AsyncMock())
+    with caplog.at_level("WARNING", logger=w.logger.name):
+        result = asyncio.run(w._approve_web_task_browser(client, store, "owner", card))
+    assert result is False
+    assert any("verified=False" in rec.getMessage() for rec in caplog.records)
