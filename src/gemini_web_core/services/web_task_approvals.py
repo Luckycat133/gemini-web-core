@@ -239,6 +239,19 @@ def _card_option(confirmation: dict[str, Any]) -> dict[str, str] | None:
     return select_auto_approve_option(confirmation) or one_time_browser_option(confirmation)
 
 
+_MAC_DESKTOP_CLIENT_ORIGIN = 41
+
+
+def _turn_has_mac_device_bridge(payload: Any) -> bool:
+    """Return True when turn metadata indicates Mac Gemini.app or a bound local device bridge."""
+    if not isinstance(payload, dict):
+        return False
+    bound = payload.get("bound_device")
+    if isinstance(bound, (list, tuple)) and any(isinstance(item, str) and item.strip() for item in bound):
+        return True
+    return payload.get("client_origin") == _MAC_DESKTOP_CLIENT_ORIGIN
+
+
 def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
     if (not isinstance(payload, dict) or payload.get("latest_verified") is not True
             or type(payload.get("upstream_status")) is not int
@@ -268,7 +281,7 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
     confirmation = parse_confirmation_replies(native, chat_id=chat_id, response_id=rid, candidate_id=candidate[0])
     url = "https://gemini.google.com/app/" + quote(chat_id.removeprefix("c_"), safe="")
     delete_title = None
-    local_machine = _is_local_machine_card(native)
+    local_machine = _is_local_machine_card(native) or _turn_has_mac_device_bridge(payload)
     auto_enabled = web_task_approvals_enabled()
     if local_machine:
         if mac_app_approvals_enabled():
@@ -1206,6 +1219,26 @@ class WebTaskApprovalWatcher:
             if card is None or card.chat_id != chat_id or current_account_key() != owner:
                 return "skipped"
             if card.local_machine:
+                if not mac_app_approvals_enabled():
+                    return "skipped"
+                if self._background_mac_approvals:
+                    return self._schedule_mac_approval(client, store, owner, card)
+                approved = await _approve_mac_gemini_app_card(client, store, owner, card)
+                return "approved" if approved else "skipped"
+            # Belt-and-suspenders guard: if recent turns of this chat used the Mac
+            # Gemini.app bridge (client_origin=41 or bound_device), never send a Web RPC
+            # or Web DOM approval that would disconnect the local Mac bridge.
+            try:
+                recent_turns = await fetch_recent_task_turns(client, chat_id, limit=6)
+            except Exception:
+                recent_turns = []
+            if any(_turn_has_mac_device_bridge(recent) for recent in recent_turns):
+                logger.warning(
+                    "Refusing Web approval on Mac-attached Task chat_id=%s response_id=%s "
+                    "to preserve local Mac bridge connection",
+                    chat_id,
+                    card.response_id,
+                )
                 if not mac_app_approvals_enabled():
                     return "skipped"
                 if self._background_mac_approvals:

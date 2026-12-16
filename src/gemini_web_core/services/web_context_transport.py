@@ -139,6 +139,10 @@ async def fetch_task_progress_turn(client: Any, chat_id: str, rid: str | None = 
     }
     if isinstance(value.get('model_id'), str) and value['model_id'].strip():
         turn_result['model_id'] = value['model_id'].strip()
+    if type(value.get('client_origin')) is int:
+        turn_result['client_origin'] = value['client_origin']
+    if isinstance(value.get('bound_device'), list) and value['bound_device']:
+        turn_result['bound_device'] = list(value['bound_device'])
     return turn_result
 
 

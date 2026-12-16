@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.9 (2026-12-16)
+
+- Strictly separate Mac-attached conversations from Web RPC approvals: extract `client_origin` (`turn[2][6]`, `41` = Mac `Gemini.app`) and `bound_device` (`turn[2][12]`, e.g. `["<UUID>", "Robert's Mac Mini"]`) in `rpc_parsers._task_progress_turn` and `fetch_task_progress_turn`.
+- Mark confirmation cards on Mac-origin or device-bound turns (including `terminal_rond100` network commands) as `local_machine=True` and scan recent chat turns before Web RPC/DOM dispatch so Web approvals never interrupt Mac commands or disconnect the local Mac bridge.
+
 ## 0.1.8 (2026-12-16)
 
 - Increase Web Task approval RPC dispatch timeout (`6s -> 12s`) and continuation verification read window (`1.5s -> 3.5s`) to prevent slow Google Task acknowledgments from falsely locking cards in `dispatch_unverified`.

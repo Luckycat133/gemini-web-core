@@ -812,8 +812,15 @@ def _task_progress_turn(turn: Any) -> dict[str, Any] | None:
         return None
     result: dict[str, Any] = {'chat_id': metadata[0], 'response_id': metadata[1], 'candidates': candidates}
     turn_meta = turn[2]
-    if isinstance(turn_meta, list) and len(turn_meta) > 4 and isinstance(turn_meta[4], str) and turn_meta[4].strip():
-        result['model_id'] = turn_meta[4].strip()
+    if isinstance(turn_meta, list):
+        if len(turn_meta) > 4 and isinstance(turn_meta[4], str) and turn_meta[4].strip():
+            result['model_id'] = turn_meta[4].strip()
+        if len(turn_meta) > 6 and type(turn_meta[6]) is int:
+            result['client_origin'] = turn_meta[6]
+        if len(turn_meta) > 12 and isinstance(turn_meta[12], list):
+            device = [item.strip() for item in turn_meta[12] if isinstance(item, str) and item.strip()]
+            if device:
+                result['bound_device'] = device
     return result
 
 

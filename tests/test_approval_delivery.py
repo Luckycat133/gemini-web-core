@@ -340,3 +340,73 @@ def test_unverified_web_approval_logs_warning_and_uses_extended_timeout(monkeypa
         result = asyncio.run(w._approve_web_task_browser(client, store, "owner", card))
     assert result is False
     assert any("verified=False" in rec.getMessage() for rec in caplog.records)
+
+
+def test_task_progress_turn_parses_mac_client_origin_and_bound_device():
+    from gemini_web_core.infrastructure.rpc_parsers import _task_progress_turn
+
+    mac_turn = [
+        ["c_mac", "r_1"],
+        None,
+        [["hello"], 2, None, 1, "797f3d0293f288ad", None, 41, None, None, None, None, None, ["UUID-1", "Robert's Mac Mini"]],
+        [[["rc_1", ["ok"]]]],
+    ]
+    parsed_mac = _task_progress_turn(mac_turn)
+    assert parsed_mac is not None
+    assert parsed_mac["client_origin"] == 41
+    assert parsed_mac["bound_device"] == ["UUID-1", "Robert's Mac Mini"]
+
+    cloud_turn = [
+        ["c_cloud", "r_2"],
+        None,
+        [["允许"], 2, None, 1, "95a4c0abcba24364", None, 40],
+        [[["rc_2", ["ok"]]]],
+    ]
+    parsed_cloud = _task_progress_turn(cloud_turn)
+    assert parsed_cloud is not None
+    assert parsed_cloud["client_origin"] == 40
+    assert "bound_device" not in parsed_cloud
+
+
+def test_pending_card_marks_mac_device_bridge_turn_as_local_machine():
+    native = [None] * 16
+    native[1] = "运行命令"
+    native[2] = "Push repos"
+    native[6] = [["允许", [None, None, None, "允许"]]]
+    native[8] = [["拒绝", [None, None, None, "拒绝"]]]
+    native[11] = [["terminal_rond100", "命令", "`git push`"]]
+    native[15] = "shield_lock_rond100"
+    cand = ["rc_1", ["需要网络权限"], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    cand[12][34] = [[["action"], {"154": native}]]
+
+    cloud_payload = {
+        "chat_id": "c_cloud1",
+        "response_id": "r_1",
+        "candidate": cand,
+        "latest_verified": True,
+        "upstream_status": 5,
+        "client_origin": 40,
+    }
+    cloud_card = w.pending_web_task_card(cloud_payload)
+    assert cloud_card is not None and cloud_card.local_machine is False
+
+    mac_payload = dict(cloud_payload, chat_id="c_mac1", client_origin=41, bound_device=["UUID-1", "Robert's Mac Mini"])
+    mac_card = w.pending_web_task_card(mac_payload)
+    assert mac_card is not None and mac_card.local_machine is True
+
+
+def test_process_task_chat_refuses_web_rpc_when_recent_turn_is_mac_attached(monkeypatch, approval):
+    card, client, store = approval
+    card.local_machine = False
+    monkeypatch.setattr(w, "mac_app_approvals_enabled", lambda: False)
+    monkeypatch.setattr(w, "fetch_task_progress_turn", AsyncMock(return_value={"chat_id": card.chat_id}))
+    monkeypatch.setattr(
+        w,
+        "fetch_recent_task_turns",
+        AsyncMock(return_value=[{"chat_id": card.chat_id, "client_origin": 41, "bound_device": ["UUID-1", "Mac Mini"]}]),
+    )
+    watcher = w.WebTaskApprovalWatcher()
+    result = asyncio.run(watcher._process_task_chat(client, store, "owner", card.chat_id, set()))
+    assert result == "skipped"
+    client.generate_content.assert_not_awaited()
+    store.claim_web_task_approval.assert_not_called()

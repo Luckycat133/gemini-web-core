@@ -1,6 +1,6 @@
 [project]
 name = "gemini-web-core"
-version = "0.1.8"
+version = "0.1.9"
 description = "Shared Gemini Web protocol, authentication, session, RPC, cleanup, and task approval core"
 requires-python = ">=3.11"
 readme = "README.md"
