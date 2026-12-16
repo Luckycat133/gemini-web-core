@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 (2026-12-16)
+
+- Add runtime Web Task auto-approval controls (`set_web_task_approvals_enabled`, `set_task_prefer_conversation_allow`) and live watcher telemetry (`web_task_approval_status_snapshot`: `last_scan_at`, `active_tasks`, `approved_total`, `recent_approvals`, `last_error`) so gateways and desktop apps can toggle and observe Web conversation auto-approvals without restarting.
+
 ## 0.1.10 (2026-12-16)
 
 - Fix `/v1/processSession` browser fingerprint mismatches: remove the stale hardcoded `User-Agent: Chrome/136.0.0.0` override (allowing `curl_cffi` `impersonate="chrome"` to emit matching UA, `sec-ch-ua`, and TLS/HTTP2 fingerprints), send authentic cross-subdomain CORS XHR headers (`Accept: */*`, `Sec-Fetch-Site: same-site`, `Sec-Fetch-Mode: cors`, `Sec-Fetch-Dest: empty`, stripping default navigation `Sec-Fetch-User` and `Upgrade-Insecure-Requests`), and align `Accept-Language` with the protobuf `language` field.

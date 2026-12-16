@@ -410,3 +410,21 @@ def test_process_task_chat_refuses_web_rpc_when_recent_turn_is_mac_attached(monk
     assert result == "skipped"
     client.generate_content.assert_not_awaited()
     store.claim_web_task_approval.assert_not_called()
+
+
+def test_web_task_approval_runtime_toggle_and_snapshot(monkeypatch):
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    try:
+        assert w.set_web_task_approvals_enabled(False) is False
+        assert w.web_task_approvals_enabled() is False
+        assert w.set_web_task_approvals_enabled(True) is True
+        assert w.web_task_approvals_enabled() is True
+        assert w.set_task_prefer_conversation_allow(False) is False
+        assert w.set_task_prefer_conversation_allow(True) is True
+        snap = w.web_task_approval_status_snapshot()
+        assert snap["enabled"] is True
+        assert snap["prefer_conversation_allow"] is True
+        assert "approved_total" in snap and "recent_approvals" in snap
+    finally:
+        w.set_web_task_approvals_enabled(None)

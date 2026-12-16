@@ -136,7 +136,48 @@ def local_gateway_running() -> bool:
         return False
 
 
+_REAL_WALL_TIME = time.time
+_WEB_TASK_APPROVALS_OVERRIDE: bool | None = None
+_WEB_APPROVAL_TELEMETRY: dict[str, Any] = {
+    "last_scan_at": None,
+    "active_tasks": 0,
+    "approved_total": 0,
+    "recent_approvals": [],
+    "last_error": None,
+    "last_error_at": None,
+}
+
+
+def set_web_task_approvals_enabled(enabled: bool | None) -> bool:
+    """Dynamically override Web Task auto-approval without restarting the process."""
+    global _WEB_TASK_APPROVALS_OVERRIDE
+    _WEB_TASK_APPROVALS_OVERRIDE = None if enabled is None else bool(enabled)
+    return web_task_approvals_enabled()
+
+
+def set_task_prefer_conversation_allow(enabled: bool) -> bool:
+    """Toggle conversation-scoped Web Task approval ('Allow in this conversation') at runtime."""
+    os.environ["GEMINI_TASK_PREFER_CONVERSATION_ALLOW"] = "true" if enabled else "false"
+    return prefer_conversation_allow()
+
+
+def web_task_approval_status_snapshot() -> dict[str, Any]:
+    """Return a sanitized live snapshot of the Web Task auto-approval watcher."""
+    return {
+        "enabled": web_task_approvals_enabled(),
+        "prefer_conversation_allow": prefer_conversation_allow(),
+        "last_scan_at": _WEB_APPROVAL_TELEMETRY["last_scan_at"],
+        "active_tasks": int(_WEB_APPROVAL_TELEMETRY["active_tasks"]),
+        "approved_total": int(_WEB_APPROVAL_TELEMETRY["approved_total"]),
+        "recent_approvals": list(_WEB_APPROVAL_TELEMETRY["recent_approvals"]),
+        "last_error": _WEB_APPROVAL_TELEMETRY["last_error"],
+        "last_error_at": _WEB_APPROVAL_TELEMETRY["last_error_at"],
+    }
+
+
 def web_task_approvals_enabled() -> bool:
+    if _WEB_TASK_APPROVALS_OVERRIDE is not None:
+        return _WEB_TASK_APPROVALS_OVERRIDE
     return (
         task_auto_approve_enabled()
         and os.environ.get("GEMINI_TASK_WEB_APPROVALS", "true").strip().lower() not in {"false", "0", "no", "off"}
@@ -1509,6 +1550,23 @@ async def watch_web_task_approvals() -> None:
             consecutive_failures = 0
             consecutive_rate_limits = 0
             summary = watcher.last_scan_summary
+            now_wall = getattr(time, "time", _REAL_WALL_TIME)()
+            _WEB_APPROVAL_TELEMETRY["last_scan_at"] = round(now_wall, 3)
+            if isinstance(summary, dict):
+                _WEB_APPROVAL_TELEMETRY["active_tasks"] = int(summary.get("active_tasks") or 0)
+                newly_approved = summary.get("approved") or []
+                if newly_approved:
+                    _WEB_APPROVAL_TELEMETRY["approved_total"] = int(_WEB_APPROVAL_TELEMETRY["approved_total"]) + len(newly_approved)
+                    recent_list = list(_WEB_APPROVAL_TELEMETRY["recent_approvals"])
+                    for approved_cid in newly_approved:
+                        recent_list.insert(0, {"chat_id": str(approved_cid), "timestamp": round(now_wall, 3)})
+                    _WEB_APPROVAL_TELEMETRY["recent_approvals"] = recent_list[:20]
+                if not summary.get("errors"):
+                    _WEB_APPROVAL_TELEMETRY["last_error"] = None
+                    _WEB_APPROVAL_TELEMETRY["last_error_at"] = None
+                else:
+                    _WEB_APPROVAL_TELEMETRY["last_error"] = f"unverified:{len(summary['errors'])}"
+                    _WEB_APPROVAL_TELEMETRY["last_error_at"] = round(now_wall, 3)
             if (
                 not explicit_poll
                 and isinstance(summary, dict)
@@ -1530,6 +1588,8 @@ async def watch_web_task_approvals() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as error:
+            _WEB_APPROVAL_TELEMETRY["last_error"] = type(error).__name__
+            _WEB_APPROVAL_TELEMETRY["last_error_at"] = round(getattr(time, "time", _REAL_WALL_TIME)(), 3)
             is_rate_limited = (
                 isinstance(error, ClientRateLimited)
                 or classify_exception(error).error_code == "RATE_LIMITED"
