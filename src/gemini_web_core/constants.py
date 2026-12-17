@@ -28,6 +28,20 @@ DEFAULT_SESSION_MAX_AGE_SECONDS = 1800
 
 OMNI_VIDEO_MODEL = "gemini-omni-1.2-flash"
 OMNI_VIDEO_API_BACKEND = "Gemini API (Omni 1.2 Flash)"
+NANO_BANANA_3_MODEL = "gemini-nano-banana-3"
+NANO_BANANA_3_API_BACKEND = "Gemini API (Nano Banana 3)"
+LYRIA_4_MODEL = "lyria-4"
+LYRIA_4_API_BACKEND = "Gemini API (Lyria 4)"
+DECISION_2_MODEL = "gemini-decision-2"
+LIVE_1_MODEL = "gemini-live-1"
+LIVE_DUPLEX_1_MODEL = "gemini-live-duplex-1"
+TRANSCRIBE_1_MODEL = "gemini-transcribe-1"
+DEPRECATED_MODEL_MIGRATIONS: dict[str, str] = {
+    "argon": "carbon",
+    "4 argon": "carbon",
+    "gemini-argon": "gemini-4-carbon",
+    "gemini-4-argon": "gemini-4-carbon",
+}
 NATIVE_MEDIA_BROWSER_BACKEND = "Gemini Web native browser"
 GEMINI_GENERIC_FAILURE_REPLY = (
     "I'm having a hard time fulfilling your request. Can I help you with something else instead?"
@@ -317,7 +331,14 @@ THINKING_MODE_IDS = {
     "carbon": 8,
     "4 carbon": 8,
     "gemini-carbon": 8,
+    "gemini-4-carbon": 8,
     "95a4c0abcba24364": 8,
+    "auto": 6,
+    "自动": 6,
+    "gemini-auto": 6,
+    "gemini-4-auto": 6,
+    "gemini-自动": 6,
+    "1d44b34bcaa1c04d": 6,
 }
 
 class LearningModeConfig(TypedDict, total=False):
@@ -395,7 +416,7 @@ def gemini_4_model_family(label: str) -> str | None:
 def is_auto_model_name(label: str) -> bool:
     """Recognize Auto labels returned by English or Chinese Web catalogs."""
     normalized = re.sub(r"[\s_-]+", "-", label.strip().lower())
-    return normalized in {"auto", "automatic", "自动", "gemini-auto", "gemini-automatic", "gemini-自动"}
+    return normalized in {"auto", "automatic", "自动", "gemini-auto", "gemini-4-auto", "gemini-automatic", "gemini-自动"}
 
 
 def resolve_model_name(model: str | None) -> str:
@@ -455,6 +476,24 @@ def resolve_media_request(
             "request_model": OMNI_VIDEO_MODEL,
             "backend_label": OMNI_VIDEO_API_BACKEND,
             "note": "Explicit Gemini API video generation with GEMINI_API_KEY.",
+        }
+
+    if media_type == "image" and alias in {NANO_BANANA_3_MODEL, "nano-banana-3", "nano-banana"}:
+        return {
+            "requested_alias": alias,
+            "effective_alias": NANO_BANANA_3_MODEL,
+            "request_model": NANO_BANANA_3_MODEL,
+            "backend_label": NANO_BANANA_3_API_BACKEND,
+            "note": "Explicit Gemini API Nano Banana 3 image generation with GEMINI_API_KEY.",
+        }
+
+    if media_type == "music" and alias in {LYRIA_4_MODEL, "gemini-lyria-4"}:
+        return {
+            "requested_alias": alias,
+            "effective_alias": LYRIA_4_MODEL,
+            "request_model": LYRIA_4_MODEL,
+            "backend_label": LYRIA_4_API_BACKEND,
+            "note": "Explicit Gemini API Lyria 4 music generation with GEMINI_API_KEY.",
         }
 
     if media_type == "image":

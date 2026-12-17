@@ -54,6 +54,7 @@ class WebRequestOptions:
     learning_x9b_value: int | None = None
     image_generation: bool = False
     image_aspect_ratio: str | None = None
+    image_format: str | None = None
     music_generation: bool = False
     music_duration: str | None = None
     music_vocals: str | None = None
@@ -62,6 +63,7 @@ class WebRequestOptions:
     video_generation: bool = False
     video_duration_seconds: int | None = None
     video_aspect_ratio: str | None = None
+    video_format: str | None = None
     video_format_code: int | None = None
     task_generation: bool = False
     task_conversation_id: str | None = None
@@ -89,6 +91,7 @@ _web_request: ContextVar[WebRequestOptions | None] = ContextVar(
 _video_generation: ContextVar[bool] = ContextVar("gemini_video_generation", default=False)
 _video_duration_seconds: ContextVar[int | None] = ContextVar("gemini_video_duration_seconds", default=None)
 _video_aspect_ratio: ContextVar[str | None] = ContextVar("gemini_video_aspect_ratio", default=None)
+_video_format: ContextVar[str | None] = ContextVar("gemini_video_format", default=None)
 _task_generation: ContextVar[bool] = ContextVar("gemini_task_generation", default=False)
 _task_conversation: ContextVar[str | None] = ContextVar("gemini_task_conversation", default=None)
 _task_action_choice: ContextVar[str | None] = ContextVar("gemini_task_action_choice", default=None)
@@ -689,10 +692,13 @@ class ThinkingLevelGeminiClient(GeminiClient):
             groups_14 = catalog.by_mode.get(14, ())
             formats = [group for group in groups_14 if group.id == 20 and group.available]
             if formats:
-                img_choices = [choice for group in formats for choice in group.options if choice.id == 65 and choice.available]
+                wanted_id = 64 if (options.image_format or "").strip().lower() == "gif" else 65
+                img_choices = [choice for group in formats for choice in group.options if choice.id == wanted_id and choice.available]
                 if len(img_choices) == 1:
                     selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
-                    selected.append(65)
+                    selected.append(wanted_id)
+                elif wanted_id == 64:
+                    raise ModelPolicyError("GIF image format is unavailable in the current Web catalog.")
             if options.image_aspect_ratio:
                 aspects = [group for group in groups_14 if group.id == 19 and group.available]
                 if len(aspects) == 1:
@@ -709,9 +715,11 @@ class ThinkingLevelGeminiClient(GeminiClient):
         if mode == 11:
             formats = [group for group in catalog.by_mode.get(mode, ()) if group.id == 21 and group.available]
             if formats:
-                video_choices = [choice for group in formats for choice in group.options if choice.id == 67 and choice.available]
+                wanted_video_id = 66 if (options.video_format or "").strip().lower() == "gif" else 67
+                video_choices = [choice for group in formats for choice in group.options if choice.id == wanted_video_id and choice.available]
                 if len(video_choices) != 1:
-                    raise ModelPolicyError("Video format is unavailable in the current Web catalog.")
+                    label = "GIF video format" if wanted_video_id == 66 else "Video format"
+                    raise ModelPolicyError(f"{label} is unavailable in the current Web catalog.")
                 selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
                 selected.append(video_choices[0].id)
             for group_id, requested in ((11, options.video_duration_seconds), (12, options.video_aspect_ratio)):
@@ -883,8 +891,13 @@ class ThinkingLevelGeminiClient(GeminiClient):
             if _video_generation.get() and previous.learning_mode_id:
                 raise ValueError("Video generation cannot use a learning mode")
             if _video_generation.get():
-                return _web_request.set(replace(previous, video_generation=True,
-                    video_duration_seconds=_video_duration_seconds.get(), video_aspect_ratio=_video_aspect_ratio.get()))
+                return _web_request.set(replace(
+                    previous,
+                    video_generation=True,
+                    video_duration_seconds=_video_duration_seconds.get(),
+                    video_aspect_ratio=_video_aspect_ratio.get(),
+                    video_format=_video_format.get(),
+                ))
             return _web_request.set(previous)
 
         level_id = resolve_thinking_level_id(thinking_level)
@@ -916,10 +929,15 @@ class ThinkingLevelGeminiClient(GeminiClient):
             ),
             image_generation=bool(previous and previous.image_generation),
             image_aspect_ratio=(previous.image_aspect_ratio if previous else None),
+            image_format=(previous.image_format if previous else None),
             music_generation=bool(previous and previous.music_generation),
+            music_duration=(previous.music_duration if previous else None),
+            music_vocals=(previous.music_vocals if previous else None),
+            music_genre=(previous.music_genre if previous else None),
             video_generation=_video_generation.get(),
             video_duration_seconds=_video_duration_seconds.get(),
             video_aspect_ratio=_video_aspect_ratio.get(),
+            video_format=_video_format.get(),
             task_generation=_task_generation.get(),
             task_conversation_id=_task_conversation.get(),
             task_action_choice_id=_task_action_choice.get(),
@@ -958,12 +976,18 @@ class ThinkingLevelGeminiClient(GeminiClient):
             _no_hang_enabled.reset(token)
 
     @contextmanager
-    def image_generation_scope(self, *, aspect_ratio: str | None = None) -> Iterator[None]:
-        """Select the Web image tool for this request."""
+    def image_generation_scope(
+        self,
+        *,
+        aspect_ratio: str | None = None,
+        output_format: str | None = None,
+    ) -> Iterator[None]:
+        """Select the Web image tool for this request (output_format: 'image' or 'gif')."""
         token = _web_request.set(replace(
             _web_request.get() or WebRequestOptions(),
             image_generation=True,
             image_aspect_ratio=aspect_ratio,
+            image_format=output_format,
         ))
         try:
             yield
@@ -992,15 +1016,22 @@ class ThinkingLevelGeminiClient(GeminiClient):
             _web_request.reset(token)
 
     @contextmanager
-    def video_generation_scope(self, *, duration_seconds: int | None = None,
-                               aspect_ratio: str | None = None) -> Iterator[None]:
+    def video_generation_scope(
+        self,
+        *,
+        duration_seconds: int | None = None,
+        aspect_ratio: str | None = None,
+        output_format: str | None = None,
+    ) -> Iterator[None]:
         """Select the observed Web video mode and optional composer choices."""
         token = _video_generation.set(True)
         duration_token = _video_duration_seconds.set(duration_seconds)
         aspect_token = _video_aspect_ratio.set(aspect_ratio)
+        format_token = _video_format.set(output_format)
         try:
             yield
         finally:
+            _video_format.reset(format_token)
             _video_aspect_ratio.reset(aspect_token)
             _video_duration_seconds.reset(duration_token)
             _video_generation.reset(token)

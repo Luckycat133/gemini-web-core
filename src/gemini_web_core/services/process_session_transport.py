@@ -45,10 +45,11 @@ _LANGUAGE_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 # Prefer native Chat for every supported model. The legacy StreamGenerate path
 # can return 1095 for Neon/Carbon while the same account's processSession works.
 # Keep the explicit model allowlist override and bounded pre-emission fallback.
-_DEFAULT_PS_MODELS = frozenset({"hydrogen", "neon", "carbon"})
+_DEFAULT_PS_MODELS = frozenset({"auto", "hydrogen", "neon", "carbon"})
 _SHELL_CONFIG_TTL_SECONDS = 1800.0
 
 _MODEL_IDS: dict[str, str] = {
+    "auto": "1d44b34bcaa1c04d",
     "hydrogen": "56fdd199312815e2",
     "neon": "797f3d0293f288ad",
     "carbon": "95a4c0abcba24364",
@@ -672,9 +673,28 @@ def _rand_zx() -> str:
 
 def _resolve_model_id(client: Any, model: str) -> str:
     normalized = (model or "hydrogen").strip().lower()
+    registry = getattr(client, "_model_registry", None)
+    if isinstance(registry, dict):
+        # Prefer exact live discovered model IDs so account updates take effect immediately.
+        for item in registry.values():
+            mid = str(getattr(item, "model_id", "") or "")
+            name = str(getattr(item, "model_name", "") or "").lower()
+            desc = str(getattr(item, "description", "") or "").lower()
+            if not mid:
+                continue
+            if normalized == mid.lower() or normalized == name:
+                return mid
+            if normalized == "auto" and (name in {"gemini-自动", "gemini-auto", "auto", "自动"} or "自动" in name):
+                return mid
+            if normalized in {"hydrogen", "neon", "carbon", "argon"} and (normalized in name or normalized in desc):
+                return mid
     if normalized in _MODEL_IDS:
         return _MODEL_IDS[normalized]
-    registry = getattr(client, "_model_registry", None)
+    if normalized in {"argon", "gemini-argon", "gemini-4-argon"}:
+        # Google retired gemini-4-argon and routes it to gemini-4-carbon (2026-12-15).
+        return _MODEL_IDS["carbon"]
+    if normalized in {"auto", "自动", "gemini-auto", "gemini-4-auto", "gemini-自动"}:
+        return _MODEL_IDS["auto"]
     if isinstance(registry, dict):
         for item in registry.values():
             name = str(getattr(item, "model_name", "") or "").lower()
@@ -784,8 +804,14 @@ async def stream_process_session(
     auth_header = compute_sapisidhash_header(cookies)
 
     model_id = _resolve_model_id(client, model)
-    model_number = resolve_thinking_mode_id(model) or 1
-    level_id = resolve_thinking_level_id(thinking_level) or 1
+    normalized_model = (model or "hydrogen").strip().lower()
+    if normalized_model in {"argon", "gemini-argon", "gemini-4-argon"}:
+        model_number = resolve_thinking_mode_id("carbon") or 8
+    else:
+        model_number = resolve_thinking_mode_id(model) or 1
+    level_id = 1 if normalized_model in {"auto", "自动", "gemini-auto", "gemini-4-auto", "gemini-自动"} else (
+        resolve_thinking_level_id(thinking_level) or 1
+    )
     build_label = str(getattr(client, "build_label", "") or _DEFAULT_BUILD_LABEL)
     req_uuid = str(uuid.uuid4()).upper()
     sess_uuid = str(uuid.uuid4()).upper()
