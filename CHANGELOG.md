@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.13 (2026-12-17)
+
+- Harden Mac-attached conversation isolation (fail-closed + persistent):
+  - Persist any Task chat observed with `client_origin == 41`, `bound_device`, or `local_machine=True` in `OperationStore`'s `mac_attached_task_chats` table so Web RPC / Web DOM auto-approval permanently refuses that conversation even on subsequent `origin=40` turns or across restarts.
+  - Fail closed when `fetch_recent_task_turns(..., limit=20)` fails or returns empty instead of assuming a chat is Web-only, and deduplicate refusal warning logs per `(chat_id, response_id)`.
+- Stop `gemini-web-mcp` stdio servers from spawning duplicate background `watch_web_task_approvals()` loops by default in `server_lifespan()` (require explicit `GEMINI_MCP_WEB_APPROVAL_WATCHER=true`), keeping `com.gemini-web-mcp.gateway` as the single authorized Web approval owner so long-lived MCP children cannot run stale unguarded watchers.
+
 ## 0.1.12 (2026-12-17)
 
 - Harden `/v1/processSession` transport: scope cookies with `gemini_cookie_jar()` (preventing host-only `OSID`/`LSID`/`COMPASS` leakage to `clients6.google.com`), forward `GEMINI_PROXY`, key `_SHELL_CONFIG_CACHE` by cookie fingerprint (`__Secure-1PSIDTS`/`SAPISID`/`SIDCC`) with `invalidate_shell_config_cache()`, and lazily bind `_API_KEY_LOCK` per running event loop.

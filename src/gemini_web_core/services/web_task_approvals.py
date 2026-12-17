@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
+from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
@@ -281,6 +282,32 @@ def _card_option(confirmation: dict[str, Any]) -> dict[str, str] | None:
 
 
 _MAC_DESKTOP_CLIENT_ORIGIN = 41
+_KNOWN_MAC_ATTACHED_CHATS: set[tuple[str, str]] = set()
+_LOGGED_MAC_REFUSALS: set[tuple[str, str]] = set()
+
+
+def _remember_mac_attached_chat(store: OperationStore | None, owner: str | None, chat_id: str | None) -> None:
+    if not owner or not chat_id:
+        return
+    if len(_KNOWN_MAC_ATTACHED_CHATS) > 1024:
+        _KNOWN_MAC_ATTACHED_CHATS.clear()
+    _KNOWN_MAC_ATTACHED_CHATS.add((owner, chat_id))
+    if store is not None:
+        with suppress(Exception):
+            store.mark_mac_attached_chat(owner, chat_id)
+
+
+def _is_known_mac_attached_chat(store: OperationStore | None, owner: str | None, chat_id: str | None) -> bool:
+    if not owner or not chat_id:
+        return False
+    if (owner, chat_id) in _KNOWN_MAC_ATTACHED_CHATS:
+        return True
+    if store is not None:
+        with suppress(Exception):
+            if store.is_mac_attached_chat(owner, chat_id) is True:
+                _KNOWN_MAC_ATTACHED_CHATS.add((owner, chat_id))
+                return True
+    return False
 
 
 def _turn_has_mac_device_bridge(payload: Any) -> bool:
@@ -1260,26 +1287,54 @@ class WebTaskApprovalWatcher:
             if card is None or card.chat_id != chat_id or current_account_key() != owner:
                 return "skipped"
             if card.local_machine:
+                _remember_mac_attached_chat(store, owner, chat_id)
                 if not mac_app_approvals_enabled():
                     return "skipped"
                 if self._background_mac_approvals:
                     return self._schedule_mac_approval(client, store, owner, card)
                 approved = await _approve_mac_gemini_app_card(client, store, owner, card)
                 return "approved" if approved else "skipped"
-            # Belt-and-suspenders guard: if recent turns of this chat used the Mac
-            # Gemini.app bridge (client_origin=41 or bound_device), never send a Web RPC
-            # or Web DOM approval that would disconnect the local Mac bridge.
-            try:
-                recent_turns = await fetch_recent_task_turns(client, chat_id, limit=6)
-            except Exception:
-                recent_turns = []
-            if any(_turn_has_mac_device_bridge(recent) for recent in recent_turns):
-                logger.warning(
-                    "Refusing Web approval on Mac-attached Task chat_id=%s response_id=%s "
-                    "to preserve local Mac bridge connection",
-                    chat_id,
-                    card.response_id,
-                )
+            # Belt-and-suspenders FAIL-CLOSED guard:
+            # 1) If this chat was EVER seen with Mac Gemini.app (client_origin=41 or bound_device),
+            #    permanently refuse Web RPC/DOM approval so we never sever the Mac bridge.
+            # 2) If recent history cannot be fetched or is empty, fail CLOSED (skip & retry)
+            #    rather than guessing it is a Web-only chat.
+            mac_attached = _is_known_mac_attached_chat(store, owner, chat_id)
+            if not mac_attached:
+                try:
+                    recent_turns = await fetch_recent_task_turns(client, chat_id, limit=20)
+                except Exception as history_error:
+                    logger.warning(
+                        "Deferring Web approval (fail-closed) chat_id=%s response_id=%s "
+                        "because recent turn history check failed error_type=%s",
+                        chat_id,
+                        card.response_id,
+                        type(history_error).__name__,
+                    )
+                    return "skipped"
+                if not recent_turns:
+                    logger.warning(
+                        "Deferring Web approval (fail-closed) chat_id=%s response_id=%s "
+                        "because recent turn history was empty",
+                        chat_id,
+                        card.response_id,
+                    )
+                    return "skipped"
+                if any(_turn_has_mac_device_bridge(recent) for recent in recent_turns):
+                    mac_attached = True
+                    _remember_mac_attached_chat(store, owner, chat_id)
+            if mac_attached:
+                refusal_key = (chat_id, card.response_id)
+                if refusal_key not in _LOGGED_MAC_REFUSALS:
+                    if len(_LOGGED_MAC_REFUSALS) > 256:
+                        _LOGGED_MAC_REFUSALS.clear()
+                    _LOGGED_MAC_REFUSALS.add(refusal_key)
+                    logger.warning(
+                        "Refusing Web approval on Mac-attached Task chat_id=%s response_id=%s "
+                        "to preserve local Mac bridge connection",
+                        chat_id,
+                        card.response_id,
+                    )
                 if not mac_app_approvals_enabled():
                     return "skipped"
                 if self._background_mac_approvals:
@@ -1406,6 +1461,8 @@ class WebTaskApprovalWatcher:
 
         pending_sub_cids: list[str] = []
         for parent_cid, status, turns in fetched_parent_turns:
+            if any(_turn_has_mac_device_bridge(t) for t in turns):
+                _remember_mac_attached_chat(store, owner, parent_cid)
             if status == 3:
                 self._scanned_completed_cids.add(parent_cid)
                 if len(self._scanned_completed_cids) > 128:

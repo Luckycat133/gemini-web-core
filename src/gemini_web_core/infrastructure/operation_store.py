@@ -34,7 +34,7 @@ _V5_COLUMNS = _V4_COLUMNS | _MEDIA_COLUMNS
 _COLUMNS = _V5_COLUMNS | {"account_key", "account_binding_pending"}
 _TABLES = {
     "operations", "task_schedule_guards", "operation_artifacts", "task_file_manifests", "task_inputs",
-    "operation_image_sources", "web_task_approval_claims", "web_task_delete_claims",
+    "operation_image_sources", "web_task_approval_claims", "web_task_delete_claims", "mac_attached_task_chats",
 }
 _MEDIA_TERMINAL = {"completed", "failed", "unavailable", "cancelled"}
 
@@ -246,6 +246,12 @@ class OperationStore:
             """CREATE TABLE IF NOT EXISTS web_task_delete_claims (
                 account_key TEXT NOT NULL, chat_id TEXT NOT NULL, title_digest TEXT NOT NULL,
                 PRIMARY KEY (account_key,chat_id,title_digest)
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS mac_attached_task_chats (
+                account_key TEXT NOT NULL, chat_id TEXT NOT NULL, seen_at REAL NOT NULL,
+                PRIMARY KEY (account_key,chat_id)
             )"""
         )
         connection.execute(
@@ -494,6 +500,28 @@ class OperationStore:
                         "automatic_input_dispatched" if expected_worker_token is not None else "explicit_input_dispatched",
                         operation_id))
             return True
+
+    def mark_mac_attached_chat(self, account_key: str | None, chat_id: str) -> None:
+        """Persistently record a Task chat observed on Mac Gemini.app or bound to a local device."""
+        if not account_key or not chat_id:
+            return
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO mac_attached_task_chats (account_key, chat_id, seen_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(account_key, chat_id) DO UPDATE SET seen_at=excluded.seen_at""",
+                (account_key, chat_id, self.clock()),
+            )
+
+    def is_mac_attached_chat(self, account_key: str | None, chat_id: str) -> bool:
+        """Return True if this chat was previously observed with a Mac Gemini.app bridge."""
+        if not account_key or not chat_id:
+            return False
+        with self._connect() as db:
+            return db.execute(
+                "SELECT 1 FROM mac_attached_task_chats WHERE account_key IN (?,?) AND chat_id=?",
+                (*_account_parameters(account_key), chat_id),
+            ).fetchone() is not None
 
     def bind_pending_account(self, operation_id: str, *, worker_token: str, account_key: str) -> bool:
         """Bind only a newly created, unobserved operation held by this worker."""

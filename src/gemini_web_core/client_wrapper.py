@@ -561,7 +561,13 @@ async def server_lifespan(_server: Any):
 
     maintenance = asyncio.create_task(maintain())
     approval_watch = None
-    if web_task_approvals_enabled():
+    # Keep Web Task auto-approval owned by a single singleton process (com.gemini-web-mcp.gateway
+    # or explicit `gemini-web-cli approve-tasks`). Long-lived stdio MCP server children spawned by
+    # desktop apps must not run stale duplicate approval watchers unless explicitly opted in.
+    mcp_watcher_opt_in = os.environ.get("GEMINI_MCP_WEB_APPROVAL_WATCHER", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    if mcp_watcher_opt_in and web_task_approvals_enabled():
         token = _YIELD_TO_LOCAL_GATEWAY.set(True)
         try:
             approval_watch = asyncio.create_task(watch_web_task_approvals())

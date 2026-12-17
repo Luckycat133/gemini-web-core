@@ -24,10 +24,19 @@ def approval(monkeypatch):
     monkeypatch.setattr(w, "pending_web_task_card", lambda turn: card)
     monkeypatch.setattr(w, "_card_option", lambda _: {"input_option_id": "id", "prompt": "允许一次"})
     monkeypatch.setattr(w, "_resolve_approval_model", lambda *_: ("carbon", "task"))
+    monkeypatch.setattr(
+        w,
+        "fetch_recent_task_turns",
+        AsyncMock(return_value=[{"chat_id": card.chat_id, "client_origin": 40, "bound_device": None}]),
+    )
+    w._KNOWN_MAC_ATTACHED_CHATS.clear()
+    w._LOGGED_MAC_REFUSALS.clear()
     client = Mock()
     client.task_generation_scope.return_value = nullcontext()
     client.generate_content = AsyncMock(side_effect=TimeoutError)
-    return card, client, Mock()
+    store = Mock()
+    store.is_mac_attached_chat.return_value = False
+    return card, client, store
 
 
 @pytest.mark.parametrize("outcome", ["delayed", "unchanged", "other_chat", "claimed"])
@@ -428,3 +437,71 @@ def test_web_task_approval_runtime_toggle_and_snapshot(monkeypatch):
         assert "approved_total" in snap and "recent_approvals" in snap
     finally:
         w.set_web_task_approvals_enabled(None)
+
+
+@pytest.mark.parametrize("history_behavior", ["error", "empty"])
+def test_process_task_chat_fails_closed_when_history_unverifiable(monkeypatch, approval, history_behavior):
+    card, client, store = approval
+    card.local_machine = False
+    monkeypatch.setattr(w, "mac_app_approvals_enabled", lambda: False)
+    monkeypatch.setattr(w, "fetch_task_progress_turn", AsyncMock(return_value={"chat_id": card.chat_id}))
+    if history_behavior == "error":
+        monkeypatch.setattr(w, "fetch_recent_task_turns", AsyncMock(side_effect=RuntimeError("network blip")))
+    else:
+        monkeypatch.setattr(w, "fetch_recent_task_turns", AsyncMock(return_value=[]))
+    watcher = w.WebTaskApprovalWatcher()
+    result = asyncio.run(watcher._process_task_chat(client, store, "owner", card.chat_id, set()))
+    assert result == "skipped"
+    client.generate_content.assert_not_awaited()
+    store.claim_web_task_approval.assert_not_called()
+
+
+def test_persistent_mac_attached_chat_blocks_later_web_origin_turn(monkeypatch, approval, tmp_path):
+    from gemini_web_core.infrastructure.operation_store import OperationStore
+
+    card, client, _mock_store = approval
+    db_path = tmp_path / "ops.sqlite3"
+    store1 = OperationStore(db_path)
+    owner = "a" * 64
+    monkeypatch.setattr(w, "current_account_key", lambda: owner)
+    store1.mark_mac_attached_chat(owner, card.chat_id)
+    assert store1.is_mac_attached_chat(owner, card.chat_id) is True
+
+    # Simulate process restart: clear in-memory set and open fresh OperationStore.
+    w._KNOWN_MAC_ATTACHED_CHATS.clear()
+    store2 = OperationStore(db_path)
+    card.local_machine = False
+    monkeypatch.setattr(w, "mac_app_approvals_enabled", lambda: False)
+    monkeypatch.setattr(w, "fetch_task_progress_turn", AsyncMock(return_value={"chat_id": card.chat_id}))
+    monkeypatch.setattr(
+        w,
+        "fetch_recent_task_turns",
+        AsyncMock(return_value=[{"chat_id": card.chat_id, "client_origin": 40, "bound_device": None}]),
+    )
+    watcher = w.WebTaskApprovalWatcher()
+    result = asyncio.run(watcher._process_task_chat(client, store2, owner, card.chat_id, set()))
+    assert result == "skipped"
+    client.generate_content.assert_not_awaited()
+
+
+def test_server_lifespan_skips_duplicate_mcp_approval_watcher_by_default(monkeypatch):
+    from gemini_web_core import client_wrapper
+
+    started = []
+
+    async def fake_watch():
+        started.append(True)
+
+    monkeypatch.delenv("GEMINI_MCP_WEB_APPROVAL_WATCHER", raising=False)
+    monkeypatch.setattr(w, "web_task_approvals_enabled", lambda: True)
+    monkeypatch.setattr(w, "watch_web_task_approvals", fake_watch)
+    monkeypatch.setattr(client_wrapper, "_drain_due_cleanup", AsyncMock())
+    monkeypatch.setattr(client_wrapper._lifecycle_service, "reset_all", AsyncMock())
+    monkeypatch.setattr(client_wrapper._client_manager, "reset_async", AsyncMock())
+
+    async def run():
+        async with client_wrapper.server_lifespan(None):
+            await asyncio.sleep(0)
+
+    asyncio.run(run())
+    assert started == []
