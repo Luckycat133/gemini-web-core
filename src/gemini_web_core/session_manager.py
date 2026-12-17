@@ -442,7 +442,7 @@ class SessionService:
         now = time.time()
         expired = [
             sid for sid, data in self._sessions.items()
-            if now - data.created_at > self._max_age and not data._policy_lock.locked() and not data._send_lock.locked()
+            if now - data.updated_at > self._max_age and not data._policy_lock.locked() and not data._send_lock.locked()
         ]
         for sid in expired:
             data = self._sessions.pop(sid)

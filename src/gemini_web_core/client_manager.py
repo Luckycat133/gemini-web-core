@@ -581,6 +581,8 @@ class ClientManager:
 
         while True:
             self._check_auth_retry()
+            if self._client is None and not os.environ.get("GEMINI_PSID"):
+                await asyncio.to_thread(self.ensure_browser_cookie)
             client = self.get_client()
             need_closed_reset = False
             need_auth_restore = False
@@ -960,6 +962,10 @@ class ClientManager:
         if not manager.update_cookie(psid, cookies.get("__Secure-1PSIDTS", ""), source=resolved_source,
                                      extra_cookies=cookies, notify=False, guard=generation_current):
             raise ClientInitializationResetError("client reset during initialization")
+        os.environ["GEMINI_PSIDTS"] = cookies.get("__Secure-1PSIDTS", "")
+        with suppress(Exception):
+            from .services.process_session_transport import invalidate_shell_config_cache
+            invalidate_shell_config_cache()
         self._loaded_cache_sig = _verified_browser_session_cache_signature()
         self._rejected_stale_cache_sig = None
         self.browser_auth_reason = None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
 from collections.abc import AsyncIterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 import urllib.parse
 import uuid
+import weakref
 
 from gemini_webapi.utils.upload_file import upload_file as _sdk_upload_file
 
@@ -54,9 +56,65 @@ _MODEL_IDS: dict[str, str] = {
 
 _API_KEY_CACHE: dict[str, str] = {}
 _SHELL_CONFIG_CACHE: dict[str, tuple[str, str | None, float]] = {}
-_API_KEY_LOCK = asyncio.Lock()
+_API_KEY_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
+_MAX_CONSECUTIVE_POLL_FAILURES = 8
+_GET_STREAM_IDLE_TIMEOUT_SECONDS = 75.0
+_GET_STREAM_MAX_DURATION_SECONDS = 180.0
 
 PS_CONTINUATION_PREFIX = "ps:"
+
+
+def _get_api_key_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _API_KEY_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _API_KEY_LOCKS[loop] = lock
+    return lock
+
+
+def _cookie_fingerprint(cookies: Mapping[str, str]) -> str:
+    parts = "|".join(
+        f"{name}={cookies.get(name, '')}"
+        for name in ("__Secure-1PSID", "__Secure-1PSIDTS", "SAPISID", "__Secure-1PAPISID", "SIDCC")
+    )
+    return hashlib.sha256(parts.encode("utf-8")).hexdigest()[:16]
+
+
+def invalidate_shell_config_cache(account_key: str | None = None) -> None:
+    """Drop cached shell config (API key + X-Server-Token) for one or all accounts."""
+    if account_key is None:
+        _SHELL_CONFIG_CACHE.clear()
+        _API_KEY_CACHE.clear()
+        return
+    prefix = f"{account_key}:"
+    for key in [k for k in _SHELL_CONFIG_CACHE if k == account_key or k.startswith(prefix)]:
+        _SHELL_CONFIG_CACHE.pop(key, None)
+    _API_KEY_CACHE.pop(account_key, None)
+
+
+def _session_kwargs(cookies: Mapping[str, str]) -> dict[str, Any]:
+    from ..client_manager import get_configured_proxy
+    from ..cookie_manager import gemini_cookie_jar
+
+    kwargs: dict[str, Any] = {
+        "cookies": gemini_cookie_jar(dict(cookies)),
+        "impersonate": "chrome",
+    }
+    proxy = get_configured_proxy()
+    if proxy:
+        kwargs["proxy"] = proxy
+    return kwargs
+
+
+class ProcessSessionAuthError(RuntimeError):
+    """Gemini rejected /v1/processSession authentication (HTTP 401/403)."""
+
+    code = "AUTH_EXPIRED"
+
+    def __init__(self, message: str, *, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -634,26 +692,34 @@ async def _ensure_shell_config(
     account_key: str,
     *,
     force_refresh: bool = False,
+    language: str = "zh-CN",
 ) -> tuple[str, str | None]:
+    cache_key = f"{account_key}:{_cookie_fingerprint(cookies)}"
     now = time.monotonic()
     if not force_refresh:
-        cached = _SHELL_CONFIG_CACHE.get(account_key)
+        cached = _SHELL_CONFIG_CACHE.get(cache_key)
         if cached and (now - cached[2]) < _SHELL_CONFIG_TTL_SECONDS:
             return cached[0], cached[1]
-    async with _API_KEY_LOCK:
+    async with _get_api_key_lock():
         now = time.monotonic()
         if not force_refresh:
-            cached = _SHELL_CONFIG_CACHE.get(account_key)
+            cached = _SHELL_CONFIG_CACHE.get(cache_key)
             if cached and (now - cached[2]) < _SHELL_CONFIG_TTL_SECONDS:
                 return cached[0], cached[1]
         from curl_cffi.requests import AsyncSession
 
-        async with AsyncSession(cookies=dict(cookies), impersonate="chrome") as session:
+        async with AsyncSession(**_session_kwargs(cookies)) as session:
             resp = await session.get(
                 f"{GEMINI_ORIGIN}/app",
-                headers={"Accept-Language": _accept_language_header("zh-CN")},
+                headers={"Accept-Language": _accept_language_header(language)},
                 timeout=20,
             )
+            if resp.status_code in {401, 403}:
+                invalidate_shell_config_cache(account_key)
+                raise ProcessSessionAuthError(
+                    f"Gemini web app shell rejected authentication (HTTP {resp.status_code})",
+                    status_code=resp.status_code,
+                )
             if resp.status_code != 200:
                 raise RuntimeError(f"Failed to fetch Gemini web app shell (HTTP {resp.status_code})")
             api_key = extract_process_session_api_key(resp.text)
@@ -663,7 +729,7 @@ async def _ensure_shell_config(
             if not server_token:
                 logger.warning("process_session shell_config missing PI9WOb X-Server-Token")
             _API_KEY_CACHE[account_key] = api_key
-            _SHELL_CONFIG_CACHE[account_key] = (api_key, server_token, time.monotonic())
+            _SHELL_CONFIG_CACHE[cache_key] = (api_key, server_token, time.monotonic())
             return api_key, server_token
 
 
@@ -713,6 +779,7 @@ async def stream_process_session(
         ):
             raise ProcessSessionAttachmentScopeChanged("Chat attachment account changed during transport.")
 
+    language = _resolve_process_session_language(client)
     account_key = current_account_key() or "default"
     try:
         api_key, server_token = await _ensure_shell_config(cookies, account_key)
@@ -729,7 +796,6 @@ async def stream_process_session(
     model_number = resolve_thinking_mode_id(model) or 1
     level_id = resolve_thinking_level_id(thinking_level) or 1
     build_label = str(getattr(client, "build_label", "") or _DEFAULT_BUILD_LABEL)
-    language = _resolve_process_session_language(client)
     req_uuid = str(uuid.uuid4()).upper()
     sess_uuid = str(uuid.uuid4()).upper()
 
@@ -784,12 +850,13 @@ async def stream_process_session(
     generation_deadline = math.inf
     channel_valid = False
     sid_failure: RuntimeError | None = None
+    early_auth_error: ProcessSessionAuthError | None = None
     recovered_cid: str | None = None
     recovered_rid: str | None = None
     recovered_rcid: str | None = None
     recovery_identity_confirmed = False
 
-    async with AsyncSession(cookies=cookies, impersonate="chrome") as session:
+    async with AsyncSession(**_session_kwargs(cookies)) as session:
         async def post_checked(*args: Any, **kwargs: Any) -> Any:
             verify_attachment_account()
             try:
@@ -815,6 +882,9 @@ async def stream_process_session(
                 verify_attachment_account()
                 logger.warning("process_session prompt_response_missing request=%s code=%d", req_uuid, error.code)
                 return None
+            if response.status_code in {400, 401, 403}:
+                # Deterministic client/auth rejection: the prompt was NOT accepted.
+                prompt_submitted = False
             if response.status_code >= 500 or response.status_code == 408:
                 logger.warning("process_session prompt_response_uncertain request=%s status=%d", req_uuid, response.status_code)
                 return None
@@ -868,8 +938,14 @@ async def stream_process_session(
                 logger.warning("process_session handshake_retry request=%s attempt=%d", req_uuid, attempt + 1)
                 await asyncio.sleep(min(max(0.25 * 2 ** attempt, server_delay or 0), remaining))
             assert response is not None
+            if response.status_code in {401, 403}:
+                invalidate_shell_config_cache(account_key)
+                raise ProcessSessionAuthError(
+                    f"processSession handshake rejected authentication (HTTP {response.status_code})",
+                    status_code=response.status_code,
+                )
             if response.status_code != 200:
-                _SHELL_CONFIG_CACHE.pop(account_key, None)
+                invalidate_shell_config_cache(account_key)
                 raise RuntimeError(f"processSession handshake failed (HTTP {response.status_code})")
             new_gsessionid = str(response.headers.get("x-http-session-id") or "")
             new_sid = ""
@@ -923,7 +999,15 @@ async def stream_process_session(
                 headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
                 timeout=min(20.0, timeout),
             )
+            if r2 is not None and r2.status_code in {401, 403}:
+                invalidate_shell_config_cache(account_key)
+                raise ProcessSessionAuthError(
+                    f"processSession init rejected authentication (HTTP {r2.status_code})",
+                    status_code=r2.status_code,
+                )
             if r2 is not None and r2.status_code != 200:
+                if r2.status_code == 400:
+                    invalidate_shell_config_cache(account_key)
                 raise RuntimeError(f"processSession init failed (HTTP {r2.status_code})")
 
             reader_deadline = time.monotonic() + timeout + 10.0
@@ -931,7 +1015,7 @@ async def stream_process_session(
             async def _reader() -> None:
                 nonlocal last_seq, cid, r_id, rcid, cont_token, best_text, best_thoughts, identity_reported, terminal_observed
                 nonlocal server_cid_observed
-                nonlocal sid_failure, channel_valid, recovered_cid, recovered_rid, recovered_rcid, recovery_identity_confirmed
+                nonlocal sid_failure, channel_valid, recovered_cid, recovered_rid, recovered_rcid, recovery_identity_confirmed, early_auth_error
                 poll_failures = 0
                 recovery_attempted = False
 
@@ -1003,11 +1087,18 @@ async def stream_process_session(
                 async def retry_poll(retry_after: str | None = None) -> None:
                     nonlocal poll_failures
                     poll_failures += 1
+                    if poll_failures > _MAX_CONSECUTIVE_POLL_FAILURES:
+                        raise RuntimeError(
+                            f"processSession GET stream failed after {poll_failures} consecutive retries"
+                        )
                     delay = min(15.0, 0.5 * 2 ** min(poll_failures - 1, 5))
                     server_delay = parse_retry_after_seconds(retry_after, now=time.time())
                     if server_delay is not None:
                         delay = max(delay, server_delay)
-                    await asyncio.sleep(delay)
+                    remaining_wait = reader_deadline - time.monotonic()
+                    if remaining_wait <= 0:
+                        raise asyncio.TimeoutError("processSession GET stream timed out")
+                    await asyncio.sleep(min(delay, remaining_wait))
 
                 try:
                     # Google WebChannel VER=8 rotates idle GET long-poll connections every ~60s
@@ -1023,7 +1114,13 @@ async def stream_process_session(
                             await queue.put(asyncio.TimeoutError("processSession GET stream timed out"))
                             return
                         buf = ""
+                        utf8_decoder = codecs.getincrementaldecoder("utf-8")("replace")
                         saw_progress = False
+                        stream_timeout = (
+                            _GET_STREAM_MAX_DURATION_SECONDS
+                            if math.isinf(remaining)
+                            else max(1.0, min(_GET_STREAM_MAX_DURATION_SECONDS, remaining))
+                        )
                         try:
                             async with session.stream(
                                 "GET",
@@ -1040,12 +1137,23 @@ async def stream_process_session(
                                     "t": "1",
                                 },
                                 headers=common_headers,
-                                timeout=min(75.0, max(10.0, remaining)),
+                                timeout=stream_timeout,
                             ) as resp:
                                 verify_attachment_account()
                                 verify_recovery_owner()
+                                if resp.status_code in {401, 403}:
+                                    channel_valid = False
+                                    invalidate_shell_config_cache(account_key)
+                                    auth_err = ProcessSessionAuthError(
+                                        f"processSession GET stream rejected authentication (HTTP {resp.status_code})",
+                                        status_code=resp.status_code,
+                                    )
+                                    early_auth_error = auth_err
+                                    await queue.put(auth_err)
+                                    return
                                 if resp.status_code == 400:
                                     channel_valid = False
+                                    invalidate_shell_config_cache(account_key)
                                     if sid_failure is None:
                                         sid_failure = RuntimeError("processSession GET stream failed (HTTP 400)")
                                     await recover_channel(sid_failure)
@@ -1061,12 +1169,33 @@ async def stream_process_session(
                                     await queue.put(RuntimeError(f"processSession GET stream failed (HTTP {resp.status_code})"))
                                     return
                                 get_connected.set()
-                                async for raw_chunk in resp.aiter_content():
+                                chunk_iter = resp.aiter_content().__aiter__()
+                                while True:
+                                    rem_chunk = reader_deadline - time.monotonic()
+                                    if rem_chunk <= 0:
+                                        await queue.put(asyncio.TimeoutError("processSession GET stream timed out"))
+                                        return
+                                    idle_timeout = (
+                                        _GET_STREAM_IDLE_TIMEOUT_SECONDS
+                                        if math.isinf(rem_chunk)
+                                        else max(1.0, min(_GET_STREAM_IDLE_TIMEOUT_SECONDS, rem_chunk))
+                                    )
+                                    try:
+                                        raw_chunk = await asyncio.wait_for(chunk_iter.__anext__(), timeout=idle_timeout)
+                                    except StopAsyncIteration:
+                                        break
+                                    except asyncio.TimeoutError:
+                                        logger.warning(
+                                            "process_session poll_idle_reconnect request=%s aid=%d",
+                                            req_uuid, last_seq,
+                                        )
+                                        saw_progress = False
+                                        break
                                     verify_attachment_account()
                                     verify_recovery_owner()
                                     if not raw_chunk:
                                         continue
-                                    buf += raw_chunk.decode("utf-8", errors="replace")
+                                    buf += utf8_decoder.decode(raw_chunk)
                                     parsed_batches, buf = drain_webchannel_batches(buf)
                                     for batch in parsed_batches:
                                         for item in batch:
@@ -1076,7 +1205,8 @@ async def stream_process_session(
                                             if sequence is not None and sequence <= last_seq:
                                                 continue
                                             payload = item[1]
-                                            if payload == ["close"]:
+                                            if payload in (["close"], ["stop"]):
+                                                channel_valid = False
                                                 await queue.put(None)
                                                 return
                                             if isinstance(payload, dict) and "__sm__" in payload:
@@ -1086,6 +1216,7 @@ async def stream_process_session(
                                                 terminal_observed = True
                                                 status_blob = json.dumps(payload["__sm__"], ensure_ascii=False)
                                                 if '"error"' in status_blob:
+                                                    invalidate_shell_config_cache(account_key)
                                                     await queue.put(RuntimeError(f"processSession upstream error: {status_blob[:240]}"))
                                                     return
                                                 await queue.put(None)
@@ -1251,6 +1382,8 @@ async def stream_process_session(
                     await asyncio.wait_for(get_connected.wait(), timeout=connect_wait)
             # 3. Send PromptProto (ofs=1)
             if not uploaded_files:
+                if early_auth_error is not None:
+                    raise early_auth_error
                 rid_counter += 1
                 r3 = await post_prompt(
                     PROCESS_SESSION_URL,
@@ -1259,7 +1392,7 @@ async def stream_process_session(
                         "gsessionid": gsessionid,
                         "SID": sid,
                         "RID": str(rid_counter),
-                        "AID": "0",
+                        "AID": str(last_seq),
                         "zx": _rand_zx(),
                         "t": "1",
                     },
@@ -1267,7 +1400,15 @@ async def stream_process_session(
                     headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
                     timeout=min(20.0, timeout),
                 )
+                if r3 is not None and r3.status_code in {401, 403}:
+                    invalidate_shell_config_cache(account_key)
+                    raise ProcessSessionAuthError(
+                        f"processSession prompt rejected authentication (HTTP {r3.status_code})",
+                        status_code=r3.status_code,
+                    )
                 if r3 is not None and r3.status_code != 200:
+                    if r3.status_code == 400:
+                        invalidate_shell_config_cache(account_key)
                     raise RuntimeError(f"processSession prompt send failed (HTTP {r3.status_code})")
 
             now_mono = time.monotonic()
@@ -1322,9 +1463,14 @@ async def stream_process_session(
                 setattr(error, "process_session_cid", cid)
             raise
         except Exception as error:
-            if sid_failure is not None and not terminal_observed and not isinstance(error, (ProcessSessionAttachmentError, ProcessSessionContinuationRejectedError)):
+            _passthrough = (
+                ProcessSessionAttachmentError,
+                ProcessSessionAuthError,
+                ProcessSessionContinuationRejectedError,
+            )
+            if sid_failure is not None and not terminal_observed and not isinstance(error, _passthrough):
                 raise ProcessSessionUncertainError(str(sid_failure)) from error
-            if prompt_submitted and not terminal_observed and not isinstance(error, (ProcessSessionAttachmentError, ProcessSessionUncertainError, ProcessSessionContinuationRejectedError)):
+            if prompt_submitted and not terminal_observed and not isinstance(error, (*_passthrough, ProcessSessionUncertainError)):
                 raise ProcessSessionUncertainError(str(error)) from error
             raise
         finally:
@@ -1335,12 +1481,13 @@ async def stream_process_session(
             # Closing an observation must not cancel an accepted generation
             # whose terminal outcome remains unknown, including after recovery.
             if channel_valid and (terminal_observed or not prompt_submitted):
+                end_ofs = "2" if (uploaded_files or prompt_submitted) else "1"
                 for terminate in (False, True):
                     with suppress(Exception):
                         rid_counter += 1
                         params = {"VER": "8", "gsessionid": gsessionid, "SID": sid,
                                   "RID": str(rid_counter), "zx": _rand_zx()}
-                        options: dict[str, Any] = {"params": params, "timeout": 3.0}
+                        options: dict[str, Any] = {"params": params, "timeout": 1.5}
                         if terminate:
                             params["TYPE"] = "terminate"
                             content_type = "text/plain;charset=UTF-8"
@@ -1348,7 +1495,7 @@ async def stream_process_session(
                             params.update({"AID": str(last_seq), "t": "1"})
                             content_type = "application/x-www-form-urlencoded"
                             options["data"] = urllib.parse.urlencode({
-                                "count": "1", "ofs": "2",
+                                "count": "1", "ofs": end_ofs,
                                 "req0___data__": base64.b64encode(build_end_frame()).decode("ascii"),
                             })
                         options["headers"] = {**common_headers, "Content-Type": content_type}

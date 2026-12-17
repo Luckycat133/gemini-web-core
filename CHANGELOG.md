@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12 (2026-12-17)
+
+- Harden `/v1/processSession` transport: scope cookies with `gemini_cookie_jar()` (preventing host-only `OSID`/`LSID`/`COMPASS` leakage to `clients6.google.com`), forward `GEMINI_PROXY`, key `_SHELL_CONFIG_CACHE` by cookie fingerprint (`__Secure-1PSIDTS`/`SAPISID`/`SIDCC`) with `invalidate_shell_config_cache()`, and lazily bind `_API_KEY_LOCK` per running event loop.
+- Classify HTTP `401`/`403` rejections in `/v1/processSession` as `ProcessSessionAuthError` (`AUTH_EXPIRED`) without misclassifying deterministic HTTP `400`/`401`/`403` prompt rejections as `ProcessSessionUncertainError`.
+- Raise `/v1/processSession` `GET` stream duration ceiling from `75s` to `180s` with a `75s` per-chunk idle watchdog (stopping mid-stream `curl (28)` kills on slow `neon`/`carbon` turns), decode UTF-8 incrementally across chunk boundaries, handle WebChannel `["stop"]`, send current `AID` on `PromptProto`, and cap consecutive failed/empty polls.
+- Sync `os.environ["GEMINI_PSIDTS"]` and invalidate shell config cache on browser cookie hot-reload, offload blocking browser cookie discovery to `asyncio.to_thread()` inside `ClientManager.initialize()`, and expire `SessionService` sessions by `updated_at` instead of `created_at`.
+
 ## 0.1.11 (2026-12-16)
 
 - Add runtime Web Task auto-approval controls (`set_web_task_approvals_enabled`, `set_task_prefer_conversation_allow`) and live watcher telemetry (`web_task_approval_status_snapshot`: `last_scan_at`, `active_tasks`, `approved_total`, `recent_approvals`, `last_error`) so gateways and desktop apps can toggle and observe Web conversation auto-approvals without restarting.

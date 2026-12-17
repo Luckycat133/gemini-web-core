@@ -293,3 +293,83 @@ def test_build_process_session_headers_uses_cors_xhr_without_stale_ua():
     assert headers["Sec-Fetch-Dest"] == "empty"
     assert headers["Sec-Fetch-User"] is None
     assert headers["Upgrade-Insecure-Requests"] is None
+
+
+def test_process_session_auth_error_classified_as_auth_expired_and_invalidates_cache(monkeypatch):
+    from curl_cffi import requests
+    from gemini_web_core import client_manager
+    from gemini_web_core.domain.results import DomainErrorCode, classify_exception
+
+    monkeypatch.setenv("GEMINI_PSID", "auth-err-owner")
+    cookies = {"__Secure-1PSID": "auth-err-owner", "SAPISID": "test-auth"}
+    client = SimpleNamespace(_running=True, cookies=cookies, build_label="boq_test")
+    monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
+
+    account_key = hashlib.sha256(b"auth-err-owner").hexdigest()
+    cache_key = f"{account_key}:{ps._cookie_fingerprint(cookies)}"
+    ps._SHELL_CONFIG_CACHE[cache_key] = ("AIzaSyTestKey123456789012345678901234", "tok" * 25, ps.time.monotonic())
+
+    class AuthRejectedSession:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, *args, **kwargs):
+            return SimpleNamespace(status_code=401, headers={}, text="unauthorized")
+
+    monkeypatch.setattr(requests, "AsyncSession", AuthRejectedSession)
+
+    async def run():
+        with pytest.raises(ps.ProcessSessionAuthError) as exc_info:
+            async for _ in ps.stream_process_session(client=client, prompt="hi", model="neon", timeout=10.0):
+                pass
+        assert exc_info.value.status_code == 401
+        classified = classify_exception(exc_info.value)
+        assert classified.error_code == DomainErrorCode.AUTH_EXPIRED.value
+        assert cache_key not in ps._SHELL_CONFIG_CACHE
+
+    asyncio.run(run())
+
+
+def test_shell_config_cache_separates_rotated_psidts_and_scopes_cookies(monkeypatch):
+    from curl_cffi.requests import Cookies
+    from gemini_web_core import client_manager
+
+    monkeypatch.setattr(client_manager, "get_configured_proxy", lambda: "http://127.0.0.1:7890")
+    c1 = {
+        "__Secure-1PSID": "same-psid",
+        "__Secure-1PSIDTS": "ts-old",
+        "OSID": "gemini-only-cookie",
+        "LSID": "accounts-only-cookie",
+    }
+    c2 = {**c1, "__Secure-1PSIDTS": "ts-new"}
+    assert ps._cookie_fingerprint(c1) != ps._cookie_fingerprint(c2)
+
+    kwargs = ps._session_kwargs(c1)
+    assert kwargs["proxy"] == "http://127.0.0.1:7890"
+    assert isinstance(kwargs["cookies"], Cookies)
+
+
+def test_session_service_expiry_checks_updated_at(monkeypatch):
+    from gemini_web_core.session_manager import SessionService
+
+    now = [1000.0]
+    monkeypatch.setattr("gemini_web_core.session_manager.time.time", lambda: now[0])
+    svc = SessionService(max_age=60)
+    res = svc.create_session(SimpleNamespace(metadata=[]), model="neon")
+    assert res.session is not None
+    sid = res.session.session_id
+    assert sid is not None
+    now[0] = 1050.0
+    svc._sessions[sid].updated_at = 1050.0
+    now[0] = 1070.0  # created_at + 70 > 60, but updated_at + 20 < 60
+    svc.cleanup_expired_sessions()
+    assert sid in svc._sessions
+    now[0] = 1120.0  # updated_at + 70 > 60
+    svc.cleanup_expired_sessions()
+    assert sid not in svc._sessions
