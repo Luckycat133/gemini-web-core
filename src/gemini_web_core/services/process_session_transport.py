@@ -54,7 +54,6 @@ _MODEL_IDS: dict[str, str] = {
     "carbon": "95a4c0abcba24364",
 }
 
-_API_KEY_CACHE: dict[str, str] = {}
 _SHELL_CONFIG_CACHE: dict[str, tuple[str, str | None, float]] = {}
 _API_KEY_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
 _MAX_CONSECUTIVE_POLL_FAILURES = 8
@@ -85,12 +84,10 @@ def invalidate_shell_config_cache(account_key: str | None = None) -> None:
     """Drop cached shell config (API key + X-Server-Token) for one or all accounts."""
     if account_key is None:
         _SHELL_CONFIG_CACHE.clear()
-        _API_KEY_CACHE.clear()
         return
     prefix = f"{account_key}:"
     for key in [k for k in _SHELL_CONFIG_CACHE if k == account_key or k.startswith(prefix)]:
         _SHELL_CONFIG_CACHE.pop(key, None)
-    _API_KEY_CACHE.pop(account_key, None)
 
 
 def _session_kwargs(cookies: Mapping[str, str]) -> dict[str, Any]:
@@ -728,20 +725,11 @@ async def _ensure_shell_config(
             server_token = extract_process_session_server_token(resp.text)
             if not server_token:
                 logger.warning("process_session shell_config missing PI9WOb X-Server-Token")
-            _API_KEY_CACHE[account_key] = api_key
             prefix = f"{account_key}:"
             for stale_key in [k for k in _SHELL_CONFIG_CACHE if k.startswith(prefix) and k != cache_key]:
                 _SHELL_CONFIG_CACHE.pop(stale_key, None)
             _SHELL_CONFIG_CACHE[cache_key] = (api_key, server_token, time.monotonic())
             return api_key, server_token
-
-
-async def _ensure_api_key(cookies: Mapping[str, str], account_key: str) -> str:
-    cached = _API_KEY_CACHE.get(account_key)
-    if cached:
-        return cached
-    api_key, _ = await _ensure_shell_config(cookies, account_key)
-    return api_key
 
 
 async def stream_process_session(

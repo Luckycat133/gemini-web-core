@@ -573,6 +573,8 @@ class ClientManager:
                     os.environ.pop("GEMINI_PSIDTS", None)
                 self.browser_auth_reason = None
                 _save_verified_browser_session_cache(dict(discovery.cookies), resolved_source)
+                self._loaded_cache_sig = _verified_browser_session_cache_signature()
+                self._loaded_cache_stat = _verified_browser_session_cache_stat()
                 logger.info("Browser cookie loaded from a verified Gemini session source=%s", discovery.source)
             elif not os.environ.get("GEMINI_PSID"):
                 raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_AUTH_UNVERIFIED")
