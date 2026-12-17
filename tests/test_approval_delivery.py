@@ -505,3 +505,37 @@ def test_server_lifespan_skips_duplicate_mcp_approval_watcher_by_default(monkeyp
 
     asyncio.run(run())
     assert started == []
+
+
+def test_mac_attached_store_error_fails_closed(monkeypatch, approval):
+    import sqlite3
+
+    card, client, store = approval
+    owner = "b" * 64
+    card.local_machine = False
+    w._KNOWN_MAC_ATTACHED_CHATS.clear()
+    monkeypatch.setattr(w, "current_account_key", lambda: owner)
+    monkeypatch.setattr(w, "fetch_task_progress_turn", AsyncMock(return_value={"chat_id": card.chat_id}))
+    store.is_mac_attached_chat.side_effect = sqlite3.OperationalError("database is locked")
+
+    watcher = w.WebTaskApprovalWatcher()
+    result = asyncio.run(watcher._process_task_chat(client, store, owner, card.chat_id, set()))
+    assert result == "skipped"
+    client.generate_content.assert_not_awaited()
+
+
+def test_background_mac_approval_updates_telemetry():
+    before_total = int(w._WEB_APPROVAL_TELEMETRY["approved_total"])
+    watcher = w.WebTaskApprovalWatcher(background_mac_approvals=True)
+
+    async def fake_approve() -> bool:
+        return True
+
+    async def run():
+        status = watcher._schedule_mac_action(("c_0123456789abcdef", "r_1", "rc_1"), fake_approve)
+        assert status == "scheduled"
+        await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    assert int(w._WEB_APPROVAL_TELEMETRY["approved_total"]) == before_total + 1
+    assert w._WEB_APPROVAL_TELEMETRY["recent_approvals"][0]["chat_id"] == "c_0123456789abcdef"

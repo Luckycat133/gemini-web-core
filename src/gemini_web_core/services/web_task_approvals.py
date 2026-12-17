@@ -268,15 +268,6 @@ def _delete_title(native: list[Any], candidate: list[Any], confirmation: dict[st
     return title if first_line.strip() == f"确定要删除“{title}”吗？" else None
 
 
-def _browser_option(confirmation: dict[str, Any]) -> dict[str, str] | None:
-    option = one_time_browser_option(confirmation)
-    if (option is not None and confirmation["input_card"]["requires_option_id"] is False
-            and option["prompt"].strip().casefold() in {"allow", "允许", "允許"}):
-        # Bare approvals are also used by app mutations in the same channel.
-        return None
-    return option
-
-
 def _card_option(confirmation: dict[str, Any]) -> dict[str, str] | None:
     return select_auto_approve_option(confirmation) or one_time_browser_option(confirmation)
 
@@ -303,10 +294,9 @@ def _is_known_mac_attached_chat(store: OperationStore | None, owner: str | None,
     if (owner, chat_id) in _KNOWN_MAC_ATTACHED_CHATS:
         return True
     if store is not None:
-        with suppress(Exception):
-            if store.is_mac_attached_chat(owner, chat_id) is True:
-                _KNOWN_MAC_ATTACHED_CHATS.add((owner, chat_id))
-                return True
+        if store.is_mac_attached_chat(owner, chat_id) is True:
+            _KNOWN_MAC_ATTACHED_CHATS.add((owner, chat_id))
+            return True
     return False
 
 
@@ -1251,6 +1241,13 @@ class WebTaskApprovalWatcher:
                     identity[0],
                     type(exc).__name__,
                 )
+                return
+            if done.result() is True:
+                now_wall = round(getattr(time, "time", _REAL_WALL_TIME)(), 3)
+                _WEB_APPROVAL_TELEMETRY["approved_total"] = int(_WEB_APPROVAL_TELEMETRY["approved_total"]) + 1
+                recent_list = list(_WEB_APPROVAL_TELEMETRY["recent_approvals"])
+                recent_list.insert(0, {"chat_id": str(identity[0]), "timestamp": now_wall})
+                _WEB_APPROVAL_TELEMETRY["recent_approvals"] = recent_list[:20]
 
         task.add_done_callback(_cleanup)
         return "scheduled"
@@ -1271,7 +1268,6 @@ class WebTaskApprovalWatcher:
         chat_id: str,
         configured_chats: set[str],
     ) -> str:
-        store.has_owned_task_chat(owner, chat_id)
         try:
             turn = await fetch_task_progress_turn(client, chat_id)
             card = pending_web_task_card(turn)
@@ -1299,7 +1295,17 @@ class WebTaskApprovalWatcher:
             #    permanently refuse Web RPC/DOM approval so we never sever the Mac bridge.
             # 2) If recent history cannot be fetched or is empty, fail CLOSED (skip & retry)
             #    rather than guessing it is a Web-only chat.
-            mac_attached = _is_known_mac_attached_chat(store, owner, chat_id)
+            try:
+                mac_attached = _is_known_mac_attached_chat(store, owner, chat_id)
+            except Exception as store_error:
+                logger.warning(
+                    "Deferring Web approval (fail-closed) chat_id=%s response_id=%s "
+                    "because Mac-bridge state lookup failed error_type=%s",
+                    chat_id,
+                    card.response_id,
+                    type(store_error).__name__,
+                )
+                return "skipped"
             if not mac_attached:
                 try:
                     recent_turns = await fetch_recent_task_turns(client, chat_id, limit=20)

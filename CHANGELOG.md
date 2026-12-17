@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.14 (2026-12-17)
+
+- Fix live shared client teardown race during proactive browser cookie hot-reload (`ClientManager._restore_browser_authentication`): initialize a fresh replacement `ThinkingLevelGeminiClient` candidate instead of calling `client.close()` and clearing `_cookies` in-place on an already-dispatched live client shared by concurrent gateway requests, schedule delayed retirement of the replaced instance, and pop `GEMINI_PSIDTS` when empty.
+- Harden `/v1/processSession` reliability:
+  - Classify post-submit `GET` 401/403 rejections as `ProcessSessionUncertainError` (not retryable `ProcessSessionAuthError`) so accepted prompts are never double-submitted.
+  - Race `get_connected.wait()` against `reader_task` via `asyncio.wait(..., FIRST_COMPLETED)` to avoid a 1.5s stall and prevent dispatching `post_prompt` onto an already-failed WebChannel, and mark `channel_valid = False` on `r2`/`r3` HTTP 400/401/403 so cleanup skips dead-channel `terminate` POSTs.
+  - Evict stale `account_key:` entries from `_SHELL_CONFIG_CACHE` on cookie rotation so cache size stays bounded by account count.
+- Cache localhost proxy reachability probes in `get_configured_proxy()` for 10s so concurrent requests no longer block the asyncio event loop with synchronous `socket.create_connection()` calls.
+- Harden Mac-attached approval state and telemetry:
+  - Fail closed in `WebTaskApprovalWatcher._process_task_chat()` when `OperationStore.is_mac_attached_chat()` raises a SQLite error (instead of silently suppressing it to `False`), switch `is_mac_attached_chat()`, `is_cleanup_protected()`, and `has_owned_task_chat()` to `read_only=True` connections (avoiding exclusive write locks and per-poll DDL), remove the dead `store.has_owned_task_chat()` call and dead `_browser_option()` helper, and record completed background Mac approvals in `_WEB_APPROVAL_TELEMETRY`.
+
 ## 0.1.13 (2026-12-17)
 
 - Harden Mac-attached conversation isolation (fail-closed + persistent):

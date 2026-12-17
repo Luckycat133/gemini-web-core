@@ -373,3 +373,245 @@ def test_session_service_expiry_checks_updated_at(monkeypatch):
     now[0] = 1120.0  # updated_at + 70 > 60
     svc.cleanup_expired_sessions()
     assert sid not in svc._sessions
+
+
+def test_hot_reload_replaces_live_client_without_closing_or_clearing_in_place(monkeypatch, tmp_path):
+    import json
+    import time
+    from gemini_web_core import client_manager as cm
+    from gemini_web_core.cookie_manager import CookieManager
+
+    cache_file = tmp_path / ".cli_browser_session.json"
+    cache_file.write_text(
+        json.dumps({
+            "verified_at": time.time(),
+            "source": "browser_chrome:Default",
+            "cookies": {"__Secure-1PSID": "psid-live", "__Secure-1PSIDTS": "ts-new"},
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GEMINI_PSID", "psid-live")
+    monkeypatch.setenv("GEMINI_PSIDTS", "ts-old")
+    monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
+    monkeypatch.setattr(cm, "_verified_browser_session_cache_path", lambda: cache_file)
+    monkeypatch.setattr(cm, "COOKIE_MANAGER_AVAILABLE", True)
+    monkeypatch.setattr(cm, "prepare_browser_cookie_cache", lambda **_kw: None)
+
+    cookie_mgr = CookieManager(auto_refresh=False)
+    cookie_mgr.update_cookie("psid-live", "ts-old", source="browser_chrome:Default", notify=False)
+    monkeypatch.setattr(cm, "get_cookie_manager", lambda: cookie_mgr)
+
+    class FakeLiveClient:
+        def __init__(self, label: str):
+            self.label = label
+            self._running = True
+            self._cookies = {"__Secure-1PSID": "psid-live", "__Secure-1PSIDTS": "ts-old"}
+            self.cookies = dict(self._cookies)
+            self.closed = False
+            self.account_status = None
+
+        async def init(self, **_kw):
+            self._running = True
+
+        async def close(self):
+            self.closed = True
+            self._running = False
+
+    old_client = FakeLiveClient("old")
+    new_client = FakeLiveClient("new")
+    mgr = cm.ClientManager()
+    mgr._client = old_client
+    mgr._initialized = True
+    mgr._loaded_cache_sig = "old-sig"
+    mgr._loaded_cache_stat = (0, 0)
+    monkeypatch.setattr(mgr, "_build_client", lambda **_kw: new_client)
+
+    async def run():
+        resolved = await mgr.initialize()
+        assert resolved is new_client
+        # Critical invariant: the live client shared by in-flight requests was NEVER
+        # closed or had its cookies cleared synchronously during hot-reload.
+        assert old_client.closed is False
+        assert old_client._cookies["__Secure-1PSIDTS"] == "ts-old"
+        assert mgr._client is new_client
+
+    asyncio.run(run())
+
+
+def test_get_configured_proxy_caches_local_probe(monkeypatch):
+    from gemini_web_core import client_manager as cm
+
+    cm._PROXY_PROBE_CACHE.clear()
+    calls = 0
+
+    class DummySocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    def fake_connect(_addr, timeout=None):
+        nonlocal calls
+        calls += 1
+        return DummySocket()
+
+    monkeypatch.setenv("GEMINI_PROXY", "http://127.0.0.1:17890")
+    monkeypatch.setattr(cm.socket, "create_connection", fake_connect)
+    assert cm.get_configured_proxy() == "http://127.0.0.1:17890"
+    assert cm.get_configured_proxy() == "http://127.0.0.1:17890"
+    assert calls == 1
+
+
+def test_post_submit_get_401_raises_uncertain_not_retryable_auth_error(monkeypatch):
+    from curl_cffi import requests as curl_requests
+
+    class PostSubmitAuthSession:
+        def __init__(self, **_kwargs):
+            self.post_calls = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def post(self, _url, **_kwargs):
+            self.post_calls += 1
+            if self.post_calls == 1:
+                batch = '[[0,["c","sid-auth"]]]'
+                return SimpleNamespace(
+                    status_code=200,
+                    headers={"x-http-session-id": "gsid-auth"},
+                    text=f"{len(batch)}\n{batch}\n",
+                )
+            return SimpleNamespace(status_code=200, headers={}, text="ok")
+
+        def stream(self, _method, _url, **_kwargs):
+            # GET succeeds once (so prompt is dispatched), then reconnect gets 401.
+            state = getattr(self, "_stream_calls", 0)
+            self._stream_calls = state + 1
+
+            class _Resp:
+                def __init__(self, idx: int):
+                    self.status_code = 200 if idx == 0 else 401
+                    self.headers = {}
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *_exc):
+                    return False
+
+                async def aiter_content(self):
+                    # Wait briefly so prompt_submitted becomes True, then close stream to trigger reconnect.
+                    await asyncio.sleep(0.05)
+                    if False:
+                        yield b""
+
+            return _Resp(state)
+
+    monkeypatch.setattr(curl_requests, "AsyncSession", PostSubmitAuthSession)
+
+    async def fake_shell_config(_cookies, _account_key):
+        return "AIzaTestKey", "srv-token"
+
+    monkeypatch.setattr(ps, "_ensure_shell_config", fake_shell_config)
+
+    async def run():
+        client = SimpleNamespace(cookies={"__Secure-1PSID": "psid-1", "SAPISID": "sap-1"})
+        with pytest.raises(ps.ProcessSessionUncertainError):
+            async for _ in ps.stream_process_session(client=client, prompt="hi", timeout=5.0):
+                pass
+
+    asyncio.run(run())
+
+
+def test_early_reader_failure_skips_post_prompt(monkeypatch):
+    from curl_cffi import requests as curl_requests
+
+    post_count = 0
+
+    class EarlyFailSession:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def post(self, _url, **_kwargs):
+            nonlocal post_count
+            post_count += 1
+            if post_count == 1:
+                batch = '[[0,["c","sid-early"]]]'
+                return SimpleNamespace(
+                    status_code=200,
+                    headers={"x-http-session-id": "gsid-early"},
+                    text=f"{len(batch)}\n{batch}\n",
+                )
+            return SimpleNamespace(status_code=200, headers={}, text="ok")
+
+        def stream(self, _method, _url, **_kwargs):
+            class _Resp:
+                status_code = 505
+                headers = {}
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *_exc):
+                    return False
+
+            return _Resp()
+
+    monkeypatch.setattr(curl_requests, "AsyncSession", EarlyFailSession)
+
+    async def fake_shell_config(_cookies, _account_key):
+        return "AIzaTestKey", "srv-token"
+
+    monkeypatch.setattr(ps, "_ensure_shell_config", fake_shell_config)
+
+    async def run():
+        client = SimpleNamespace(cookies={"__Secure-1PSID": "psid-1", "SAPISID": "sap-1"})
+        with pytest.raises(RuntimeError, match="HTTP 505"):
+            async for _ in ps.stream_process_session(client=client, prompt="hi", timeout=5.0):
+                pass
+
+    asyncio.run(run())
+    # Only handshake (r1) + init (r2); post_prompt (r3) was NOT dispatched on a dead channel.
+    assert post_count == 2
+
+
+def test_shell_config_cache_evicts_stale_account_entries(monkeypatch):
+    from curl_cffi import requests as curl_requests
+
+    ps._SHELL_CONFIG_CACHE.clear()
+
+    class ShellSession:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def get(self, _url, **_kwargs):
+            return SimpleNamespace(
+                status_code=200,
+                text='"d2zJAe":"AIzaSyTestKey1234567890abcdefghijklmno","PI9WOb":"tok-1"',
+            )
+
+    monkeypatch.setattr(curl_requests, "AsyncSession", ShellSession)
+
+    async def run():
+        await ps._ensure_shell_config({"__Secure-1PSIDTS": "ts-1"}, "acct-evict")
+        await ps._ensure_shell_config({"__Secure-1PSIDTS": "ts-2"}, "acct-evict")
+
+    asyncio.run(run())
+    keys = [k for k in ps._SHELL_CONFIG_CACHE if k.startswith("acct-evict:")]
+    assert len(keys) == 1

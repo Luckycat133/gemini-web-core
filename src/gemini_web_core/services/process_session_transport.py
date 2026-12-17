@@ -729,6 +729,9 @@ async def _ensure_shell_config(
             if not server_token:
                 logger.warning("process_session shell_config missing PI9WOb X-Server-Token")
             _API_KEY_CACHE[account_key] = api_key
+            prefix = f"{account_key}:"
+            for stale_key in [k for k in _SHELL_CONFIG_CACHE if k.startswith(prefix) and k != cache_key]:
+                _SHELL_CONFIG_CACHE.pop(stale_key, None)
             _SHELL_CONFIG_CACHE[cache_key] = (api_key, server_token, time.monotonic())
             return api_key, server_token
 
@@ -1000,6 +1003,7 @@ async def stream_process_session(
                 timeout=min(20.0, timeout),
             )
             if r2 is not None and r2.status_code in {401, 403}:
+                channel_valid = False
                 invalidate_shell_config_cache(account_key)
                 raise ProcessSessionAuthError(
                     f"processSession init rejected authentication (HTTP {r2.status_code})",
@@ -1007,6 +1011,7 @@ async def stream_process_session(
                 )
             if r2 is not None and r2.status_code != 200:
                 if r2.status_code == 400:
+                    channel_valid = False
                     invalidate_shell_config_cache(account_key)
                 raise RuntimeError(f"processSession init failed (HTTP {r2.status_code})")
 
@@ -1166,6 +1171,7 @@ async def stream_process_session(
                                     await retry_poll(resp.headers.get("Retry-After"))
                                     continue
                                 if resp.status_code != 200:
+                                    channel_valid = False
                                     await queue.put(RuntimeError(f"processSession GET stream failed (HTTP {resp.status_code})"))
                                     return
                                 get_connected.set()
@@ -1378,12 +1384,33 @@ async def stream_process_session(
             reader_task = asyncio.create_task(_reader())
             if not uploaded_files:
                 connect_wait = 0.35 if os.environ.get("PYTEST_CURRENT_TEST") else 1.5
-                with suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(get_connected.wait(), timeout=connect_wait)
+                connected_waiter = asyncio.create_task(get_connected.wait())
+                try:
+                    await asyncio.wait(
+                        {connected_waiter, reader_task},
+                        timeout=connect_wait,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    if not connected_waiter.done():
+                        connected_waiter.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await connected_waiter
             # 3. Send PromptProto (ofs=1)
             if not uploaded_files:
                 if early_auth_error is not None:
                     raise early_auth_error
+                if not get_connected.is_set() and reader_task.done():
+                    while not queue.empty():
+                        queued = queue.get_nowait()
+                        if isinstance(queued, BaseException):
+                            raise queued
+                    if not reader_task.cancelled():
+                        reader_exc = reader_task.exception()
+                        if reader_exc is not None:
+                            raise reader_exc
+                    if not channel_valid:
+                        raise RuntimeError("processSession GET stream closed before prompt dispatch")
                 rid_counter += 1
                 r3 = await post_prompt(
                     PROCESS_SESSION_URL,
@@ -1401,6 +1428,7 @@ async def stream_process_session(
                     timeout=min(20.0, timeout),
                 )
                 if r3 is not None and r3.status_code in {401, 403}:
+                    channel_valid = False
                     invalidate_shell_config_cache(account_key)
                     raise ProcessSessionAuthError(
                         f"processSession prompt rejected authentication (HTTP {r3.status_code})",
@@ -1408,6 +1436,7 @@ async def stream_process_session(
                     )
                 if r3 is not None and r3.status_code != 200:
                     if r3.status_code == 400:
+                        channel_valid = False
                         invalidate_shell_config_cache(account_key)
                     raise RuntimeError(f"processSession prompt send failed (HTTP {r3.status_code})")
 
@@ -1463,11 +1492,12 @@ async def stream_process_session(
                 setattr(error, "process_session_cid", cid)
             raise
         except Exception as error:
-            _passthrough = (
+            _passthrough: tuple[type[BaseException], ...] = (
                 ProcessSessionAttachmentError,
-                ProcessSessionAuthError,
                 ProcessSessionContinuationRejectedError,
             )
+            if not prompt_submitted:
+                _passthrough = (*_passthrough, ProcessSessionAuthError)
             if sid_failure is not None and not terminal_observed and not isinstance(error, _passthrough):
                 raise ProcessSessionUncertainError(str(sid_failure)) from error
             if prompt_submitted and not terminal_observed and not isinstance(error, (*_passthrough, ProcessSessionUncertainError)):

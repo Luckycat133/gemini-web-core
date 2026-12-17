@@ -44,6 +44,10 @@ def validate_config() -> None:
         raise ClientAuthenticationRequired(f"缺少必需的环境变量: {', '.join(missing)}")
 
 
+_PROXY_PROBE_CACHE: Dict[tuple[str, int], tuple[bool, float]] = {}
+_PROXY_PROBE_TTL_SECONDS = 10.0
+
+
 def get_configured_proxy() -> Optional[str]:
     """Return a usable proxy, ignoring stale local proxy endpoints."""
     proxy = os.environ.get("GEMINI_PROXY", "").strip()
@@ -54,10 +58,21 @@ def get_configured_proxy() -> Optional[str]:
     host = parsed.hostname
     port = parsed.port
     if host in {"127.0.0.1", "localhost", "::1"} and port:
+        cache_key = (host, int(port))
+        now = time.monotonic()
+        cached = _PROXY_PROBE_CACHE.get(cache_key)
+        if cached is not None and (now - cached[1]) < _PROXY_PROBE_TTL_SECONDS:
+            return proxy if cached[0] else None
+        reachable = True
         try:
             with socket.create_connection((host, port), timeout=0.25):
                 pass
         except OSError:
+            reachable = False
+        if len(_PROXY_PROBE_CACHE) >= 64:
+            _PROXY_PROBE_CACHE.clear()
+        _PROXY_PROBE_CACHE[cache_key] = (reachable, now)
+        if not reachable:
             logger.warning("Configured local Gemini proxy is not reachable; continuing without proxy")
             return None
     return proxy
@@ -784,27 +799,46 @@ class ClientManager:
                     if classify_exception(error).error_code == "RATE_LIMITED":
                         raise
                     auth_reason = "GEMINI_SESSION_UNVERIFIED"
+            active_client = client
             if auth_reason:
-                await self._restore_browser_authentication(client, generation, init_options, auth_reason=auth_reason)
+                active_client = await self._restore_browser_authentication(
+                    client,
+                    generation,
+                    init_options,
+                    auth_reason=auth_reason,
+                    create_replacement=restore_auth,
+                )
+            replaced_old_client: Any = None
             with self._lock:
                 if self._generation != generation or self._client is not client:
+                    if active_client is not client:
+                        with suppress(Exception):
+                            await asyncio.wait_for(active_client.close(), timeout=5.0)
                     raise ClientInitializationResetError("client reset during initialization")
+                if active_client is not client:
+                    self._client = active_client
+                    replaced_old_client = client
                 self._initialized = True
                 self._client_loop = asyncio.get_running_loop()
                 self._auth_retry_failure = None
                 self._auth_retry_inputs = None
                 self._auth_retry_at = 0.0
+            if replaced_old_client is not None:
+                # Defer closing the previous live client so in-flight concurrent requests
+                # finish cleanly instead of hitting closed sockets mid-turn.
+                loop = asyncio.get_running_loop()
+                loop.call_later(60.0, self._start_retirement_task, replaced_old_client, None)
             self.browser_auth_reason = None
             self._browser_retry_at = 0.0
             self._rejected_stale_cache_sig = None
             self._loaded_cache_stat = _verified_browser_session_cache_stat()
             logger.info("✅ GeminiClient 初始化完成！")
-            return client
+            return active_client
         except ClientAuthenticationRequired as error:
             self._remember_auth_failure(error, client, generation, attempt_inputs)
             with self._lock:
                 current = self._generation == generation and self._client is client
-            if current:
+            if current and not restore_auth:
                 try:
                     await await_before_deadline(client.close(), timeout=5.0)
                 except Exception:
@@ -821,8 +855,9 @@ class ClientManager:
         except Exception as error:
             if classify_exception(error).error_code == "RATE_LIMITED":
                 self._remember_rate_limit()
-                with suppress(Exception):
-                    await client.close()
+                if not restore_auth:
+                    with suppress(Exception):
+                        await client.close()
                 raise self._rate_limit_error() from None
             raise
         except asyncio.CancelledError:
@@ -837,9 +872,15 @@ class ClientManager:
                     self._init_task = None
 
     async def _restore_browser_authentication(
-        self, client: Any, generation: int, options: dict[str, Any], *, auth_reason: str,
-    ) -> None:
-        """Reinitialize the same undispatched client once using the bound account."""
+        self,
+        client: Any,
+        generation: int,
+        options: dict[str, Any],
+        *,
+        auth_reason: str,
+        create_replacement: bool = False,
+    ) -> Any:
+        """Reinitialize an undispatched client or build a verified replacement for a live client."""
         from gemini_webapi.exceptions import AuthError
 
         if not COOKIE_MANAGER_AVAILABLE or not browser_cookie_auto_load_enabled():
@@ -927,69 +968,104 @@ class ClientManager:
         if not generation_current():
             raise ClientInitializationResetError("credentials changed during initialization")
         assert client is not None
-        await client.close()
-        if not generation_current():
-            raise ClientInitializationResetError("credentials changed during initialization")
-        client._cookies.clear()
-        client.cookies = gemini_cookie_jar(cookies)
+        if create_replacement:
+            # Never close or mutate cookies on an already-dispatched live client while
+            # concurrent gateway requests hold references to it. Initialize a fresh
+            # candidate and only swap self._client after verification succeeds.
+            target = self._build_client(
+                psid=psid,
+                psidts=cookies.get("__Secure-1PSIDTS", ""),
+                extra_cookies=cookies,
+            )
+        else:
+            await client.close()
+            if not generation_current():
+                raise ClientInitializationResetError("credentials changed during initialization")
+            client._cookies.clear()
+            client.cookies = gemini_cookie_jar(cookies)
+            target = client
         prepare_browser_cookie_cache(force=True, preserve_verified_session_cache=True)
         init_timeout = max(5.0, float(os.environ.get("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "45") or "45"))
         try:
-            await await_before_deadline(client.init(**options), timeout=init_timeout)
+            await await_before_deadline(target.init(**options), timeout=init_timeout)
         except (asyncio.TimeoutError, TimeoutError):
             logger.warning("GeminiClient.init() during auth restore timed out after %.1fs", init_timeout)
             with suppress(Exception):
-                await asyncio.wait_for(client.close(), timeout=5.0)
+                await asyncio.wait_for(target.close(), timeout=5.0)
             raise TimeoutError(f"GeminiClient.init() timed out after {init_timeout:.1f}s") from None
         except AuthError as error:
+            if create_replacement:
+                with suppress(Exception):
+                    await asyncio.wait_for(target.close(), timeout=5.0)
             if classify_exception(error).error_code == "RATE_LIMITED":
                 raise
             if from_disk_cache and disk_sig is not None:
                 self._rejected_stale_cache_sig = disk_sig
             raise ClientAuthenticationRequired(auth_reason="GEMINI_SESSION_UNVERIFIED") from None
-        if _explicitly_unauthenticated(client):
-            await client.close()
+        if _explicitly_unauthenticated(target):
+            await target.close()
             if from_disk_cache and disk_sig is not None:
                 self._rejected_stale_cache_sig = disk_sig
             raise ClientAuthenticationRequired(auth_reason="GEMINI_SESSION_REJECTED")
         if not generation_current():
+            if create_replacement:
+                with suppress(Exception):
+                    await asyncio.wait_for(target.close(), timeout=5.0)
             raise ClientInitializationResetError("credentials changed during initialization")
         if not from_disk_cache and _verified_browser_session_cache_path() is not None:
             if not _save_verified_browser_session_cache(cookies, resolved_source, guard=generation_current):
+                if create_replacement:
+                    with suppress(Exception):
+                        await asyncio.wait_for(target.close(), timeout=5.0)
                 raise ClientInitializationResetError("verified credentials could not be published")
             published_payload = (cookies, resolved_source)
             disk_sig = _verified_browser_session_cache_signature()
         if not manager.update_cookie(psid, cookies.get("__Secure-1PSIDTS", ""), source=resolved_source,
                                      extra_cookies=cookies, notify=False, guard=generation_current):
+            if create_replacement:
+                with suppress(Exception):
+                    await asyncio.wait_for(target.close(), timeout=5.0)
             raise ClientInitializationResetError("client reset during initialization")
-        os.environ["GEMINI_PSIDTS"] = cookies.get("__Secure-1PSIDTS", "")
+        new_psidts = cookies.get("__Secure-1PSIDTS", "")
+        if new_psidts:
+            os.environ["GEMINI_PSIDTS"] = new_psidts
+        else:
+            os.environ.pop("GEMINI_PSIDTS", None)
         with suppress(Exception):
             from .services.process_session_transport import invalidate_shell_config_cache
             invalidate_shell_config_cache()
         self._loaded_cache_sig = _verified_browser_session_cache_signature()
         self._rejected_stale_cache_sig = None
         self.browser_auth_reason = None
+        return target
 
-    def _create_client(self) -> None:
-        """创建新的客户端实例"""
-        validate_config()
+    def _build_client(
+        self,
+        *,
+        psid: Optional[str],
+        psidts: str,
+        extra_cookies: Optional[Dict[str, str]] = None,
+    ) -> Any:
         try:
             from .thinking_client import ThinkingLevelGeminiClient
         except ImportError:
             raise ImportError("请先安装 gemini-webapi")
 
-        psid = os.environ.get("GEMINI_PSID")
-        psidts = os.environ.get("GEMINI_PSIDTS", "")
         proxy = get_configured_proxy()
-
-        logger.info("正在初始化 GeminiClient...")
-        self._client = ThinkingLevelGeminiClient(psid, psidts, proxy=proxy)
-
-        extra_cookies = get_extra_cookies()
+        instance = ThinkingLevelGeminiClient(psid, psidts, proxy=proxy)
         if extra_cookies:
             prepare_browser_cookie_cache()
-            self._client.cookies = gemini_cookie_jar(extra_cookies)
+            instance.cookies = gemini_cookie_jar(extra_cookies)
             logger.info(f"已加载 {len(extra_cookies)} 个完整认证 Cookie")
+        return instance
+
+    def _create_client(self) -> None:
+        """创建新的客户端实例"""
+        validate_config()
+        psid = os.environ.get("GEMINI_PSID")
+        psidts = os.environ.get("GEMINI_PSIDTS", "")
+        logger.info("正在初始化 GeminiClient...")
+        self._client = self._build_client(psid=psid, psidts=psidts, extra_cookies=get_extra_cookies() or None)
 
     def reset(self) -> None:
         """Invalidate the current client and retire it without blocking the caller."""

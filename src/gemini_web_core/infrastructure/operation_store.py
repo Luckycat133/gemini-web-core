@@ -517,7 +517,7 @@ class OperationStore:
         """Return True if this chat was previously observed with a Mac Gemini.app bridge."""
         if not account_key or not chat_id:
             return False
-        with self._connect() as db:
+        with self._connect(read_only=True) as db:
             return db.execute(
                 "SELECT 1 FROM mac_attached_task_chats WHERE account_key IN (?,?) AND chat_id=?",
                 (*_account_parameters(account_key), chat_id),
@@ -553,7 +553,7 @@ class OperationStore:
 
         if TaskScheduleGuardStore(self.path).protects(chat_id):
             return True
-        with self._connect() as db:
+        with self._connect(read_only=True) as db:
             return db.execute(
                 f"""SELECT 1 FROM operations WHERE upstream_chat_id=?
                      AND (cleanup_protected=1 OR ({_UNVERIFIED_WEB_MEDIA})) LIMIT 1""",
@@ -562,7 +562,7 @@ class OperationStore:
 
     def has_owned_task_chat(self, account_key: str, chat_id: str) -> bool:
         """Distinguish a known Task from Notebook-backed Chat in cleanup."""
-        with self._connect() as db:
+        with self._connect(read_only=True) as db:
             return db.execute(
                 """SELECT 1 FROM operations WHERE account_key IN (?,?) AND upstream_chat_id=?
                    AND operation='gemini_run_task' LIMIT 1""",
