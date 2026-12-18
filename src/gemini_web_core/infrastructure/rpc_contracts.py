@@ -306,13 +306,19 @@ def apply_image_generation_transport(inner_request: Any) -> None:
 
 _IMAGE_FORMAT_OPTIONS = {64: 1, 65: 2}
 _IMAGE_ASPECT_OPTIONS = {61: "1:1", 59: "9:16", 60: "3:4", 62: "4:3", 63: "16:9"}
+_IMAGE_STYLE_OPTIONS = {70: 1, 71: 2, 72: 3, 73: 4, 74: 5, 75: 6, 76: 7, 77: 8, 78: 9, 79: 10}
+_IMAGE_RESOLUTION_OPTIONS = {80: "1K", 81: "2K"}
+_IMAGE_GIF_ALLOWED_ASPECT_OPTIONS = frozenset({59, 63})
 
 
 def apply_image_companion_options(inner_request: Any, option_ids: tuple[int, ...]) -> None:
     """Encode confirmed Image companion options in query[55] and query[0][9][6][1].
 
-    Official PI8Ctf ``Hze`` writes Eze (format) to TYd.field3, Fze (aspect ratio)
-    to TYd.field2, and stores TYd at query[0][9][6][1] (media field 2).
+    Official PI8Ctf ``rDe`` (2026-12-18) writes ``nDe`` (format) to VWd.field3,
+    ``oDe`` (aspect ratio) to VWd.field2, ``pDe`` (style/preset) to VWd.field4,
+    ``qDe`` (resolution: ``80="1K"``, ``81="2K"``) to VWd.field5, and stores VWd
+    at query[0][9][6][1] (media field 2). Option 64 (GIF) disables group 22/23
+    and restricts aspect ratio to 9:16 (59) or 16:9 (63).
     """
     if (not isinstance(inner_request, list) or len(inner_request) <= 55
             or inner_request[49] != 14 or not isinstance(inner_request[0], list)
@@ -321,19 +327,36 @@ def apply_image_companion_options(inner_request: Any, option_ids: tuple[int, ...
     if any(type(value) is not int for value in option_ids) or len(set(option_ids)) != len(option_ids):
         raise WebWorkflowTransportChanged("Image companion choices are invalid.")
     aspect_value: str | None = None
+    aspect_option_id: int | None = None
     format_value: int | None = None
+    style_value: int | None = None
+    resolution_value: str | None = None
     for option_id in option_ids:
         if option_id in _IMAGE_ASPECT_OPTIONS:
             if aspect_value is not None:
                 raise WebWorkflowTransportChanged("Image companion aspect ratio choices conflict.")
             aspect_value = _IMAGE_ASPECT_OPTIONS[option_id]
+            aspect_option_id = option_id
         elif option_id in _IMAGE_FORMAT_OPTIONS:
             if format_value is not None:
                 raise WebWorkflowTransportChanged("Image companion format choices conflict.")
             format_value = _IMAGE_FORMAT_OPTIONS[option_id]
+        elif option_id in _IMAGE_STYLE_OPTIONS:
+            if style_value is not None:
+                raise WebWorkflowTransportChanged("Image companion style choices conflict.")
+            style_value = _IMAGE_STYLE_OPTIONS[option_id]
+        elif option_id in _IMAGE_RESOLUTION_OPTIONS:
+            if resolution_value is not None:
+                raise WebWorkflowTransportChanged("Image companion resolution choices conflict.")
+            resolution_value = _IMAGE_RESOLUTION_OPTIONS[option_id]
         else:
             raise WebWorkflowTransportChanged("Image companion option is not in the observed transport contract.")
-    parameters: list[Any] = [None, aspect_value, format_value]
+    if format_value == 1:
+        if resolution_value is not None or style_value is not None:
+            raise WebWorkflowTransportChanged("Image GIF format disables resolution and style companions.")
+        if aspect_option_id is not None and aspect_option_id not in _IMAGE_GIF_ALLOWED_ASPECT_OPTIONS:
+            raise WebWorkflowTransportChanged("Image GIF format only supports 9:16 or 16:9 aspect ratios.")
+    parameters: list[Any] = [None, aspect_value, format_value, style_value, resolution_value]
     while parameters and parameters[-1] is None:
         parameters.pop()
     if not parameters:
@@ -424,11 +447,20 @@ def apply_music_companion_options(inner_request: Any, option_ids: tuple[int, ...
         parameters[category] = value
     while parameters and parameters[-1] is None:
         parameters.pop()
-    if not parameters:
+    has_only_custom_genre = (
+        not parameters
+        and len(option_ids) == 1
+        and option_ids[0] in _MUSIC_CUSTOM_GENRE_OPTIONS
+        and option_ids[0] != 41
+    )
+    if not parameters and not has_only_custom_genre:
         raise WebWorkflowTransportChanged("Music companion choices contain no observed native parameters.")
     selection = [list(option_ids)]
     if inner_request[55] not in (None, [], selection):
         raise WebWorkflowTransportChanged("Music companion selection metadata conflicts with the request.")
+    if not parameters:
+        inner_request[55] = selection
+        return
     content = deepcopy(inner_request[0])
     content.extend([None] * max(0, 10 - len(content)))
     context = content[9]
@@ -471,9 +503,10 @@ VIDEO_ASPECT_RATIO_CODES: dict[str, int] = {
     "9:16": 2,
 }
 
-# Official BardChatUi.en.c3ZkJFn_XPs.2018.O (2026-11-21):
-# hve[67]=2; ive() writes the selected format to gvd protobuf field5.
-VIDEO_FORMAT_CODES: dict[int, int] = {67: 2}
+# Official BardChatUi PI8Ctf (2026-12-18):
+# lDe={[66]:1,[67]:2}; mDe() writes the selected format to FH protobuf field5.
+# Option 66 (GIF) disables duration group 11 in GetUserStatus companion rules.
+VIDEO_FORMAT_CODES: dict[int, int] = {66: 1, 67: 2}
 
 
 def apply_video_generation_transport(
@@ -493,8 +526,10 @@ def apply_video_generation_transport(
         raise ValueError("duration_seconds must be 10 or 15")
     if aspect_ratio is not None and (not isinstance(aspect_ratio, str) or aspect_ratio.strip() not in VIDEO_ASPECT_RATIO_CODES):
         raise ValueError("aspect_ratio must be '16:9' or '9:16'")
-    if format_code is not None and (type(format_code) is not int or format_code != VIDEO_FORMAT_CODES[67]):
-        raise ValueError("format_code must be the observed video format code 2")
+    if format_code is not None and (type(format_code) is not int or format_code not in VIDEO_FORMAT_CODES.values()):
+        raise ValueError("format_code must be an observed video format code (1 for GIF or 2 for video)")
+    if format_code == VIDEO_FORMAT_CODES[66] and duration_seconds is not None:
+        raise ValueError("duration_seconds is not supported for GIF video format")
     if not isinstance(inner_request, list) or len(inner_request) <= 55:
         raise VideoTransportChanged("Video generation transport request shape changed")
     content = inner_request[0]

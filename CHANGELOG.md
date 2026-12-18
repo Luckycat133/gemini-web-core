@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.17 (2026-12-18)
+
+- Support Gemini Web image resolution companion group `23` (`80="1K"`, `81="2K"`, protobuf `VWd` field 5 at `query[0][9][6][1][4]`) and style/preset group `22` (`70..79 -> 1..10`, field 4) in `apply_image_companion_options()` and `ThinkingLevelGeminiClient.image_generation_scope(resolution=...)`, enforcing the live `otAQ7b` rule that Image GIF (`64`) disables resolution/style and restricts aspect ratio to `9:16`/`16:9`.
+- Fix Gemini Web Video GIF transport in `rpc_contracts.py` and `thinking_client.py`: add observed `VIDEO_FORMAT_CODES[66] = 1` (`lDe={[66]:1,[67]:2}` -> `FH` field 5), strip disabled duration group `11` defaults when `output_format="gif"`, and reject explicit `duration_seconds` with Video GIF.
+- Fix `apply_music_companion_options()` when only a custom-genre option (e.g., `pop` option `44` without duration/vocals) is selected: record `query[55]` without failing when `YBe` native enum parameters are empty (matching live `PI8Ctf` `vDe`).
+- Extract live Gemini Web Cypress animated GIFs (`models/omni_1p5_gif`, `image/gif` at `conv_turn[3][12]` / `part_body[3]`) in `rpc_parsers.py` and attach them as `GeneratedImage` items during `ThinkingLevelGeminiClient.read_chat()` and `_parse_candidate()`.
+
 ## 0.1.16 (2026-12-18)
 
 - Remove official Gemini API catalog and REST adapters (`gemini_api_models.py` and `NANO_BANANA_3` / `LYRIA_4` / `DECISION_2` / `LIVE_1` / `TRANSCRIBE_1` constants) to keep `gemini-web-core` strictly focused on reverse-engineered Gemini Web transport, models, and media options.

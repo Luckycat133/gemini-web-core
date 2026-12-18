@@ -15,7 +15,7 @@ from gemini_webapi import GeminiClient
 from gemini_webapi.client import ChatSession
 from gemini_webapi.constants import Endpoint, GRPC, Model, MODEL_HEADER_KEY
 from gemini_webapi.exceptions import UsageLimitExceededError, TimeoutError as SDKTimeoutError
-from gemini_webapi.types import AvailableModel, ModelOutput
+from gemini_webapi.types import AvailableModel, GeneratedImage, ModelOutput
 
 from .services.cleanup_scope import observe_upstream_identity
 
@@ -28,11 +28,17 @@ from .constants import (
 )
 from .domain.results import classify_exception
 from .infrastructure.rpc_contracts import (
-    VideoTransportChanged, WebWorkflowTransportChanged, apply_image_companion_options,
+    VIDEO_FORMAT_CODES, VideoTransportChanged, WebWorkflowTransportChanged, apply_image_companion_options,
     apply_image_generation_transport, apply_music_companion_options, apply_music_generation_transport,
     apply_notebook_attachments, apply_task_generation_transport, apply_video_generation_transport,
 )
-from .infrastructure.rpc_parsers import CandidateSourceEvidence, parse_candidate_attribution_sources
+from .infrastructure.rpc_parsers import (
+    AnimatedGifArtifact,
+    CandidateSourceEvidence,
+    extract_animated_gif_artifacts,
+    extract_turn_animated_gifs_from_rpc,
+    parse_candidate_attribution_sources,
+)
 from .infrastructure.media_companions import MediaCompanionCatalog, parse_media_companions
 from .infrastructure.account_identity import current_account_key
 from .infrastructure.model_policy_store import ModelPolicyStore
@@ -54,6 +60,7 @@ class WebRequestOptions:
     learning_x9b_value: int | None = None
     image_generation: bool = False
     image_aspect_ratio: str | None = None
+    image_resolution: str | None = None
     image_format: str | None = None
     music_generation: bool = False
     music_duration: str | None = None
@@ -98,6 +105,9 @@ _task_action_choice: ContextVar[str | None] = ContextVar("gemini_task_action_cho
 _notebook_context: ContextVar[tuple[tuple[str, str], ...]] = ContextVar("gemini_notebook_context", default=())
 _candidate_evidence: ContextVar[dict[str, tuple[CandidateSourceEvidence, ...]] | None] = ContextVar(
     "gemini_candidate_evidence", default=None
+)
+_read_chat_animated_gifs: ContextVar[dict[str, tuple[AnimatedGifArtifact, ...]] | None] = ContextVar(
+    "gemini_read_chat_animated_gifs", default=None
 )
 _strict_session_recovery: ContextVar[bool] = ContextVar("gemini_strict_session_recovery", default=False)
 _initializing_client: ContextVar[GeminiClient | None] = ContextVar("gemini_initializing_client", default=None)
@@ -365,6 +375,31 @@ class _ObservedChatSession(ChatSession):
             observe_upstream_identity(self)
 
 
+class AnimatedGeneratedImage(GeneratedImage):
+    """GeneratedImage subclass that preserves animated GIF bytes without `-rj` JPEG transcoding."""
+
+    async def _perform_save(
+        self,
+        req_client: Any,
+        path_obj: Any,
+        filename: str,
+        verbose: bool,
+        full_size: bool = True,
+    ) -> str:
+        from gemini_webapi.types.image import Image as BaseImage
+
+        base_url = self.url
+        if "=" not in base_url.rsplit("/", 1)[-1]:
+            self.url = f"{base_url}=s0"
+        try:
+            return await BaseImage._perform_save(self, req_client, path_obj, filename, verbose)
+        except Exception:
+            if self.url != base_url:
+                self.url = base_url
+                return await BaseImage._perform_save(self, req_client, path_obj, filename, verbose)
+            raise
+
+
 class ThinkingLevelGeminiClient(GeminiClient):
     """Gemini client that carries the current Web UI thinking-level selector."""
 
@@ -417,6 +452,12 @@ class ThinkingLevelGeminiClient(GeminiClient):
             raise
         if owner and provider() != owner:
             raise PermissionError("Gemini account changed or is unavailable.")
+        gif_sink = _read_chat_animated_gifs.get()
+        if gif_sink is not None and isinstance(getattr(result, "text", None), str):
+            rpc_id = getattr(GRPC, "LIST_CONVERSATION_TURNS", "hNvQHb")
+            parsed_gifs = extract_turn_animated_gifs_from_rpc(result.text, rpc_id)
+            if parsed_gifs:
+                gif_sink.update(parsed_gifs)
         return result
 
     def start_chat(self, **kwargs: Any) -> ChatSession:
@@ -425,6 +466,37 @@ class ThinkingLevelGeminiClient(GeminiClient):
     def create_cleanup_chat(self) -> ChatSession:
         return self.start_chat()
 
+    def _build_animated_gif_images(
+        self,
+        gifs: tuple[AnimatedGifArtifact, ...],
+        existing: list[Any],
+        *,
+        cid: str,
+        rid: str,
+        rcid: str,
+    ) -> list[GeneratedImage]:
+        seen = {getattr(item, "url", None) for item in existing}
+        added: list[GeneratedImage] = []
+        for gif in gifs:
+            if gif.url in seen:
+                continue
+            seen.add(gif.url)
+            added.append(
+                AnimatedGeneratedImage(
+                    url=gif.url,
+                    title=gif.title,
+                    alt="",
+                    proxy=self.proxy,
+                    client=self.client,
+                    client_ref=self,
+                    cid=cid,
+                    rid=rid,
+                    rcid=rcid,
+                    image_id=gif.image_id,
+                )
+            )
+        return added
+
     async def read_chat(self, cid: str, limit: int = 10) -> Any:
         if _strict_session_recovery.get():
             # The SDK fallback accepts any latest candidate other than the
@@ -432,7 +504,36 @@ class ThinkingLevelGeminiClient(GeminiClient):
             # a completed session reply from another turn. The caller retains
             # observed identities and performs exact read-only recovery.
             raise SDKTimeoutError("The session stream is incomplete; exact-turn recovery is required.")
-        return await super().read_chat(cid, limit=limit)
+        gif_sink: dict[str, tuple[AnimatedGifArtifact, ...]] = {}
+        gif_token = _read_chat_animated_gifs.set(gif_sink)
+        try:
+            history = await super().read_chat(cid, limit=limit)
+        finally:
+            _read_chat_animated_gifs.reset(gif_token)
+        if history is not None and gif_sink:
+            for turn in getattr(history, "turns", ()) or ():
+                if getattr(turn, "role", None) != "model":
+                    continue
+                output = getattr(turn, "model_output", None)
+                if output is None:
+                    continue
+                meta = getattr(output, "metadata", ()) or ()
+                rid = meta[1] if len(meta) > 1 and isinstance(meta[1], str) else ""
+                gifs = gif_sink.get(rid)
+                if not gifs:
+                    continue
+                for candidate in getattr(output, "candidates", ()) or ():
+                    existing = list(getattr(candidate, "generated_images", ()) or ())
+                    extra = self._build_animated_gif_images(
+                        gifs,
+                        existing,
+                        cid=cid,
+                        rid=rid,
+                        rcid=getattr(candidate, "rcid", "") or "",
+                    )
+                    if extra:
+                        candidate.generated_images = [*existing, *extra]
+        return history
 
     media_readback_scope = staticmethod(_media_readback_scope)
 
@@ -505,8 +606,20 @@ class ThinkingLevelGeminiClient(GeminiClient):
         options = _web_request.get()
         if options and (options.image_generation or options.music_generation or options.video_generation):
             media_choices = self._media_companion_options(options)
-            options = replace(options, media_option_ids=media_choices,
-                              video_format_code=2 if options.video_generation and 67 in media_choices else None)
+            video_fmt_code: int | None = None
+            video_dur = options.video_duration_seconds
+            if options.video_generation:
+                if 66 in media_choices:
+                    video_fmt_code = VIDEO_FORMAT_CODES[66]
+                    video_dur = None
+                elif 67 in media_choices:
+                    video_fmt_code = VIDEO_FORMAT_CODES[67]
+            options = replace(
+                options,
+                media_option_ids=media_choices,
+                video_duration_seconds=video_dur,
+                video_format_code=video_fmt_code,
+            )
         selectable = family not in {"lite", "auto"}
         if not selectable:
             kwargs["extended_thinking"] = False
@@ -690,15 +803,32 @@ class ThinkingLevelGeminiClient(GeminiClient):
         selected = list(catalog.default_option_ids(mode))
         if mode == 14:
             groups_14 = catalog.by_mode.get(14, ())
+            is_gif = (options.image_format or "").strip().lower() == "gif"
+            if is_gif:
+                if options.image_resolution:
+                    raise ModelPolicyError("Image resolution is not supported for GIF format.")
+                if options.image_aspect_ratio and options.image_aspect_ratio.strip() not in {"9:16", "16:9"}:
+                    raise ModelPolicyError("GIF image format only supports '9:16' or '16:9' aspect_ratio.")
             formats = [group for group in groups_14 if group.id == 20 and group.available]
             if formats:
-                wanted_id = 64 if (options.image_format or "").strip().lower() == "gif" else 65
+                wanted_id = 64 if is_gif else 65
                 img_choices = [choice for group in formats for choice in group.options if choice.id == wanted_id and choice.available]
                 if len(img_choices) == 1:
                     selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
                     selected.append(wanted_id)
                 elif wanted_id == 64:
                     raise ModelPolicyError("GIF image format is unavailable in the current Web catalog.")
+            elif is_gif:
+                raise ModelPolicyError("GIF image format is unavailable in the current Web catalog.")
+            if is_gif:
+                # Live GetUserStatus option 64 disables groups 22/23 and non-9:16/16:9 ratios (61, 60, 62).
+                disabled_group_option_ids = {
+                    choice.id
+                    for group in groups_14
+                    if group.id in {22, 23}
+                    for choice in group.options
+                } | {61, 60, 62}
+                selected = [item for item in selected if item not in disabled_group_option_ids]
             if options.image_aspect_ratio:
                 aspects = [group for group in groups_14 if group.id == 19 and group.available]
                 if len(aspects) == 1:
@@ -711,21 +841,47 @@ class ThinkingLevelGeminiClient(GeminiClient):
                     if len(matches) == 1:
                         selected = [item for item in selected if item not in {choice.id for choice in group.options}]
                         selected.append(matches[0].id)
+            if options.image_resolution:
+                target_res = options.image_resolution.strip().upper()
+                if target_res not in {"1K", "2K"}:
+                    raise ModelPolicyError("Image resolution must be '1K' or '2K'.")
+                resolutions = [group for group in groups_14 if group.id == 23 and group.available]
+                if len(resolutions) != 1:
+                    raise ModelPolicyError("Image resolution is unavailable in the current Web catalog.")
+                group = resolutions[0]
+                matches = [
+                    choice for choice in group.options
+                    if choice.available and choice.title.strip().upper() == target_res
+                ]
+                if len(matches) != 1:
+                    raise ModelPolicyError(f"Image resolution '{target_res}' is unavailable in the current Web catalog.")
+                selected = [item for item in selected if item not in {choice.id for choice in group.options}]
+                selected.append(matches[0].id)
             return tuple(dict.fromkeys(selected))
         if mode == 11:
-            formats = [group for group in catalog.by_mode.get(mode, ()) if group.id == 21 and group.available]
+            is_video_gif = (options.video_format or "").strip().lower() == "gif"
+            if is_video_gif and options.video_duration_seconds is not None:
+                raise ModelPolicyError("Video duration_seconds is not supported for GIF format.")
+            groups_11 = catalog.by_mode.get(mode, ())
+            formats = [group for group in groups_11 if group.id == 21 and group.available]
             if formats:
-                wanted_video_id = 66 if (options.video_format or "").strip().lower() == "gif" else 67
+                wanted_video_id = 66 if is_video_gif else 67
                 video_choices = [choice for group in formats for choice in group.options if choice.id == wanted_video_id and choice.available]
                 if len(video_choices) != 1:
                     label = "GIF video format" if wanted_video_id == 66 else "Video format"
                     raise ModelPolicyError(f"{label} is unavailable in the current Web catalog.")
                 selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
                 selected.append(video_choices[0].id)
+            elif is_video_gif:
+                raise ModelPolicyError("GIF video format is unavailable in the current Web catalog.")
+            if is_video_gif:
+                # Live GetUserStatus option 66 disables duration group 11.
+                duration_ids = {choice.id for group in groups_11 if group.id == 11 for choice in group.options}
+                selected = [item for item in selected if item not in duration_ids]
             for group_id, requested in ((11, options.video_duration_seconds), (12, options.video_aspect_ratio)):
                 if requested is None:
                     continue
-                groups = [group for group in catalog.by_mode.get(mode, ()) if group.id == group_id and group.available]
+                groups = [group for group in groups_11 if group.id == group_id and group.available]
                 if len(groups) != 1:
                     raise ModelPolicyError("The requested video option is unavailable in the current Web catalog.")
                 group = groups[0]
@@ -786,6 +942,14 @@ class ThinkingLevelGeminiClient(GeminiClient):
         evidence = _candidate_evidence.get()
         if evidence is not None:
             evidence[rcid] = parse_candidate_attribution_sources(candidate_data)
+        if isinstance(result, tuple) and len(result) >= 4 and isinstance(result[3], list):
+            candidate_gifs = extract_animated_gif_artifacts(candidate_data)
+            if candidate_gifs:
+                extra = self._build_animated_gif_images(
+                    candidate_gifs, result[3], cid=cid, rid=rid, rcid=rcid,
+                )
+                if extra:
+                    result = (*result[:3], [*result[3], *extra], *result[4:])
         options = _web_request.get()
         if (options and options.learning_mode_id == 8 and isinstance(candidate_data, list)
                 and len(candidate_data) > 30 and isinstance(candidate_data[30], list)
@@ -929,6 +1093,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
             ),
             image_generation=bool(previous and previous.image_generation),
             image_aspect_ratio=(previous.image_aspect_ratio if previous else None),
+            image_resolution=(previous.image_resolution if previous else None),
             image_format=(previous.image_format if previous else None),
             music_generation=bool(previous and previous.music_generation),
             music_duration=(previous.music_duration if previous else None),
@@ -980,13 +1145,15 @@ class ThinkingLevelGeminiClient(GeminiClient):
         self,
         *,
         aspect_ratio: str | None = None,
+        resolution: str | None = None,
         output_format: str | None = None,
     ) -> Iterator[None]:
-        """Select the Web image tool for this request (output_format: 'image' or 'gif')."""
+        """Select the Web image tool for this request (resolution: '1K'|'2K', output_format: 'image'|'gif')."""
         token = _web_request.set(replace(
             _web_request.get() or WebRequestOptions(),
             image_generation=True,
             image_aspect_ratio=aspect_ratio,
+            image_resolution=resolution,
             image_format=output_format,
         ))
         try:

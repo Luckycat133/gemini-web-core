@@ -1565,3 +1565,93 @@ def parse_candidate_attribution_sources(candidate: Any) -> tuple[CandidateSource
             seen.add(url)
             found.append(CandidateSourceEvidence(url, title.strip() or None, snippet[0], spans))
     return tuple(found)
+
+
+@dataclass(frozen=True, slots=True)
+class AnimatedGifArtifact:
+    """Observed Cypress animated GIF (models/omni_1p5_gif) extracted from turn or candidate payloads."""
+
+    url: str
+    image_id: str
+    title: str = "animated_image.gif"
+
+
+def _is_google_gif_url(value: Any) -> bool:
+    if not isinstance(value, str) or not value.startswith("https://"):
+        return False
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(value).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == "googleusercontent.com" or host.endswith(".googleusercontent.com")
+
+
+def extract_animated_gif_artifacts(node: Any) -> tuple[AnimatedGifArtifact, ...]:
+    """Extract observed Cypress animated GIFs (`image/gif` + googleusercontent URL) from RPC payloads.
+
+    Observed in live ``hNvQHb`` (2026-12-18) for ``models/omni_1p5_gif``:
+    each animated image container stores ``entry[2][0]`` (``http://googleusercontent.com/generated_animated_image/...``)
+    and ``entry[9]`` items with ``item[2] == "animated_image.gif"``, ``item[3] == "https://lh3.googleusercontent.com/..."``,
+    and ``item[11] == "image/gif"``.
+    """
+    found: list[AnimatedGifArtifact] = []
+    seen_urls: set[str] = set()
+
+    def _walk(obj: Any, current_image_id: str | None = None) -> None:
+        if not isinstance(obj, list):
+            return
+        local_id = current_image_id
+        if (
+            len(obj) > 2
+            and isinstance(obj[2], list)
+            and obj[2]
+            and isinstance(obj[2][0], str)
+            and "generated_animated_image" in obj[2][0]
+        ):
+            local_id = obj[2][0]
+        if (
+            len(obj) > 11
+            and obj[11] == "image/gif"
+            and _is_google_gif_url(obj[3])
+        ):
+            url = obj[3]
+            if url not in seen_urls:
+                seen_urls.add(url)
+                title = obj[2].strip() if isinstance(obj[2], str) and obj[2].strip() else "animated_image.gif"
+                image_id = local_id or f"http://googleusercontent.com/generated_animated_image/{len(found)}"
+                found.append(AnimatedGifArtifact(url=url, image_id=image_id, title=title))
+            return
+        for item in obj:
+            if isinstance(item, list):
+                _walk(item, local_id)
+
+    _walk(node)
+    return tuple(found)
+
+
+def extract_turn_animated_gifs_from_rpc(response_text: str, rpc_id: str) -> dict[str, tuple[AnimatedGifArtifact, ...]]:
+    """Map turn reply IDs (`r_...`) to animated GIFs found in ``LIST_CONVERSATION_TURNS`` responses."""
+    by_rid: dict[str, tuple[AnimatedGifArtifact, ...]] = {}
+    for body in extract_rpc_bodies(response_text, rpc_id):
+        if not isinstance(body, list) or not body:
+            continue
+        turns = body[0]
+        if not isinstance(turns, list):
+            continue
+        for conv_turn in turns:
+            if not isinstance(conv_turn, list) or len(conv_turn) <= 3:
+                continue
+            rid = _nested(conv_turn, [0, 1])
+            if not isinstance(rid, str) or not rid.startswith("r_"):
+                continue
+            gifs = extract_animated_gif_artifacts(conv_turn[3])
+            if gifs:
+                by_rid[rid] = gifs
+        if not by_rid and len(body) > 3:
+            top_gifs = extract_animated_gif_artifacts(body[3])
+            if top_gifs and len(turns) == 1:
+                rid = _nested(turns[0], [0, 1])
+                if isinstance(rid, str) and rid.startswith("r_"):
+                    by_rid[rid] = top_gifs
+    return by_rid
