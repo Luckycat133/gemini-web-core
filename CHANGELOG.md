@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.19 (2026-12-18)
+
+- Harden `/v1/processSession` initial `handshake()` retry handling in `process_session_transport.py`: raise transient retry budget from 3 to 5 attempts with bounded exponential backoff + jitter (respecting `Retry-After`), invalidate stale `_SHELL_CONFIG_CACHE` entries before retrying failed handshakes, and log concrete failure causes (`status=...` / `error_type=... code=...`) plus `backoff_s` while keeping immediate failure on `ProcessSessionAuthError` (401/403).
+
 ## 0.1.18 (2026-12-18)
 
 - Support Gemini Omni uploaded-video editing/remix transport in `rpc_contracts.py` and `thinking_client.py`: detect video attachments (`.mp4`/`.mov`/`.webm`/`.mkv`/`.avi`/`.m4v`) and strip video duration/aspect/format companions (`jDe`/`kDe`/`lDe`), matching live `PI8Ctf` `fileType === 2` behavior.

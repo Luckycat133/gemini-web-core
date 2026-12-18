@@ -615,3 +615,132 @@ def test_shell_config_cache_evicts_stale_account_entries(monkeypatch):
     asyncio.run(run())
     keys = [k for k in ps._SHELL_CONFIG_CACHE if k.startswith("acct-evict:")]
     assert len(keys) == 1
+
+
+def test_handshake_retry_invalidates_shell_cache_logs_cause_and_succeeds(monkeypatch, caplog):
+    import logging
+    from curl_cffi import requests as curl_requests
+    from gemini_web_core import client_manager
+
+    ps._SHELL_CONFIG_CACHE.clear()
+    account_key = "default"
+    cookies = {"__Secure-1PSID": "psid-retry", "SAPISID": "sap-retry"}
+    cache_key = f"{account_key}:{ps._cookie_fingerprint(cookies)}"
+    ps._SHELL_CONFIG_CACHE[cache_key] = ("AIzaCachedKey", "srv-cached", 1e18)
+
+    monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
+
+    async def fake_shell_config(_cookies, _account_key):
+        return "AIzaTestKey", "srv-token"
+
+    monkeypatch.setattr(ps, "_ensure_shell_config", fake_shell_config)
+
+    slept: list[float] = []
+
+    async def fake_sleep(delay: float):
+        slept.append(delay)
+
+    monkeypatch.setattr(ps.asyncio, "sleep", fake_sleep)
+
+    post_calls = 0
+
+    class RetrySession:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def post(self, _url, **kwargs):
+            nonlocal post_calls
+            post_calls += 1
+            params = kwargs.get("params", {})
+            if params.get("X-HTTP-Session-Id") == "gsessionid":
+                if post_calls == 1:
+                    assert cache_key in ps._SHELL_CONFIG_CACHE
+                    return SimpleNamespace(
+                        status_code=502,
+                        headers={},
+                        text="",
+                    )
+                assert cache_key not in ps._SHELL_CONFIG_CACHE
+                batch = '[[0,["c","sid-after-retry"]]]'
+                return SimpleNamespace(
+                    status_code=200,
+                    headers={"x-http-session-id": "gs-after-retry"},
+                    text=f"{len(batch)}\n{batch}\n",
+                )
+            return SimpleNamespace(status_code=505, headers={}, text="")
+
+    monkeypatch.setattr(curl_requests, "AsyncSession", RetrySession)
+
+    caplog.set_level(logging.WARNING, logger=ps.logger.name)
+
+    async def run():
+        client = SimpleNamespace(_running=True, cookies=cookies, build_label="boq_test")
+        with pytest.raises(RuntimeError, match="HTTP 505"):
+            async for _ in ps.stream_process_session(client=client, prompt="hi", timeout=10.0):
+                pass
+
+    asyncio.run(run())
+    assert len(slept) == 1
+    assert slept[0] >= 0.5
+    retry_logs = [rec.message for rec in caplog.records if "handshake_retry" in rec.message]
+    assert len(retry_logs) == 1
+    assert "status=502" in retry_logs[0]
+    assert "backoff_s=" in retry_logs[0]
+
+
+def test_handshake_retry_stops_immediately_on_auth_error(monkeypatch):
+    from curl_cffi import requests as curl_requests
+    from gemini_web_core import client_manager
+
+    cookies = {"__Secure-1PSID": "psid-auth", "SAPISID": "sap-auth"}
+    monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
+
+    async def fake_shell_config(_cookies, _account_key):
+        return "AIzaTestKey", "srv-token"
+
+    monkeypatch.setattr(ps, "_ensure_shell_config", fake_shell_config)
+
+    slept: list[float] = []
+
+    async def fake_sleep(delay: float):
+        slept.append(delay)
+
+    monkeypatch.setattr(ps.asyncio, "sleep", fake_sleep)
+
+    handshake_posts = 0
+
+    class AuthFailSession:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def post(self, _url, **kwargs):
+            nonlocal handshake_posts
+            params = kwargs.get("params", {})
+            if params.get("X-HTTP-Session-Id") == "gsessionid":
+                handshake_posts += 1
+                return SimpleNamespace(status_code=401, headers={}, text="")
+            return SimpleNamespace(status_code=200, headers={}, text="")
+
+    monkeypatch.setattr(curl_requests, "AsyncSession", AuthFailSession)
+
+    async def run():
+        client = SimpleNamespace(_running=True, cookies=cookies, build_label="boq_test")
+        with pytest.raises(ps.ProcessSessionAuthError):
+            async for _ in ps.stream_process_session(client=client, prompt="hi", timeout=10.0):
+                pass
+
+    asyncio.run(run())
+    assert handshake_posts == 1
+    assert slept == []

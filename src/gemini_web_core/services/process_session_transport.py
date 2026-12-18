@@ -914,7 +914,8 @@ async def stream_process_session(
                 f"Authorization:{compute_sapisidhash_header(cookies)}", *http_headers_param.split("\r\n")[1:],
             ])
             response = None
-            for attempt in range(3 if retry_transient else 1):
+            max_attempts = 5 if retry_transient else 1
+            for attempt in range(max_attempts):
                 if retry_transient:
                     if (current_account_key() or "default") != account_key:
                         raise ProcessSessionAttachmentScopeChanged("Chat account changed before dispatch.")
@@ -923,6 +924,7 @@ async def stream_process_session(
                         raise asyncio.TimeoutError("processSession initial handshake timed out")
                     network_timeout = min(network_timeout, remaining)
                 server_delay = None
+                cause = ""
                 try:
                     response = await post_checked(
                         PROCESS_SESSION_URL,
@@ -940,20 +942,29 @@ async def stream_process_session(
                         raise
                     if (current_account_key() or "default") != account_key:
                         raise ProcessSessionAttachmentScopeChanged("Chat account changed before dispatch.") from error
-                    if attempt == 2 or int(error.code) not in {5, 6, 7, 18, 28, 35, 52, 55, 56, 92}:
+                    if attempt == max_attempts - 1 or int(error.code) not in {5, 6, 7, 18, 28, 35, 52, 55, 56, 92}:
                         raise
+                    cause = f"error_type={type(error).__name__} code={int(error.code)}"
                 else:
                     if retry_transient and (current_account_key() or "default") != account_key:
                         raise ProcessSessionAttachmentScopeChanged("Chat account changed before dispatch.")
-                    if not retry_transient or attempt == 2 or response.status_code not in {500, 502, 503, 504}:
+                    if not retry_transient or attempt == max_attempts - 1 or response.status_code not in {500, 502, 503, 504}:
                         break
                     server_delay = parse_retry_after_seconds(response.headers.get("Retry-After"), now=time.time())
+                    cause = f"status={response.status_code}"
                 # Only count=0 setup is retried. No Init or Prompt has been sent.
+                invalidate_shell_config_cache(account_key)
                 remaining = started + timeout - time.monotonic()
                 if remaining <= 0 or (server_delay is not None and server_delay >= remaining):
                     raise asyncio.TimeoutError("processSession initial handshake timed out")
-                logger.warning("process_session handshake_retry request=%s attempt=%d", req_uuid, attempt + 1)
-                await asyncio.sleep(min(max(0.25 * 2 ** attempt, server_delay or 0), remaining))
+                jitter = random.uniform(0.0, 0.25 * (2 ** min(attempt, 3)))
+                backoff = min(4.0, 0.5 * (2 ** attempt)) + jitter
+                delay = min(max(backoff, server_delay or 0.0), remaining)
+                logger.warning(
+                    "process_session handshake_retry request=%s attempt=%d %s backoff_s=%.3f",
+                    req_uuid, attempt + 1, cause, delay,
+                )
+                await asyncio.sleep(delay)
             assert response is not None
             if response.status_code in {401, 403}:
                 invalidate_shell_config_cache(account_key)
