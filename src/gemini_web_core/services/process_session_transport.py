@@ -884,28 +884,56 @@ async def stream_process_session(
             verify_attachment_account()
             return response
 
+        _PRE_DISPATCH_CONNECT_CODES = frozenset({5, 6, 7, 35})
+        _TRANSIENT_TRANSPORT_CODES = frozenset({5, 6, 7, 18, 28, 35, 52, 55, 56, 92})
+
         async def post_prompt(*args: Any, **kwargs: Any) -> Any:
             nonlocal prompt_submitted
             # The server may accept a POST even if its HTTP response is lost.
             # Observe this SID instead of dispatching another generation.
-            prompt_submitted = True
-            logger.info(
-                "process_session prompt_dispatch request=%s model=%s thinking=%s continuation=%d files=%d",
-                req_uuid, model, thinking_level, int(continuation is not None), len(uploaded_files),
-            )
-            try:
-                response = await post_checked(*args, **kwargs)
-            except RequestException as error:
+            # Exception: pre-send connect/TLS errors (curl 5/6/7/35) fail before
+            # any HTTP bytes reach Google, so retrying is safe and non-duplicating.
+            max_connect_attempts = 3
+            for attempt in range(max_connect_attempts):
                 verify_attachment_account()
-                logger.warning("process_session prompt_response_missing request=%s code=%d", req_uuid, error.code)
-                return None
-            if response.status_code in {400, 401, 403}:
-                # Deterministic client/auth rejection: the prompt was NOT accepted.
-                prompt_submitted = False
-            if response.status_code >= 500 or response.status_code == 408:
-                logger.warning("process_session prompt_response_uncertain request=%s status=%d", req_uuid, response.status_code)
-                return None
-            return response
+                prompt_submitted = True
+                if attempt == 0:
+                    logger.info(
+                        "process_session prompt_dispatch request=%s model=%s thinking=%s continuation=%d files=%d",
+                        req_uuid, model, thinking_level, int(continuation is not None), len(uploaded_files),
+                    )
+                try:
+                    response = await post_checked(*args, **kwargs)
+                except RequestException as error:
+                    verify_attachment_account()
+                    code = int(error.code)
+                    if code in _PRE_DISPATCH_CONNECT_CODES:
+                        prompt_submitted = False
+                        if attempt < max_connect_attempts - 1:
+                            remaining = started + timeout - time.monotonic()
+                            if remaining > 0.2:
+                                delay = min(0.35 * (2 ** attempt) + random.uniform(0.0, 0.2), remaining)
+                                logger.warning(
+                                    "process_session prompt_connect_retry request=%s attempt=%d error_type=%s code=%d backoff_s=%.3f",
+                                    req_uuid, attempt + 1, type(error).__name__, code, delay,
+                                )
+                                await asyncio.sleep(delay)
+                                continue
+                        logger.warning(
+                            "process_session prompt_connect_failed request=%s error_type=%s code=%d",
+                            req_uuid, type(error).__name__, code,
+                        )
+                        raise
+                    logger.warning("process_session prompt_response_missing request=%s code=%d", req_uuid, code)
+                    return None
+                if response.status_code in {400, 401, 403}:
+                    # Deterministic client/auth rejection: the prompt was NOT accepted.
+                    prompt_submitted = False
+                if response.status_code >= 500 or response.status_code == 408:
+                    logger.warning("process_session prompt_response_uncertain request=%s status=%d", req_uuid, response.status_code)
+                    return None
+                return response
+            return None
 
         async def handshake(network_timeout: float, *, retry_transient: bool = False) -> tuple[str, str]:
             # Refresh authentication timing while keeping the original request,
@@ -987,11 +1015,7 @@ async def stream_process_session(
                 raise RuntimeError("processSession handshake missing gsessionid or SID")
             return new_gsessionid, new_sid
 
-        # 1. Handshake
-        gsessionid, sid = await handshake(min(20.0, timeout), retry_transient=True)
-        channel_valid = True
-
-        # 2. Send InitProto (ofs=0)
+        # 1. Handshake + 2. Send InitProto (ofs=0)
         init_b64 = base64.b64encode(
             build_init_frame(
                 model_id=model_id,
@@ -1009,24 +1033,59 @@ async def stream_process_session(
         if uploaded_files:
             # Native Chat binds attachments to both frames and submits them together.
             init_payload.update({"count": "2", "req1___data__": prompt_b64})
-        rid_counter += 1
         reader_task: asyncio.Task[None] | None = None
         try:
-            r2 = await (post_prompt if uploaded_files else post_checked)(
-                PROCESS_SESSION_URL,
-                params={
-                    "VER": "8",
-                    "gsessionid": gsessionid,
-                    "SID": sid,
-                    "RID": str(rid_counter),
-                    "AID": "0",
-                    "zx": _rand_zx(),
-                    "t": "1",
-                },
-                data=urllib.parse.urlencode(init_payload),
-                headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
-                timeout=min(20.0, timeout),
-            )
+            max_init_attempts = 1 if uploaded_files else 3
+            r2 = None
+            gsessionid = ""
+            sid = ""
+            for init_attempt in range(max_init_attempts):
+                gsessionid, sid = await handshake(min(20.0, timeout), retry_transient=True)
+                channel_valid = True
+                rid_counter += 1
+                init_cause = ""
+                try:
+                    r2 = await (post_prompt if uploaded_files else post_checked)(
+                        PROCESS_SESSION_URL,
+                        params={
+                            "VER": "8",
+                            "gsessionid": gsessionid,
+                            "SID": sid,
+                            "RID": str(rid_counter),
+                            "AID": "0",
+                            "zx": _rand_zx(),
+                            "t": "1",
+                        },
+                        data=urllib.parse.urlencode(init_payload),
+                        headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
+                        timeout=min(20.0, timeout),
+                    )
+                except RequestException as error:
+                    if uploaded_files or init_attempt == max_init_attempts - 1 or int(error.code) not in _TRANSIENT_TRANSPORT_CODES:
+                        raise
+                    channel_valid = False
+                    init_cause = f"error_type={type(error).__name__} code={int(error.code)}"
+                else:
+                    if (
+                        uploaded_files
+                        or r2 is None
+                        or init_attempt == max_init_attempts - 1
+                        or r2.status_code not in {500, 502, 503, 504}
+                    ):
+                        break
+                    channel_valid = False
+                    init_cause = f"status={r2.status_code}"
+                invalidate_shell_config_cache(account_key)
+                remaining = started + timeout - time.monotonic()
+                if remaining <= 0.2:
+                    raise asyncio.TimeoutError("processSession init timed out")
+                delay = min(0.5 * (2 ** init_attempt) + random.uniform(0.0, 0.25), remaining)
+                logger.warning(
+                    "process_session init_retry request=%s attempt=%d %s backoff_s=%.3f",
+                    req_uuid, init_attempt + 1, init_cause, delay,
+                )
+                rid_counter += 1
+                await asyncio.sleep(delay)
             if r2 is not None and r2.status_code in {401, 403}:
                 channel_valid = False
                 invalidate_shell_config_cache(account_key)

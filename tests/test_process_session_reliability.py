@@ -744,3 +744,113 @@ def test_handshake_retry_stops_immediately_on_auth_error(monkeypatch):
     asyncio.run(run())
     assert handshake_posts == 1
     assert slept == []
+
+
+def test_init_and_prompt_retry_on_pre_dispatch_ssl_connect_error(monkeypatch, caplog):
+    import base64
+    from curl_cffi import requests as curl_requests
+    from curl_cffi.requests.exceptions import SSLError
+    from gemini_web_core import client_manager
+
+    cookies = {"__Secure-1PSID": "psid-ssl", "SAPISID": "sap-ssl"}
+    monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
+
+    async def fake_shell_config(_cookies, _account_key):
+        return "AIzaTestKey", "srv-token"
+
+    monkeypatch.setattr(ps, "_ensure_shell_config", fake_shell_config)
+
+    slept: list[float] = []
+
+    async def fake_sleep(delay: float):
+        slept.append(delay)
+
+    monkeypatch.setattr(ps.asyncio, "sleep", fake_sleep)
+
+    init_attempts = 0
+    prompt_attempts = 0
+
+    class FakeStream:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def aiter_content(self):
+            payload = ps.pb_bytes(
+                2,
+                ps.pb_bytes(
+                    7,
+                    ps.pb_bytes(
+                        1,
+                        ps.pb_bytes(
+                            4,
+                            ps.pb_bytes(
+                                4,
+                                ps.pb_bytes(2, ps.pb_str(1, "c_0123456789abcdef") + ps.pb_str(2, "r_01"))
+                                + ps.pb_bytes(5, ps.pb_str(1, "rc_01") + ps.pb_bytes(2, ps.pb_str(1, "recovered-ok")))
+                                + ps.pb_str(26, "cont-tok-1"),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            b64 = base64.b64encode(payload).decode("ascii")
+            body = json.dumps([[1, [b64]], [2, {"__sm__": {"status": "ok"}}]])
+            yield f"{len(body)}\n{body}\n".encode()
+
+    class FlakySSLSession:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        def stream(self, *_args, **_kwargs):
+            return FakeStream()
+
+        async def post(self, _url, **kwargs):
+            nonlocal init_attempts, prompt_attempts
+            params = kwargs.get("params", {})
+            data = kwargs.get("data", "")
+            if params.get("X-HTTP-Session-Id") == "gsessionid":
+                body = json.dumps([[0, ["c", "sid-ok", "", 8]]])
+                return SimpleNamespace(
+                    status_code=200,
+                    headers={"x-http-session-id": "gsid-ok"},
+                    text=f"{len(body)}\n{body}",
+                )
+            if "ofs=0" in data:
+                init_attempts += 1
+                if init_attempts == 1:
+                    raise SSLError("TLS handshake reset", code=35)
+                return SimpleNamespace(status_code=200, headers={}, text="")
+            if "ofs=1" in data and params.get("TYPE") != "terminate":
+                prompt_attempts += 1
+                if prompt_attempts == 1:
+                    raise SSLError("TLS handshake reset", code=35)
+                return SimpleNamespace(status_code=200, headers={}, text="")
+            return SimpleNamespace(status_code=200, headers={}, text="")
+
+    monkeypatch.setattr(curl_requests, "AsyncSession", FlakySSLSession)
+
+    async def run():
+        client = SimpleNamespace(_running=True, cookies=cookies, build_label="boq_test")
+        chunks = [c async for c in ps.stream_process_session(client=client, prompt="hi", timeout=15.0)]
+        return chunks
+
+    with caplog.at_level("WARNING"):
+        chunks = asyncio.run(run())
+    assert init_attempts == 2
+    assert prompt_attempts == 2
+    assert any(c.text == "recovered-ok" for c in chunks)
+    assert any("init_retry" in r.message for r in caplog.records)
+    assert any("prompt_connect_retry" in r.message for r in caplog.records)
+    assert len(slept) == 2

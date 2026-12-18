@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.20 (2026-12-18)
+
+- Harden `/v1/processSession` pre-dispatch `InitProto` (`ofs=0`) and `PromptProto` (`ofs=1`) against transient TLS/connect resets (e.g. `curl` code `35` `SSLError`):
+  - Retry pre-prompt `handshake + InitProto` up to 3 attempts on transient transport errors (`5/6/7/18/28/35/52/55/56/92`) or HTTP `5xx` with bounded jittered backoff and shell-config cache invalidation.
+  - Retry `post_prompt` up to 3 attempts exclusively on pre-send connect/TLS failure codes (`5/6/7/35` — failed before any HTTP bytes reached Google) without marking the turn uncertain, while preserving uncertain-turn protection on post-connect failures.
+
 ## 0.1.19 (2026-12-18)
 
 - Harden `/v1/processSession` initial `handshake()` retry handling in `process_session_transport.py`: raise transient retry budget from 3 to 5 attempts with bounded exponential backoff + jitter (respecting `Retry-After`), invalidate stale `_SHELL_CONFIG_CACHE` entries before retrying failed handshakes, and log concrete failure causes (`status=...` / `error_type=... code=...`) plus `backoff_s` while keeping immediate failure on `ProcessSessionAuthError` (401/403).
