@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.16 (2026-12-18)
+
+- Remove official Gemini API catalog and REST adapters (`gemini_api_models.py` and `NANO_BANANA_3` / `LYRIA_4` / `DECISION_2` / `LIVE_1` / `TRANSCRIBE_1` constants) to keep `gemini-web-core` strictly focused on reverse-engineered Gemini Web transport, models, and media options.
+
 ## 0.1.15 (2026-12-18)
 
 - Support Gemini Web `auto` (`自动`, `1d44b34bcaa1c04d`, mode `6`) directly on `/v1/processSession`, prioritize live `_model_registry` model IDs in `_resolve_model_id()`, and map retired `argon`/`gemini-4-argon` to `carbon` (`95a4c0abcba24364`) when absent from the discovered registry.

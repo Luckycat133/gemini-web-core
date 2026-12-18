@@ -28,14 +28,6 @@ DEFAULT_SESSION_MAX_AGE_SECONDS = 1800
 
 OMNI_VIDEO_MODEL = "gemini-omni-1.2-flash"
 OMNI_VIDEO_API_BACKEND = "Gemini API (Omni 1.2 Flash)"
-NANO_BANANA_3_MODEL = "gemini-nano-banana-3"
-NANO_BANANA_3_API_BACKEND = "Gemini API (Nano Banana 3)"
-LYRIA_4_MODEL = "lyria-4"
-LYRIA_4_API_BACKEND = "Gemini API (Lyria 4)"
-DECISION_2_MODEL = "gemini-decision-2"
-LIVE_1_MODEL = "gemini-live-1"
-LIVE_DUPLEX_1_MODEL = "gemini-live-duplex-1"
-TRANSCRIBE_1_MODEL = "gemini-transcribe-1"
 DEPRECATED_MODEL_MIGRATIONS: dict[str, str] = {
     "argon": "carbon",
     "4 argon": "carbon",
@@ -476,24 +468,6 @@ def resolve_media_request(
             "request_model": OMNI_VIDEO_MODEL,
             "backend_label": OMNI_VIDEO_API_BACKEND,
             "note": "Explicit Gemini API video generation with GEMINI_API_KEY.",
-        }
-
-    if media_type == "image" and alias in {NANO_BANANA_3_MODEL, "nano-banana-3", "nano-banana"}:
-        return {
-            "requested_alias": alias,
-            "effective_alias": NANO_BANANA_3_MODEL,
-            "request_model": NANO_BANANA_3_MODEL,
-            "backend_label": NANO_BANANA_3_API_BACKEND,
-            "note": "Explicit Gemini API Nano Banana 3 image generation with GEMINI_API_KEY.",
-        }
-
-    if media_type == "music" and alias in {LYRIA_4_MODEL, "gemini-lyria-4"}:
-        return {
-            "requested_alias": alias,
-            "effective_alias": LYRIA_4_MODEL,
-            "request_model": LYRIA_4_MODEL,
-            "backend_label": LYRIA_4_API_BACKEND,
-            "note": "Explicit Gemini API Lyria 4 music generation with GEMINI_API_KEY.",
         }
 
     if media_type == "image":
