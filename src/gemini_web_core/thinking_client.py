@@ -72,6 +72,7 @@ class WebRequestOptions:
     video_aspect_ratio: str | None = None
     video_format: str | None = None
     video_format_code: int | None = None
+    video_has_video_attachment: bool = False
     task_generation: bool = False
     task_conversation_id: str | None = None
     task_action_choice_id: str | None = None
@@ -326,8 +327,15 @@ def inject_web_request_options(
         if options.learning_mode_id:
             raise ValueError("Video generation cannot use a learning mode")
         apply_video_generation_transport(
-            inner_request, duration_seconds=options.video_duration_seconds, aspect_ratio=options.video_aspect_ratio,
-            **({"format_code": options.video_format_code} if options.video_format_code is not None else {}),
+            inner_request,
+            duration_seconds=None if options.video_has_video_attachment else options.video_duration_seconds,
+            aspect_ratio=None if options.video_has_video_attachment else options.video_aspect_ratio,
+            **(
+                {"format_code": options.video_format_code}
+                if (options.video_format_code is not None and not options.video_has_video_attachment)
+                else {}
+            ),
+            **({"has_video_attachment": True} if options.video_has_video_attachment else {}),
         )
 
     if options.media_option_ids:
@@ -605,21 +613,34 @@ class ThinkingLevelGeminiClient(GeminiClient):
         kwargs["model"] = selected
         options = _web_request.get()
         if options and (options.image_generation or options.music_generation or options.video_generation):
-            media_choices = self._media_companion_options(options)
-            video_fmt_code: int | None = None
-            video_dur = options.video_duration_seconds
-            if options.video_generation:
-                if 66 in media_choices:
-                    video_fmt_code = VIDEO_FORMAT_CODES[66]
-                    video_dur = None
-                elif 67 in media_choices:
-                    video_fmt_code = VIDEO_FORMAT_CODES[67]
-            options = replace(
-                options,
-                media_option_ids=media_choices,
-                video_duration_seconds=video_dur,
-                video_format_code=video_fmt_code,
-            )
+            has_video_upload = options.video_generation and self._has_video_file_attachment(kwargs)
+            if has_video_upload:
+                # Live PI8Ctf strips jDe/kDe/lDe companions (groups 11, 12, 21) when editing an uploaded video.
+                options = replace(
+                    options,
+                    media_option_ids=(),
+                    video_duration_seconds=None,
+                    video_aspect_ratio=None,
+                    video_format=None,
+                    video_format_code=None,
+                    video_has_video_attachment=True,
+                )
+            else:
+                media_choices = self._media_companion_options(options)
+                video_fmt_code: int | None = None
+                video_dur = options.video_duration_seconds
+                if options.video_generation:
+                    if 66 in media_choices:
+                        video_fmt_code = VIDEO_FORMAT_CODES[66]
+                        video_dur = None
+                    elif 67 in media_choices:
+                        video_fmt_code = VIDEO_FORMAT_CODES[67]
+                options = replace(
+                    options,
+                    media_option_ids=media_choices,
+                    video_duration_seconds=video_dur,
+                    video_format_code=video_fmt_code,
+                )
         selectable = family not in {"lite", "auto"}
         if not selectable:
             kwargs["extended_thinking"] = False
@@ -682,6 +703,21 @@ class ThinkingLevelGeminiClient(GeminiClient):
                     and not kwargs.get("req_file_data") and not (options and options.learning_mode_id)
                     and not _video_generation.get() and account and current_account_key() == account):
                 store.clear_flash_exhausted(account, observed_before=request_started)
+
+    @staticmethod
+    def _has_video_file_attachment(kwargs: dict[str, Any]) -> bool:
+        video_exts = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")
+        raw_files = kwargs.get("files") or ()
+        if isinstance(raw_files, (str, os.PathLike)):
+            raw_files = (raw_files,)
+        for item in raw_files:
+            if str(item).strip().lower().endswith(video_exts):
+                return True
+        for entry in (kwargs.get("req_file_data") or ()):
+            if isinstance(entry, (list, tuple)) and len(entry) >= 2 and isinstance(entry[1], str):
+                if entry[1].strip().lower().endswith(video_exts):
+                    return True
+        return False
 
     def _resolve_policy_model(self, value: Any) -> AvailableModel:
         try:

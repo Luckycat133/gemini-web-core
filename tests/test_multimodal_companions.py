@@ -226,3 +226,20 @@ def test_extract_animated_gif_artifacts_from_live_turn_shape():
     assert list(by_rid.keys()) == ["r_0123456789abcdef"]
     assert by_rid["r_0123456789abcdef"][0].url == gif_url
 
+
+def test_video_transport_with_uploaded_video_strips_options():
+    req = _video_request()
+    apply_video_generation_transport(req, has_video_attachment=True)
+    assert req[49] == 11
+    assert req[54] == []
+    assert req[55] == [[1]]
+    assert req[0][9] is None
+
+    req_bad = _video_request()
+    with pytest.raises(ValueError, match="uploaded video"):
+        apply_video_generation_transport(req_bad, duration_seconds=10, has_video_attachment=True)
+
+    assert ThinkingLevelGeminiClient._has_video_file_attachment({"files": ["/tmp/clip.mp4"]}) is True
+    assert ThinkingLevelGeminiClient._has_video_file_attachment({"files": ["/tmp/frame.png"]}) is False
+
+

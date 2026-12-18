@@ -515,6 +515,7 @@ def apply_video_generation_transport(
     duration_seconds: int | None = None,
     aspect_ratio: str | None = None,
     format_code: int | None = None,
+    has_video_attachment: bool = False,
 ) -> None:
     """Apply observed video fields only to a validated SDK nonce/context request.
 
@@ -522,6 +523,9 @@ def apply_video_generation_transport(
     these are transport scaffolding only, not a request to start Deep Research.
     Reject changed shapes rather than issuing an unverified plain-chat request.
     """
+    if has_video_attachment:
+        if duration_seconds is not None or aspect_ratio is not None or format_code is not None:
+            raise ValueError("duration_seconds, aspect_ratio, and format_code cannot be set when editing an uploaded video")
     if duration_seconds is not None and (isinstance(duration_seconds, bool) or duration_seconds not in VIDEO_DURATION_CODES):
         raise ValueError("duration_seconds must be 10 or 15")
     if aspect_ratio is not None and (not isinstance(aspect_ratio, str) or aspect_ratio.strip() not in VIDEO_ASPECT_RATIO_CODES):
@@ -548,6 +552,9 @@ def apply_video_generation_transport(
     inner_request[VIDEO_GENERATION_TRANSPORT.mode_index] = VIDEO_GENERATION_TRANSPORT.mode_value
     inner_request[54] = []
     inner_request[55] = [[1]]
+    if has_video_attachment:
+        # Live PI8Ctf strips duration/aspect/format (jDe/kDe/lDe) when editing an uploaded video (fileType===2).
+        return
     duration_code = VIDEO_DURATION_CODES[duration_seconds] if duration_seconds is not None else None
     aspect_code = VIDEO_ASPECT_RATIO_CODES[aspect_ratio.strip()] if aspect_ratio is not None else 1
     video_options = [None, None, duration_code, aspect_code]

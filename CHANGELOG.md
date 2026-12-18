@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.18 (2026-12-18)
+
+- Support Gemini Omni uploaded-video editing/remix transport in `rpc_contracts.py` and `thinking_client.py`: detect video attachments (`.mp4`/`.mov`/`.webm`/`.mkv`/`.avi`/`.m4v`) and strip video duration/aspect/format companions (`jDe`/`kDe`/`lDe`), matching live `PI8Ctf` `fileType === 2` behavior.
+
 ## 0.1.17 (2026-12-18)
 
 - Support Gemini Web image resolution companion group `23` (`80="1K"`, `81="2K"`, protobuf `VWd` field 5 at `query[0][9][6][1][4]`) and style/preset group `22` (`70..79 -> 1..10`, field 4) in `apply_image_companion_options()` and `ThinkingLevelGeminiClient.image_generation_scope(resolution=...)`, enforcing the live `otAQ7b` rule that Image GIF (`64`) disables resolution/style and restricts aspect ratio to `9:16`/`16:9`.
