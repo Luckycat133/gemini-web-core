@@ -1052,3 +1052,14 @@ def init_cookie_manager(
             on_cookie_update=on_cookie_update
         )
         return _cookie_manager
+
+from .cookie_types import (  # noqa: F401, E402
+    Cookies as Cookies,
+    Enum as Enum,
+    Iterator as Iterator,
+    _BROWSER_COOKIE_ACCESS_LOCK as _BROWSER_COOKIE_ACCESS_LOCK,
+    _GEMINI_HOST_COOKIES as _GEMINI_HOST_COOKIES,
+    contextmanager as contextmanager,
+    dataclass as dataclass,
+    field as field,
+)

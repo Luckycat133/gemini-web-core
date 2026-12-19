@@ -1005,3 +1005,15 @@ class ClientManager:
                 await result
         except Exception as error:
             logger.warning("关闭旧 GeminiClient 失败 error_type=%s", type(error).__name__)
+
+from .browser_session_cache import (  # noqa: F401, E402
+    Callable as Callable,
+    Iterator as Iterator,
+    Path as Path,
+    _STALE_BROWSER_SESSION_TTL_SECONDS as _STALE_BROWSER_SESSION_TTL_SECONDS,
+    _VERIFIED_BROWSER_SESSION_FILENAME as _VERIFIED_BROWSER_SESSION_FILENAME,
+    _VERIFIED_BROWSER_SESSION_TTL_SECONDS as _VERIFIED_BROWSER_SESSION_TTL_SECONDS,
+    _default_verified_browser_session_dir as _default_verified_browser_session_dir,
+    contextmanager as contextmanager,
+    invalidate_verified_browser_session_cache as invalidate_verified_browser_session_cache,
+)

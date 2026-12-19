@@ -746,3 +746,27 @@ async def watch_web_task_approvals() -> None:
     finally:
       watcher.cancel_inflight_mac_approvals()
       await connection.close()
+
+from .web_task_approval_cards import (  # noqa: F401, E402
+    TaskPendingApproval as TaskPendingApproval,
+    dataclass as dataclass,
+    model_policy_family as model_policy_family,
+    native_clarification_card as native_clarification_card,
+    native_confirmation_card as native_confirmation_card,
+    one_time_browser_option as one_time_browser_option,
+    parse_app_setup_card as parse_app_setup_card,
+    parse_confirmation_replies as parse_confirmation_replies,
+    quote as quote,
+    select_auto_approve_option as select_auto_approve_option,
+    suppress as suppress,
+)
+
+from .web_task_approval_actions import (  # noqa: F401, E402
+    Awaitable as Awaitable,
+    Path as Path,
+    files as files,
+    mac as mac,
+    native_macos_ax_available as native_macos_ax_available,
+    run_native_ax_tool as run_native_ax_tool,
+    run_task_approval_browser as run_task_approval_browser,
+)

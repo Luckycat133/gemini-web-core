@@ -1075,3 +1075,17 @@ class ThinkingLevelGeminiClient(GeminiClient):
 
         session.stream = stream_with_thinking
         session._mcp_thinking_stream = True
+
+from .thinking_request_options import (  # noqa: F401, E402
+    Callable as Callable,
+    CandidateSourceEvidence as CandidateSourceEvidence,
+    ContextVar as ContextVar,
+    apply_image_companion_options as apply_image_companion_options,
+    apply_image_generation_transport as apply_image_generation_transport,
+    apply_music_companion_options as apply_music_companion_options,
+    apply_music_generation_transport as apply_music_generation_transport,
+    apply_notebook_attachments as apply_notebook_attachments,
+    apply_task_generation_transport as apply_task_generation_transport,
+    apply_video_generation_transport as apply_video_generation_transport,
+    dataclass as dataclass,
+)

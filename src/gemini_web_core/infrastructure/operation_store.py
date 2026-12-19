@@ -1201,3 +1201,9 @@ class OperationStore:
                      AND verification_status != 'task_artifact_verified'""",
                 (state, phase, verification_status, error_code, self.clock(), operation_id, worker_token, state),
             ).rowcount == 1
+
+from .operation_schema import (  # noqa: F401, E402
+    _MEDIA_TERMINAL as _MEDIA_TERMINAL,
+    account_key_scope as account_key_scope,
+    dataclass as dataclass,
+)

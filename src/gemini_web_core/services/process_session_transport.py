@@ -1238,3 +1238,17 @@ async def stream_process_session(
                             })
                         options["headers"] = {**common_headers, "Content-Type": content_type}
                         await session.post(PROCESS_SESSION_URL, **options)
+
+from .process_session_protocol import (  # noqa: F401, E402
+    _API_KEY_RE as _API_KEY_RE,
+    _DEFAULT_CAPABILITY_BYTES as _DEFAULT_CAPABILITY_BYTES,
+    _DEFAULT_CLIENT_FLAGS as _DEFAULT_CLIENT_FLAGS,
+    _DEFAULT_TIMEZONE as _DEFAULT_TIMEZONE,
+    _SERVER_TOKEN_RE as _SERVER_TOKEN_RE,
+    _SERVER_TOKEN_VALID_RE as _SERVER_TOKEN_VALID_RE,
+    _decode_sub_strings as _decode_sub_strings,
+    _encode_varint as _encode_varint,
+    dataclass as dataclass,
+    field as field,
+    is_generation_failure_reply as is_generation_failure_reply,
+)
