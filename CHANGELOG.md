@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.21 (2026-12-19)
+
+- Guard cold-start model registry discovery in `ThinkingLevelGeminiClient._generate()` by retrying `self.init()` once when `_model_registry` is still empty after initialization, preventing transient `ModelPolicyError("The requested model is unavailable in the discovered registry.")` 502 errors right after gateway boot.
+
 ## 0.1.20 (2026-12-18)
 
 - Harden `/v1/processSession` pre-dispatch `InitProto` (`ofs=0`) and `PromptProto` (`ofs=1`) against transient TLS/connect resets (e.g. `curl` code `35` `SSLError`):

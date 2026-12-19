@@ -6,6 +6,7 @@ import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+import logging
 import os
 import re
 from typing import Any, AsyncGenerator, Callable, Iterator
@@ -46,6 +47,8 @@ from .services.model_policy import (
     ModelPolicyError, ModelSelection, account_model_tier, current_model_policy,
     membership_restriction, model_policy_family,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -559,6 +562,17 @@ class ThinkingLevelGeminiClient(GeminiClient):
                             verbose=self.verbose, watchdog_timeout=self.watchdog_timeout)
         if not self._running:
             raise ModelPolicyError("The model registry is unavailable before generation.")
+        if not getattr(self, "_model_registry", None):
+            try:
+                await self.init(timeout=self.timeout, auto_close=self.auto_close, close_delay=self.close_delay,
+                                auto_refresh=self.auto_refresh, refresh_interval=self.refresh_interval,
+                                verbose=self.verbose, watchdog_timeout=self.watchdog_timeout)
+            except Exception as err:
+                if type(err).__name__ in {"AuthError", "ClientAuthenticationRequired"} or isinstance(err, PermissionError):
+                    raise
+                logger.warning("Cold-start model registry refresh failed: %s", err)
+            if not self._running:
+                raise ModelPolicyError("The model registry is unavailable before generation.")
         requested = kwargs.get("model")
         if requested is None or requested == Model.UNSPECIFIED:
             requested_name = "flash"
