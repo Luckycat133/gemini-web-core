@@ -98,14 +98,18 @@ def _cua_driver_bin() -> str | None:
 
 async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any] | None:
     """Execute Mac Gemini.app Accessibility operation via built-in native macOS AX (or optional cua-driver)."""
+    wta = sys.modules.get("gemini_web_core.services.web_task_approvals")
+    platform = getattr(getattr(wta, "sys", sys), "platform", sys.platform)
+    native_fn = getattr(wta, "run_native_ax_tool", run_native_ax_tool) if wta is not None else run_native_ax_tool
+    cua_bin_fn = getattr(wta, "_cua_driver_bin", _cua_driver_bin) if wta is not None else _cua_driver_bin
     pref = os.environ.get("GEMINI_MAC_APP_AX_BACKEND", "auto").strip().lower()
-    if sys.platform == "darwin" and pref != "cua-driver":
+    if platform == "darwin" and pref != "cua-driver":
         try:
-            native_res = await asyncio.wait_for(asyncio.to_thread(run_native_ax_tool, tool, payload), timeout=timeout)
+            native_res = await asyncio.wait_for(asyncio.to_thread(native_fn, tool, payload), timeout=timeout)
         except (asyncio.TimeoutError, TimeoutError):
             native_res = None
         if isinstance(native_res, dict):
-            if tool == "list_windows" and not native_res.get("windows") and pref == "auto" and _cua_driver_bin():
+            if tool == "list_windows" and not native_res.get("windows") and pref == "auto" and cua_bin_fn():
                 pass
             else:
                 return native_res

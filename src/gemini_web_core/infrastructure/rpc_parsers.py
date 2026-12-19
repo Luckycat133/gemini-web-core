@@ -124,3 +124,5 @@ from .rpc_parsers_account import (  # noqa: F401, E402
     parse_preference_list as parse_preference_list,
     parse_preference_update as parse_preference_update,
 )
+
+from .rpc_parsers_chat import _upstream_utils as _upstream_utils  # noqa: F401, E402
