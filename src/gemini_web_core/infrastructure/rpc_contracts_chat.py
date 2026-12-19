@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from copy import deepcopy
 import base64
 import re
+import sys
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -16,6 +17,11 @@ from .rpc_contracts_account import (
     execute_contract,
     get_contract,
 )
+
+def _resolve_execute_contract() -> Any:
+    rc_mod = sys.modules.get("gemini_web_core.infrastructure.rpc_contracts")
+    return getattr(rc_mod, "execute_contract", execute_contract) if rc_mod is not None else execute_contract
+
 
 async def execute_graphql_read(client: Any, contract_key: str) -> Any:
     """Execute one account-authenticated metadata query without generation."""
@@ -31,7 +37,7 @@ async def read_completed_empty_media_turn(
     from .rpc_parsers import RPCParseResult, parse_completed_empty_media_turn, parse_rpc_envelope
 
     contract = get_contract("web_workflow.turn")
-    response = await execute_contract(client, contract.key, chat_id=chat_id, limit=100)
+    response = await _resolve_execute_contract()(client, contract.key, chat_id=chat_id, limit=100)
     if getattr(response, "status_code", None) != 200:
         return RPCParseResult("rejected", reject_code=getattr(response, "status_code", None))
     envelope = parse_rpc_envelope(getattr(response, "text", ""), contract.rpc_id)
@@ -51,7 +57,7 @@ async def read_completed_music_failure_turn(
     from .rpc_parsers import RPCParseResult, parse_completed_music_failure_turn, parse_rpc_envelope
 
     contract = get_contract("web_workflow.turn")
-    response = await execute_contract(client, contract.key, chat_id=chat_id, limit=100)
+    response = await _resolve_execute_contract()(client, contract.key, chat_id=chat_id, limit=100)
     if getattr(response, "status_code", None) != 200:
         return RPCParseResult("rejected", reject_code=getattr(response, "status_code", None))
     envelope = parse_rpc_envelope(getattr(response, "text", ""), contract.rpc_id)

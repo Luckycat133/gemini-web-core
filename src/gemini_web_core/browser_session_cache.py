@@ -15,7 +15,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Dict, Optional
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("gemini_web_core.client_manager")
 
 _VERIFIED_BROWSER_SESSION_TTL_SECONDS = 900.0
 
