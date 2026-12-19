@@ -163,8 +163,8 @@ def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_sessi
     if force and not preserve_verified_session_cache:
         invalidate_verified_browser_session_cache()
     import importlib
-    cm_mod = importlib.import_module('.cookie_manager', __package__)
-    if not getattr(cm_mod, 'COOKIE_MANAGER_AVAILABLE', False):
+    cm_mod = importlib.import_module(".cookie_manager", __package__)
+    if not getattr(cm_mod, "COOKIE_MANAGER_AVAILABLE", False):
         return
     if not force:
         cookie_data = cm_mod.get_cookie_manager().get_cookie()

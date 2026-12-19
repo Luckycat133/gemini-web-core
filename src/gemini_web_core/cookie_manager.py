@@ -10,7 +10,6 @@ import os
 import sys
 import threading
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import urlsplit
@@ -49,10 +48,8 @@ logger = logging.getLogger(__name__)
 
 
 
-@dataclass
 
 
-@dataclass(frozen=True)
 
 
 class CookieManager:
