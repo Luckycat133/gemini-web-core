@@ -1,5 +1,10 @@
 # gemini-web-core
 
+**English** · [简体中文](README.zh-CN.md)
+
+> [!NOTE]
+> **Unofficial research & local-only library:** Not affiliated with Google. Interacts with reverse-engineered Gemini Web behavior, which may violate Google Terms of Service (use the official Gemini / Vertex AI API for production or ToS-compliant workloads). Runs 100% locally with zero telemetry—session cookies and request data stay on your machine.
+
 Shared Gemini Web protocol, cookie authentication, session management, RPC contracts/parsers,
 WebChannel/ProcessSession transport, owned-chat cleanup ledger, and task approval core.
 
@@ -35,3 +40,14 @@ The watcher checks for a new turn or resumed Task after sending a Web approval. 
 Set `GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true` on the watcher to prefer “Allow in this conversation” on verified permission cards with separate one-time and deny controls. This lets similar operations proceed within that conversation. The default leaves the preference off. The watcher uses the one-time option when no matching conversation grant is available. It never treats “Always allow” as conversation scope. Mac grants also require a matching conversation and a local action group in Gemini.app.
 
 After three consecutive Task metadata failures, the watcher opens a separate connection using the same account. It keeps the gateway client running and discards its private connection when the account changes or the watcher stops.
+
+## Roadmap, Contributing & Security
+
+- **Ecosystem Roadmap:** [ROADMAP.md](https://github.com/Luckycat133/gemini-web-app/blob/main/ROADMAP.md)
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Security & Privacy:** [SECURITY.md](SECURITY.md)
+- **Discussions & Q&A:** [Gemini Web Ecosystem Discussions](https://github.com/Luckycat133/gemini-web-app/discussions)
+
+## License
+
+[`AGPL-3.0-only`](LICENSE)
