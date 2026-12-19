@@ -45,11 +45,12 @@ _LANGUAGE_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 # Prefer native Chat for every supported model. The legacy StreamGenerate path
 # can return 1095 for Neon/Carbon while the same account's processSession works.
 # Keep the explicit model allowlist override and bounded pre-emission fallback.
-_DEFAULT_PS_MODELS = frozenset({"auto", "hydrogen", "neon", "carbon"})
+_DEFAULT_PS_MODELS = frozenset({"auto", "helium", "neon", "carbon"})
 _SHELL_CONFIG_TTL_SECONDS = 1800.0
 
 _MODEL_IDS: dict[str, str] = {
     "auto": "1d44b34bcaa1c04d",
+    "helium": "56fdd199312815e2",
     "hydrogen": "56fdd199312815e2",
     "neon": "797f3d0293f288ad",
     "carbon": "95a4c0abcba24364",
@@ -213,8 +214,13 @@ def process_session_models() -> frozenset[str]:
     raw = os.environ.get("GEMINI_API_PROCESS_SESSION_MODELS", "").strip()
     if not raw:
         return _DEFAULT_PS_MODELS
-    parsed = frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
-    return parsed & frozenset(_MODEL_IDS)
+    alias_map = {"hydrogen": "helium", "argon": "carbon"}
+    parsed = frozenset(
+        alias_map.get(item.strip().lower(), item.strip().lower())
+        for item in raw.split(",")
+        if item.strip()
+    )
+    return parsed & _DEFAULT_PS_MODELS
 
 
 def is_process_session_metadata(metadata: tuple[str, ...] | list[str] | None) -> bool:
@@ -672,7 +678,7 @@ def _rand_zx() -> str:
 
 
 def _resolve_model_id(client: Any, model: str) -> str:
-    normalized = (model or "hydrogen").strip().lower()
+    normalized = (model or "helium").strip().lower()
     registry = getattr(client, "_model_registry", None)
     if isinstance(registry, dict):
         # Prefer exact live discovered model IDs so account updates take effect immediately.
@@ -686,10 +692,16 @@ def _resolve_model_id(client: Any, model: str) -> str:
                 return mid
             if normalized == "auto" and (name in {"gemini-自动", "gemini-auto", "auto", "自动"} or "自动" in name):
                 return mid
-            if normalized in {"hydrogen", "neon", "carbon", "argon"} and (normalized in name or normalized in desc):
+            if normalized in {"helium", "hydrogen", "gemini-4-helium", "gemini-4-hydrogen", "氦", "gemini-氦", "氢", "gemini-氢"} and (
+                any(token in name or token in desc for token in ("helium", "hydrogen", "氦", "氢"))
+            ):
+                return mid
+            if normalized in {"neon", "carbon", "argon"} and (normalized in name or normalized in desc):
                 return mid
     if normalized in _MODEL_IDS:
         return _MODEL_IDS[normalized]
+    if normalized in {"gemini-4-helium", "gemini-helium", "氦", "gemini-氦", "gemini-4-hydrogen", "gemini-hydrogen", "氢", "gemini-氢"}:
+        return _MODEL_IDS["helium"]
     if normalized in {"argon", "gemini-argon", "gemini-4-argon"}:
         # Google retired gemini-4-argon and routes it to gemini-4-carbon (2026-12-15).
         return _MODEL_IDS["carbon"]
@@ -701,7 +713,7 @@ def _resolve_model_id(client: Any, model: str) -> str:
             mid = str(getattr(item, "model_id", "") or "")
             if normalized in name and mid:
                 return mid
-    return _MODEL_IDS["hydrogen"]
+    return _MODEL_IDS["helium"]
 
 
 async def _ensure_shell_config(
@@ -756,7 +768,7 @@ async def stream_process_session(
     *,
     client: Any,
     prompt: str,
-    model: str = "hydrogen",
+    model: str = "helium",
     thinking_level: str = "medium",
     temporary: bool = False,
     continuation: tuple[str, str] | None = None,
@@ -804,7 +816,7 @@ async def stream_process_session(
     auth_header = compute_sapisidhash_header(cookies)
 
     model_id = _resolve_model_id(client, model)
-    normalized_model = (model or "hydrogen").strip().lower()
+    normalized_model = (model or "helium").strip().lower()
     if normalized_model in {"argon", "gemini-argon", "gemini-4-argon"}:
         model_number = resolve_thinking_mode_id("carbon") or 8
     else:

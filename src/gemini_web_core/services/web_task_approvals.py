@@ -375,9 +375,9 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
 
 
 def _resolve_approval_model(client: Any, model_id: str | None) -> tuple[Any, str] | None:
-    """Preserve the conversation's observed model_id so approvals never downgrade neon/carbon/auto to hydrogen.
+    """Preserve the conversation's observed model_id so approvals never downgrade neon/carbon/auto to helium.
 
-    Returns ``None`` when ``model_id`` is absent or unmapped rather than guessing ``hydrogen``.
+    Returns ``None`` when ``model_id`` is absent or unmapped rather than guessing ``helium``.
     """
     if not model_id:
         return None

@@ -615,11 +615,11 @@ class ThinkingLevelGeminiClient(GeminiClient):
                       and not kwargs.get("req_file_data") and not _notebook_context.get()
                       and not (options and (options.learning_mode_id or options.image_generation
                                            or options.music_generation or options.video_generation)))
-        explicit_hydrogen = (requested_name.strip().lower() not in _FLASH_COMPAT_NAMES
-                             and any(gemini_4_model_family(label) == "hydrogen"
-                                     for label in (selected.model_name, selected.display_name)))
+        explicit_helium = (requested_name.strip().lower() not in _FLASH_COMPAT_NAMES
+                           and any(gemini_4_model_family(label) == "helium"
+                                   for label in (selected.model_name, selected.display_name)))
         if (family == "flash" and exhausted and policy.purpose == "query" and policy.allow_fallback
-                and plain_chat and not explicit_hydrogen):
+                and plain_chat and not explicit_helium):
             selected = self._resolve_policy_model("gemini-flash-lite")
             if _policy_family(selected) != "lite":
                 raise ModelPolicyError("The requested fallback model is unavailable.")
@@ -775,12 +775,12 @@ class ThinkingLevelGeminiClient(GeminiClient):
             policy = current_model_policy()
             media_default = policy.purpose == "media" and normalized in _FLASH_COMPAT_NAMES
             if normalized in {"flash", "fast"} or policy.requested_alias == "flash" or media_default:
-                hydrogen = self._gemini_4_family_models(models, "hydrogen")
-                if hydrogen:
-                    return self._unique_discovered_model(hydrogen, "hydrogen")
+                helium = self._gemini_4_family_models(models, "helium")
+                if helium:
+                    return self._unique_discovered_model(helium, "helium")
                 if media_default and _video_generation.get():
                     raise ModelPolicyError(
-                        "Hydrogen is required for Gemini Web video generation and is unavailable in the discovered registry."
+                        "Helium is required for Gemini Web video generation and is unavailable in the discovered registry."
                     )
         if canonical is None:
             if is_auto_model_name(normalized):
@@ -811,7 +811,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
         if len(alias_matches) > 1:
             raise ValueError(f"Ambiguous discovered model: {name}")
         if canonical == "gemini-flash":
-            return self._resolve_gemini_4_family(models, "hydrogen")
+            return self._resolve_gemini_4_family(models, "helium")
         if canonical == "gemini-pro":
             neon = self._gemini_4_family_models([model for model in models if model.is_available], "neon")
             if neon:

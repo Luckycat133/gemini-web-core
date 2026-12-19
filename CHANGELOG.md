@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.22 (2026-12-19)
+
+- Adapt `gemini-web-core` to Gemini 4 Helium (`gemini-4-helium` / `gemini-氦`, `56fdd199312815e2`, `thinking_mode_id: 1`), replacing Hydrogen in-place as the default selector while keeping `hydrogen` / `gemini-4-hydrogen` / `氢` migrated and aliased for backwards compatibility.
+
 ## 0.1.21 (2026-12-19)
 
 - Guard cold-start model registry discovery in `ThinkingLevelGeminiClient._generate()` by retrying `self.init()` once when `_model_registry` is still empty after initialization, preventing transient `ModelPolicyError("The requested model is unavailable in the discovered registry.")` 502 errors right after gateway boot.

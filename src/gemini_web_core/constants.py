@@ -33,6 +33,12 @@ DEPRECATED_MODEL_MIGRATIONS: dict[str, str] = {
     "4 argon": "carbon",
     "gemini-argon": "gemini-4-carbon",
     "gemini-4-argon": "gemini-4-carbon",
+    "hydrogen": "helium",
+    "4 hydrogen": "helium",
+    "gemini-hydrogen": "gemini-4-helium",
+    "gemini-4-hydrogen": "gemini-4-helium",
+    "氢": "helium",
+    "gemini-氢": "gemini-4-helium",
 }
 NATIVE_MEDIA_BROWSER_BACKEND = "Gemini Web native browser"
 GEMINI_GENERIC_FAILURE_REPLY = (
@@ -315,7 +321,16 @@ THINKING_MODE_IDS = {
     "e6fa609c3fa255c0": 3,
     "hydrogen": 1,
     "4 hydrogen": 1,
+    "gemini-hydrogen": 1,
     "gemini-4-hydrogen": 1,
+    "氢": 1,
+    "gemini-氢": 1,
+    "helium": 1,
+    "4 helium": 1,
+    "gemini-helium": 1,
+    "gemini-4-helium": 1,
+    "氦": 1,
+    "gemini-氦": 1,
     "neon": 3,
     "4 neon": 3,
     "gemini-neon": 3,
@@ -393,7 +408,8 @@ LEARNING_MODE_CONFIG: dict[str, LearningModeConfig] = {
 GEMINI_4_MODEL_NAMES = {
     "argon": "gemini-argon",
     "carbon": "gemini-carbon",
-    "hydrogen": "gemini-4-hydrogen",
+    "helium": "gemini-4-helium",
+    "hydrogen": "gemini-4-helium",
     "neon": "gemini-neon",
 }
 
@@ -401,8 +417,13 @@ GEMINI_4_MODEL_NAMES = {
 def gemini_4_model_family(label: str) -> str | None:
     """Identify exact family names without guessing opaque model selectors."""
     normalized = re.sub(r"[\s_-]+", "-", label.strip().lower())
-    match = re.fullmatch(r"(?:gemini-)?(?:4-)?(argon|carbon|hydrogen|neon)", normalized)
-    return match.group(1) if match else None
+    if normalized in {"氦", "gemini-氦", "氢", "gemini-氢"}:
+        return "helium"
+    match = re.fullmatch(r"(?:gemini-)?(?:4-)?(argon|carbon|helium|hydrogen|neon)", normalized)
+    if not match:
+        return None
+    family = match.group(1)
+    return "helium" if family == "hydrogen" else family
 
 
 def is_auto_model_name(label: str) -> bool:
@@ -459,7 +480,7 @@ def resolve_media_request(
 ) -> dict[str, str]:
     """Resolve Web selectors without asserting the hidden generator version."""
     omitted = model is None or not model.strip()
-    alias = "hydrogen" if omitted else normalize_model_alias(model)
+    alias = "helium" if omitted else normalize_model_alias(model)
 
     if media_type == "video" and alias == OMNI_VIDEO_MODEL:
         return {

@@ -67,3 +67,38 @@ def test_web_media_companion_supports_gif_for_image_and_video():
     assert 64 in client._media_companion_options(WebRequestOptions(image_generation=True, image_format="gif"))
     assert 67 in client._media_companion_options(WebRequestOptions(video_generation=True))
     assert 66 in client._media_companion_options(WebRequestOptions(video_generation=True, video_format="gif"))
+
+
+def test_helium_aliases_and_process_session_resolution():
+    assert "helium" in ps.process_session_models()
+    assert ps._MODEL_IDS["helium"] == "56fdd199312815e2"
+    assert ps._MODEL_IDS["hydrogen"] == "56fdd199312815e2"
+    assert constants.DEPRECATED_MODEL_MIGRATIONS["hydrogen"] == "helium"
+    assert constants.DEPRECATED_MODEL_MIGRATIONS["氢"] == "helium"
+    assert constants.GEMINI_4_MODEL_NAMES["helium"] == "gemini-4-helium"
+    assert constants.gemini_4_model_family("helium") == "helium"
+    assert constants.gemini_4_model_family("gemini-4-helium") == "helium"
+    assert constants.gemini_4_model_family("gemini-氦") == "helium"
+    assert constants.gemini_4_model_family("hydrogen") == "helium"
+    assert constants.gemini_4_model_family("氢") == "helium"
+    assert constants.resolve_thinking_mode_id("helium") == 1
+    assert constants.resolve_thinking_mode_id("gemini-4-helium") == 1
+    assert constants.resolve_thinking_mode_id("gemini-氦") == 1
+    assert constants.resolve_thinking_mode_id("hydrogen") == 1
+    assert constants.resolve_media_request(None, "video")["effective_alias"] == "helium"
+
+    client = SimpleNamespace(
+        _model_registry={
+            "helium": SimpleNamespace(
+                model_id="56fdd199312815e2",
+                model_name="gemini-氦",
+                display_name="Gemini 4 Helium",
+                description="Helium",
+            ),
+        }
+    )
+    assert ps._resolve_model_id(client, "helium") == "56fdd199312815e2"
+    assert ps._resolve_model_id(client, "gemini-4-helium") == "56fdd199312815e2"
+    assert ps._resolve_model_id(client, "gemini-氦") == "56fdd199312815e2"
+    assert ps._resolve_model_id(client, "hydrogen") == "56fdd199312815e2"
+    assert ps._resolve_model_id(client, "gemini-4-hydrogen") == "56fdd199312815e2"

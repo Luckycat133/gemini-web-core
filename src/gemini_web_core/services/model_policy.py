@@ -65,7 +65,7 @@ def model_policy_family(model: Any) -> str:
         elif is_auto_model_name(normalized):
             families.add("auto")
         elif family := gemini_4_model_family(normalized):
-            families.add("flash" if family == "hydrogen" else family)
+            families.add("flash" if family in {"helium", "hydrogen"} else family)
         elif match := re.fullmatch(r"(?:gemini-)?(?:\d+(?:\.\d+)?-)?(flash|pro)(?:-preview)?", normalized):
             families.add(match.group(1))
     if "lite" in families and len(families) > 1:
@@ -91,7 +91,7 @@ def membership_restriction(tier: AccountTier | None, family: str, purpose: str) 
         if family in {"argon", "neon"}:
             return f"Gemini 4 {family.title()} requires Google AI Pro or Ultra."
         if tier == "free" and family == "flash":
-            return "This free Gemini plan does not allow a manual Flash or Hydrogen selection in Chat."
+            return "This free Gemini plan does not allow a manual Flash or Helium selection in Chat."
         return "The requested model is unavailable for this workflow on this Gemini plan."
     if family == "lite" and purpose not in {"query", "unspecified"}:
         return "Flash-Lite is reserved for ordinary Chat quota fallback."
@@ -100,7 +100,7 @@ def membership_restriction(tier: AccountTier | None, family: str, purpose: str) 
     return None
 
 
-_VIDEO_COMPATIBLE_ALIASES = frozenset({"flash", "hydrogen", "pro", "argon", "neon", "carbon"})
+_VIDEO_COMPATIBLE_ALIASES = frozenset({"flash", "helium", "hydrogen", "pro", "argon", "neon", "carbon"})
 
 
 def video_model_compatibility_error(model: str | None) -> str | None:
@@ -111,7 +111,7 @@ def video_model_compatibility_error(model: str | None) -> str | None:
         return "Flash-Lite is reserved for ordinary Chat quota fallback. Use the default media model."
     if normalize_model_alias(model) in _VIDEO_COMPATIBLE_ALIASES:
         return None
-    return f"Model {model!r} is not supported for Web video generation; omit model to use the default Hydrogen route."
+    return f"Model {model!r} is not supported for Web video generation; omit model to use the default Helium route."
 
 
 MODEL_MEMBERSHIP_VERIFICATION = "model_membership_unavailable"
