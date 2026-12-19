@@ -499,6 +499,13 @@ class ClientManager:
             manager = get_cookie_manager()
             cached_sig = _verified_browser_session_cache_signature()
             cached = _load_verified_browser_session_cache()
+            used_stale_helper_cache = False
+            if cached is None and (cached_sig is None or cached_sig != self._rejected_stale_cache_sig):
+                from .services.browser_cookie_refresh import _installed_on_demand_helper
+
+                if _installed_on_demand_helper():
+                    cached = _load_verified_browser_session_cache(allow_stale=True)
+                    used_stale_helper_cache = cached is not None
             if cached is not None and (cached_sig is None or cached_sig != self._rejected_stale_cache_sig):
                 cached_cookies, cached_source = cached
                 cached_psid = cached_cookies["__Secure-1PSID"]
@@ -514,7 +521,13 @@ class ClientManager:
                         os.environ.pop("GEMINI_PSIDTS", None)
                     self.browser_auth_reason = None
                     self._loaded_cache_sig = cached_sig
-                    logger.info("Browser cookie loaded from verified session cache source=%s", cached_source)
+                    if used_stale_helper_cache:
+                        logger.info(
+                            "Browser cookie loaded from cached verified session (on-demand helper active) source=%s",
+                            cached_source,
+                        )
+                    else:
+                        logger.info("Browser cookie loaded from verified session cache source=%s", cached_source)
                     return
             try:
                 discovery = manager.discover_browser_cookies(**_configured_browser_profile())

@@ -53,7 +53,10 @@ class StreamTextAccumulator:
         if delta:
             piece = self._consume_explicit_delta(delta, full_text)
         elif full_text:
-            piece = self._consume_unlabelled_text(full_text)
+            piece = self._consume_unlabelled_text(
+                full_text,
+                is_cumulative=bool(getattr(response, "is_cumulative", False)),
+            )
         else:
             piece = ""
 
@@ -79,12 +82,15 @@ class StreamTextAccumulator:
         self._observe(StreamChunkSemantics.DELTA)
         return delta
 
-    def _consume_unlabelled_text(self, value: str) -> str:
+    def _consume_unlabelled_text(self, value: str, *, is_cumulative: bool = False) -> str:
         if not self._text:
             self._observe(StreamChunkSemantics.CUMULATIVE)
             self._last_cumulative = value
             return value
         baseline = self._last_cumulative or self._text
+        if value == baseline:
+            self._observe(StreamChunkSemantics.CUMULATIVE)
+            return ""
         if value.startswith(baseline):
             self._observe(StreamChunkSemantics.CUMULATIVE)
             self._last_cumulative = value
@@ -102,6 +108,14 @@ class StreamTextAccumulator:
                 self._observe(StreamChunkSemantics.CUMULATIVE)
                 self._last_cumulative = value
                 return value[lcp:]
+
+        if is_cumulative:
+            # Cumulative transports (e.g. /v1/processSession) replace the full buffer on
+            # upstream error/revision frames; never flip to DELTA mode, or subsequent
+            # identical frames would concatenate the same replacement text N times.
+            self._observe(StreamChunkSemantics.CUMULATIVE)
+            self._last_cumulative = value
+            return value
 
         self._last_cumulative = ""
         self._observe(StreamChunkSemantics.DELTA)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.24 (2026-12-19)
+
+- Prevent cumulative `/v1/processSession` streams from flipping `StreamTextAccumulator` into `DELTA` mode on full-buffer upstream error replacements (`ProcessSessionChunk.is_cumulative=True`), deduplicate unchanged non-final frames in `stream_process_session()` and repeated failure parts in `_extract_candidate()`, and recognize repeated upstream failure phrases (including `"I seem to be encountering an error. Can I try something else for you?"` × N) in `constants.is_generation_failure_reply()`.
+- Eliminate spurious `Browser Cookie file access denied` warnings on gateway boot when an on-demand macOS cookie helper (`Gemini Web Studio.app --once`) is installed and a valid cached verified session (`.cli_browser_session.json`) is already present (`ClientManager.ensure_browser_cookie()`).
+
 ## 0.1.23 (2026-12-19)
 
 - Update `browser_cookie_refresh._installed_on_demand_helper()` to recognize signed `Gemini Web Studio.app` headless `--once` LaunchAgent targets (`[.../Contents/MacOS/GeminiWebStudio, "--once"]` or `/usr/bin/open -n -g -W .../Gemini Web Studio.app --args --once`, in `~/Applications` or `/Applications`) first, while preserving legacy `Gemini Cookie Refresh.app` fallback for non-Studio hosts.

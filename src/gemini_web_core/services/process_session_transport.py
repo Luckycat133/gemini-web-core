@@ -25,7 +25,11 @@ import weakref
 
 from gemini_webapi.utils.upload_file import upload_file as _sdk_upload_file
 
-from ..constants import resolve_thinking_level_id, resolve_thinking_mode_id
+from ..constants import (
+    is_generation_failure_reply,
+    resolve_thinking_level_id,
+    resolve_thinking_mode_id,
+)
 from ..infrastructure.rpc_contracts import process_session_file_attachment
 from .cleanup_scope import observe_upstream_identity
 from .resilience import parse_retry_after_seconds
@@ -363,6 +367,12 @@ def _extract_candidate(cand_bytes: bytes) -> tuple[str | None, str, str]:
             for outer_fn, outer_wt, outer_val in iter_pb_fields(bytes(val)):
                 if outer_fn == 1 and outer_wt == 2 and isinstance(outer_val, (bytes, bytearray)):
                     thoughts.extend(_decode_sub_strings(bytes(outer_val)))
+    if len(texts) > 1 and all(is_generation_failure_reply(part) for part in texts if part.strip()):
+        deduped: list[str] = []
+        for part in texts:
+            if not deduped or part.strip() != deduped[-1].strip():
+                deduped.append(part)
+        texts = deduped
     return rcid, "".join(texts), "".join(thoughts)
 
 
@@ -661,6 +671,7 @@ class ProcessSessionChunk:
     rcid: str | None = None
     continuation_token: str | None = None
     is_final: bool = False
+    is_cumulative: bool = True
     images: list[Any] = field(default_factory=list)
 
     @property
@@ -869,6 +880,7 @@ async def stream_process_session(
     best_thoughts = ""
     identity_reported = False
     server_cid_observed = False
+    emitted_any_chunk = False
 
     queue: asyncio.Queue[ProcessSessionChunk | BaseException | None] = asyncio.Queue()
     prompt_submitted = False
@@ -1115,7 +1127,7 @@ async def stream_process_session(
 
             async def _reader() -> None:
                 nonlocal last_seq, cid, r_id, rcid, cont_token, best_text, best_thoughts, identity_reported, terminal_observed
-                nonlocal server_cid_observed
+                nonlocal server_cid_observed, emitted_any_chunk
                 nonlocal sid_failure, channel_valid, recovered_cid, recovered_rid, recovered_rcid, recovery_identity_confirmed, early_auth_error
                 poll_failures = 0
                 recovery_attempted = False
@@ -1405,10 +1417,15 @@ async def stream_process_session(
                                                 if frame.text or frame.thoughts or frame.has_status_update or frame.is_final_candidate or frame.continuation_token:
                                                     noop_streak = 0
                                                     noop_started = None
-                                                emit = bool(frame.text or frame.thoughts or frame.is_final_candidate or frame.continuation_token)
+                                                emit = (
+                                                    prior_content != (best_text, best_thoughts)
+                                                    or bool(frame.continuation_token)
+                                                    or (frame.is_final_candidate and not emitted_any_chunk)
+                                                )
                                                 if recovered_cid is not None:
                                                     emit = prior_content != (best_text, best_thoughts) or bool(frame.continuation_token)
                                                 if emit:
+                                                    emitted_any_chunk = True
                                                     chunk = ProcessSessionChunk(
                                                         text=best_text,
                                                         thoughts=best_thoughts,

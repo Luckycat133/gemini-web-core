@@ -47,10 +47,17 @@ GEMINI_GENERIC_FAILURE_REPLY = (
 _GEMINI_GENERATION_FAILURE_REPLIES = frozenset({
     GEMINI_GENERIC_FAILURE_REPLY,
     "I encountered an error doing what you asked. Could you try again?",
+    "I seem to be encountering an error. Can I try something else for you?",
     "Sorry, something went wrong. Please try your request again.",
     "我只是一个文本 AI，在这方面没法帮到你。",
     "由于程序代码的局限，我无法提供这方面的帮助。",
 })
+_REPEATED_GENERATION_FAILURE_RE = re.compile(
+    r"\A(?:\s*(?:"
+    + "|".join(re.escape(phrase) for phrase in sorted(_GEMINI_GENERATION_FAILURE_REPLIES, key=len, reverse=True))
+    + r")\s*)+\Z",
+    re.IGNORECASE,
+)
 _MUSIC_TOOL_UNAVAILABLE = re.compile(
     r"\A(?:I (?:can['’]t|cannot) (?:directly )?(?:generate|render|output|create)"
     r"(?: or (?:output|render|stream))? (?:an? |the )?(?:playable )?(?:audio|music|sound) "
@@ -211,9 +218,17 @@ def is_media_generation_error_reply(text: object) -> bool:
 
 
 def is_generation_failure_reply(text: object) -> bool:
-    """Recognize the full observed Gemini failure notice, including browser whitespace."""
-    return (isinstance(text, str) and " ".join(text.split()) in _GEMINI_GENERATION_FAILURE_REPLIES
-            or is_media_generation_error_reply(text))
+    """Recognize the full observed Gemini failure notice (including repeated frames and browser whitespace)."""
+    if not isinstance(text, str):
+        return False
+    normalized = " ".join(text.split())
+    if not normalized:
+        return False
+    return (
+        normalized in _GEMINI_GENERATION_FAILURE_REPLIES
+        or bool(_REPEATED_GENERATION_FAILURE_RE.match(normalized))
+        or is_media_generation_error_reply(text)
+    )
 
 
 def is_research_refusal_reply(text: object) -> bool:
