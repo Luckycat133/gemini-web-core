@@ -68,27 +68,19 @@ from .thinking_request_options import (
     _video_format,
     _video_generation,
     _web_request,
+    gem_mutation_scope,
+    inject_thinking_level,
     inject_web_request_options,
+    mutation_scope,
 )
 
 logger = logging.getLogger(__name__)
 
-
-
-
-
-
-
-
-@contextmanager
-
-
-
-
-@contextmanager
-
-
-@contextmanager
+__all__ = [
+    "gem_mutation_scope",
+    "inject_thinking_level",
+    "mutation_scope",
+]
 
 
 

@@ -7,10 +7,11 @@ import json
 import logging
 import math
 import os
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -24,6 +25,14 @@ _VERIFIED_BROWSER_SESSION_FILENAME = ".cli_browser_session.json"
 
 def _default_verified_browser_session_dir() -> Path:
     return Path.home() / ".local" / "state" / "gemini-web-mcp" / "cookies"
+
+def _resolve_verified_browser_session_cache_path() -> Optional[Path]:
+    cm_mod = sys.modules.get("gemini_web_core.client_manager")
+    fn = getattr(cm_mod, "_verified_browser_session_cache_path", None) if cm_mod is not None else None
+    if callable(fn):
+        return fn()
+    return _verified_browser_session_cache_path()
+
 
 def _verified_browser_session_cache_path() -> Optional[Path]:
     """Return shared verified-browser-session cache path so CLI/MCP and gateway stay synced."""
@@ -47,7 +56,7 @@ def _proactive_browser_refresh_seconds() -> float:
     return max(0.0, parsed) if math.isfinite(parsed) else 2700.0
 
 def _verified_browser_session_cache_stat() -> Optional[tuple[int, int]]:
-    cache_path = _verified_browser_session_cache_path()
+    cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is None:
         return None
     try:
@@ -57,7 +66,7 @@ def _verified_browser_session_cache_stat() -> Optional[tuple[int, int]]:
     return (st.st_mtime_ns, st.st_size)
 
 def _verified_browser_session_cache_signature() -> Optional[str]:
-    cache_path = _verified_browser_session_cache_path()
+    cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is None:
         return None
     try:
@@ -69,7 +78,7 @@ def _verified_browser_session_cache_signature() -> Optional[str]:
     return hashlib.sha256(raw).hexdigest()
 
 def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Optional[tuple[Dict[str, str], str]]:
-    cache_path = _verified_browser_session_cache_path()
+    cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is None or not cache_path.is_file():
         return None
     try:
@@ -109,7 +118,7 @@ def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Option
 def _save_verified_browser_session_cache(
     cookies: Dict[str, str], source: str, *, guard: Callable[[], bool] | None = None,
 ) -> bool:
-    cache_path = _verified_browser_session_cache_path()
+    cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is None or not source.startswith("browser_") or not cookies.get("__Secure-1PSID"):
         return False
     temporary_path: Path | None = None
@@ -153,7 +162,7 @@ def _save_verified_browser_session_cache(
 
 def invalidate_verified_browser_session_cache() -> None:
     """Remove any cached verified browser session when cookies become unauthenticated."""
-    cache_path = _verified_browser_session_cache_path()
+    cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is not None:
         with suppress(OSError):
             cache_path.unlink()
@@ -199,6 +208,7 @@ def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_sessi
 
     os.environ["GEMINI_COOKIE_PATH"] = str(cache_dir)
 
+@contextmanager
 def isolated_worker_cookie_cache() -> Iterator[Path]:
     """Own a Web worker's SDK cache until its clients have been closed.
 

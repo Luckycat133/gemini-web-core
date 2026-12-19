@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 
 from .account_identity import account_key_scope
@@ -58,6 +59,7 @@ def _account_parameters(account: str | None) -> tuple[str | None, str | None]:
     keys = account_key_scope(account)
     return (keys[0], keys[-1]) if keys else (None, None)
 
+@dataclass(frozen=True)
 class OperationRecord:
     operation_id: str
     operation: str

@@ -12,7 +12,7 @@ import socket
 import threading
 import logging
 import time
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from typing import Optional, Any, Dict, TypedDict
 from urllib.parse import urlparse
 
@@ -25,6 +25,7 @@ from .browser_session_cache import (
     _verified_browser_session_cache_path,
     _verified_browser_session_cache_signature,
     _verified_browser_session_cache_stat,
+    isolated_worker_cookie_cache as isolated_worker_cookie_cache,
     prepare_browser_cookie_cache,
 )
 
@@ -128,9 +129,6 @@ def get_extra_cookies() -> Dict[str, str]:
 
 
 
-
-
-@contextmanager
 
 
 class ClientInitializationResetError(RuntimeError):

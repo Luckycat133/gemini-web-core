@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from contextvars import ContextVar
+from contextlib import contextmanager
+from dataclasses import dataclass
+import sys
 import logging
 from typing import Any, Callable, Iterator
 
@@ -27,6 +30,7 @@ from .services.model_policy import (
 
 logger = logging.getLogger(__name__)
 
+@dataclass(frozen=True)
 class WebRequestOptions:
     """Gemini Web fields that are not exposed by gemini-webapi yet."""
 
@@ -57,6 +61,7 @@ class WebRequestOptions:
     notebooks: tuple[tuple[str, str], ...] = ()
     apply_no_hang: bool = False
 
+@dataclass
 class _MediaReadback:
     active: bool = True
     rate_limit: Exception | None = None
@@ -110,10 +115,13 @@ _mutation_dispatch_owner: ContextVar[tuple[str, Callable[[], str | None]] | None
 
 _no_hang_enabled: ContextVar[bool] = ContextVar("gemini_no_hang_enabled", default=False)
 
+@contextmanager
 def mutation_scope(*, owner: str | None = None,
                    account_key_provider: Callable[[], str | None] | None = None) -> Iterator[None]:
     """Keep a single account and disable SDK retries during a mutation."""
-    provider = account_key_provider or current_account_key
+    tc_mod = sys.modules.get("gemini_web_core.thinking_client")
+    default_provider = getattr(tc_mod, "current_account_key", current_account_key) if tc_mod is not None else current_account_key
+    provider = account_key_provider or default_provider
     bound = owner or provider()
     if not bound or provider() != bound:
         raise PermissionError("Gemini account changed or is unavailable.")
@@ -125,6 +133,7 @@ def mutation_scope(*, owner: str | None = None,
 
 gem_mutation_scope = mutation_scope
 
+@contextmanager
 def _media_readback_scope() -> Iterator[None]:
     """Let the media observer handle retries and surface rate limits hidden by SDK parsers."""
     readback = _MediaReadback()
@@ -137,6 +146,7 @@ def _media_readback_scope() -> Iterator[None]:
         readback.active = False
         _media_readback.reset(token)
 
+@contextmanager
 def strict_session_recovery_scope() -> Iterator[None]:
     """Leave incomplete session streams to identity-bound application recovery."""
     token = _strict_session_recovery.set(True)

@@ -9,7 +9,6 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
 
 from .account_identity import account_matches, current_account_key, omni_video_api_key, omni_video_owner
@@ -37,13 +36,6 @@ from .operation_schema import (
 
 # Legacy workers could clear the bit after exhausting read-back. An owned Web
 # conversation still needs protection until there is durable outcome evidence.
-
-
-
-
-@dataclass(frozen=True)
-
-
 
 
 

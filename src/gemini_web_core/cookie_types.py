@@ -9,7 +9,8 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import field
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, Iterator, Optional
 
@@ -67,6 +68,7 @@ def _browser_cookie_timeout_seconds(value: Optional[float] = None) -> float:
         timeout = 15.0
     return min(max(timeout, 0.01), 120.0)
 
+@contextmanager
 def _bounded_macos_keychain_reader(browser_cookie3: object, timeout_seconds: float) -> Iterator[None]:
     """Bound browser-cookie3's unbounded macOS ``security`` subprocess call."""
     original_reader = getattr(browser_cookie3, "_get_osx_keychain_password", None)
@@ -128,6 +130,7 @@ class CookieStatus(Enum):
     UNKNOWN = "unknown"
     REFRESHING = "refreshing"
 
+@dataclass
 class CookieData:
     """Cookie 数据结构"""
     psid: str
@@ -138,6 +141,7 @@ class CookieData:
     status: CookieStatus = CookieStatus.UNKNOWN
     source: str = "manual"  # manual, browser, refresh
 
+@dataclass(frozen=True)
 class BrowserCookieDiscovery:
     """Credentials for a verified browser session or a safe reason discovery failed."""
 
