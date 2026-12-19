@@ -38,20 +38,48 @@ class VerifiedBrowserRefresh:
     signature: str
 
 
+def _studio_app_candidates(home: Path) -> tuple[Path, ...]:
+    return (
+        home / "Applications/Gemini Web Studio.app",
+        Path("/Applications/Gemini Web Studio.app"),
+    )
+
+
+def _matches_on_demand_helper(program_args: object, *, home: Path) -> bool:
+    if not isinstance(program_args, list) or not all(isinstance(item, str) for item in program_args):
+        return False
+    # Prefer signed Gemini Web Studio.app headless --once mode (direct binary or open -n -g -W).
+    for studio_app in _studio_app_candidates(home):
+        studio_bin = studio_app / "Contents/MacOS/GeminiWebStudio"
+        if studio_bin.is_file() and program_args == [str(studio_bin), "--once"]:
+            return True
+        if studio_app.is_dir() and program_args == [
+            "/usr/bin/open", "-n", "-g", "-W", str(studio_app), "--args", "--once",
+        ]:
+            return True
+    # Legacy fallback for non-Studio hosts still using standalone Gemini Cookie Refresh.app.
+    legacy_app = home / "Applications/Gemini Cookie Refresh.app"
+    return bool(
+        legacy_app.is_dir()
+        and program_args == ["/usr/bin/open", "-g", "-W", str(legacy_app), "--args", "--once"]
+    )
+
+
 def _installed_on_demand_helper() -> bool:
     if (sys.platform != "darwin" or not _ALLOW_REFRESH.get()
             or os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1"):
         return False
-    app = Path.home() / "Applications/Gemini Cookie Refresh.app"
-    agent = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
+    home = Path.home()
+    agent = home / "Library/LaunchAgents" / f"{LABEL}.plist"
     try:
         settings = plistlib.loads(agent.read_bytes())
     except (OSError, ValueError, plistlib.InvalidFileException):
         return False
     return bool(
-        app.is_dir() and settings.get("Label") == LABEL
-        and settings.get("ProgramArguments") == ["/usr/bin/open", "-g", "-W", str(app), "--args", "--once"]
-        and not settings.get("KeepAlive") and not settings.get("StartInterval")
+        settings.get("Label") == LABEL
+        and _matches_on_demand_helper(settings.get("ProgramArguments"), home=home)
+        and not settings.get("KeepAlive")
+        and not settings.get("StartInterval")
     )
 
 

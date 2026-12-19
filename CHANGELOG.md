@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.23 (2026-12-19)
+
+- Update `browser_cookie_refresh._installed_on_demand_helper()` to recognize signed `Gemini Web Studio.app` headless `--once` LaunchAgent targets (`[.../Contents/MacOS/GeminiWebStudio, "--once"]` or `/usr/bin/open -n -g -W .../Gemini Web Studio.app --args --once`, in `~/Applications` or `/Applications`) first, while preserving legacy `Gemini Cookie Refresh.app` fallback for non-Studio hosts.
+
 ## 0.1.22 (2026-12-19)
 
 - Adapt `gemini-web-core` to Gemini 4 Helium (`gemini-4-helium` / `gemini-氦`, `56fdd199312815e2`, `thinking_mode_id: 1`), replacing Hydrogen in-place as the default selector while keeping `hydrogen` / `gemini-4-hydrogen` / `氢` migrated and aliased for backwards compatibility.
