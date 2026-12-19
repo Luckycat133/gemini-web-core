@@ -92,3 +92,17 @@ def test_installed_on_demand_helper_preserves_legacy_cookie_refresh_app_fallback
     # Removing legacy app invalidates legacy plist cleanly
     legacy_app.rmdir()
     assert bcr._installed_on_demand_helper() is False
+
+
+def test_matches_on_demand_helper_checks_system_legacy_app(monkeypatch, tmp_path):
+    system_legacy = Path("/Applications/Gemini Cookie Refresh.app")
+    orig_is_dir = Path.is_dir
+
+    def fake_is_dir(self: Path) -> bool:
+        if self == system_legacy:
+            return True
+        return orig_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", fake_is_dir)
+    program_args = ["/usr/bin/open", "-g", "-W", str(system_legacy), "--args", "--once"]
+    assert bcr._matches_on_demand_helper(program_args, home=tmp_path) is True

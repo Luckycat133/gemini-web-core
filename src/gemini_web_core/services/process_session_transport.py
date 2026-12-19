@@ -367,11 +367,13 @@ def _extract_candidate(cand_bytes: bytes) -> tuple[str | None, str, str]:
             for outer_fn, outer_wt, outer_val in iter_pb_fields(bytes(val)):
                 if outer_fn == 1 and outer_wt == 2 and isinstance(outer_val, (bytes, bytearray)):
                     thoughts.extend(_decode_sub_strings(bytes(outer_val)))
-    if len(texts) > 1 and all(is_generation_failure_reply(part) for part in texts if part.strip()):
+    non_empty_texts = [part for part in texts if part.strip()]
+    if len(non_empty_texts) > 1 and all(is_generation_failure_reply(part) for part in non_empty_texts):
         deduped: list[str] = []
-        for part in texts:
-            if not deduped or part.strip() != deduped[-1].strip():
-                deduped.append(part)
+        for part in non_empty_texts:
+            normalized = part.strip()
+            if not deduped or normalized != deduped[-1].strip():
+                deduped.append(normalized)
         texts = deduped
     return rcid, "".join(texts), "".join(thoughts)
 

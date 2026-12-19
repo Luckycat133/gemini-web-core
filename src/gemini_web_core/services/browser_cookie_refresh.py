@@ -45,6 +45,13 @@ def _studio_app_candidates(home: Path) -> tuple[Path, ...]:
     )
 
 
+def _legacy_app_candidates(home: Path) -> tuple[Path, ...]:
+    return (
+        home / "Applications/Gemini Cookie Refresh.app",
+        Path("/Applications/Gemini Cookie Refresh.app"),
+    )
+
+
 def _matches_on_demand_helper(program_args: object, *, home: Path) -> bool:
     if not isinstance(program_args, list) or not all(isinstance(item, str) for item in program_args):
         return False
@@ -58,11 +65,12 @@ def _matches_on_demand_helper(program_args: object, *, home: Path) -> bool:
         ]:
             return True
     # Legacy fallback for non-Studio hosts still using standalone Gemini Cookie Refresh.app.
-    legacy_app = home / "Applications/Gemini Cookie Refresh.app"
-    return bool(
-        legacy_app.is_dir()
-        and program_args == ["/usr/bin/open", "-g", "-W", str(legacy_app), "--args", "--once"]
-    )
+    for legacy_app in _legacy_app_candidates(home):
+        if legacy_app.is_dir() and program_args == [
+            "/usr/bin/open", "-g", "-W", str(legacy_app), "--args", "--once",
+        ]:
+            return True
+    return False
 
 
 def _installed_on_demand_helper() -> bool:
