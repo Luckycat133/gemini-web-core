@@ -510,30 +510,6 @@ class RFBClient:
 
 # ------------------------------------------------------------------ helpers
 
-def _blit_bgrx(
-    buf: bytearray,
-    stride_px: int,
-    x: int,
-    y: int,
-    w: int,
-    h: int,
-    raw: bytes,
-) -> None:
-    """Copy a BGRX raw rectangle into an RGB buffer at ``(x, y)``."""
-    mv = memoryview(raw)
-    row_size = w * 4
-    for row in range(h):
-        src_off = row * row_size
-        dst_row = y + row
-        dst_base = (dst_row * stride_px + x) * 3
-        for col in range(w):
-            s = src_off + col * 4
-            d = dst_base + col * 3
-            buf[d] = mv[s + 2]     # R
-            buf[d + 1] = mv[s + 1]  # G
-            buf[d + 2] = mv[s]     # B
-
-
 def _subtract_rect(
     uncovered: list[tuple[int, int, int, int]],
     rect: tuple[int, int, int, int],

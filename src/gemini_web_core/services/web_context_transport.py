@@ -1,10 +1,9 @@
 """Fresh, compact NotebookLM and Task metadata over observed Web contracts."""
 
-import json
 from typing import Any, cast
 
 from ..domain.web_tasks import TaskMetadataField
-from ..infrastructure.rpc_contracts import execute_contract, execute_graphql_read, get_contract
+from ..infrastructure.rpc_contracts import execute_contract, get_contract
 from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
 from .deadlines import await_before_deadline
 
@@ -32,26 +31,6 @@ async def _batch(client: Any, key: str, **arguments: Any) -> Any:
     if key == 'tasks.get' and result.value is None:
         raise WebContextUnavailable('An empty Task reply is not verified absence.')
     return result.value
-
-
-async def fetch_notebooklm_metadata_graphql(client: Any) -> list[dict[str, Any]]:
-    """Read picker metadata only; no Notebook source or chat text is requested."""
-    async def read() -> list[dict[str, Any]]:
-        response = await execute_graphql_read(client, "notebooklm.picker")
-        if getattr(response, "status_code", None) != 200:
-            raise WebContextUnavailable("The Notebook picker HTTP response was not accepted.")
-        raw = getattr(response, "text", "") or ""
-        if raw.startswith(")]}'"):
-            raw = raw.split("\n", 1)[1] if "\n" in raw else ""
-        try:
-            body = json.loads(raw)
-        except (ValueError, TypeError):
-            raise WebContextUnavailable("The Notebook picker response was not JSON.") from None
-        parsed = parse_contract_body("notebooklm.picker", body)
-        if not parsed.ok:
-            raise WebContextUnavailable("The Notebook picker returned errors or an unknown shape.")
-        return cast(list[dict[str, Any]], parsed.value)
-    return cast(list[dict[str, Any]], await await_before_deadline(read(), timeout=30))
 
 
 async def fetch_notebooklm_metadata(client: Any) -> list[dict[str, Any]]:

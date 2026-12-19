@@ -12,10 +12,6 @@ from ..infrastructure.account_identity import current_account_key
 from ..services.deadlines import await_before_deadline
 
 
-def list_payload() -> str:
-    return "[]"
-
-
 def get_payload(*, skill_id: str) -> str:
     if not isinstance(skill_id, str) or not skill_id.strip() or len(skill_id) > 256:
         raise ValueError("Invalid Skill identity.")
