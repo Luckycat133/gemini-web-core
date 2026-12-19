@@ -259,7 +259,7 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
                     client.generate_content(
                         prompt=option["prompt"], model=approval_model, chat=client.start_chat(metadata=list(identity)), timeout=0,
                     ),
-                    timeout=_APPROVAL_DISPATCH_TIMEOUT_SECONDS,
+                    timeout=getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "_APPROVAL_DISPATCH_TIMEOUT_SECONDS", _APPROVAL_DISPATCH_TIMEOUT_SECONDS),
                 )
             except (asyncio.TimeoutError, TimeoutError):
                 pass
