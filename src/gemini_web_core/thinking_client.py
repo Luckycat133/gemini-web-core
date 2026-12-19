@@ -72,6 +72,11 @@ from .thinking_request_options import (
     inject_thinking_level,
     inject_web_request_options,
     mutation_scope,
+    _MediaReadback as _MediaReadback,
+    _apply_no_hang_slots as _apply_no_hang_slots,
+    _encode_learning_goa as _encode_learning_goa,
+    _encode_learning_x9b as _encode_learning_x9b,
+    strict_session_recovery_scope as strict_session_recovery_scope,
 )
 
 logger = logging.getLogger(__name__)
