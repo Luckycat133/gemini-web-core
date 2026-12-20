@@ -46,15 +46,19 @@ class CleanupStore:
         return db.execute(query, parameters).fetchall()
 
     @staticmethod
-    def _preferred_row(rows: list[sqlite3.Row]) -> sqlite3.Row | None:
+    def _preferred_row(rows: list[sqlite3.Row], *, now: float | None = None) -> sqlite3.Row | None:
         # Conflicting aliases never authorize a new deletion. Preserve the most
         # conservative real row for reads; mutations separately reject ambiguity.
+        if not rows:
+            return None
+        current_time = time.time() if now is None else now
+
         def priority(row: sqlite3.Row) -> tuple[int, str]:
             state = row["state"]
-            leased = row["lease_token"] and (row["lease_until"] or 0) > time.time()
+            leased = row["lease_token"] and (row["lease_until"] or 0) > current_time
             return (0 if state == "retained" else 1 if leased else 2 if state == "completed" else 3, row["account_key"])
 
-        return min(rows, key=priority) if rows else None
+        return min(rows, key=priority)
 
     @classmethod
     def _resolve_account(

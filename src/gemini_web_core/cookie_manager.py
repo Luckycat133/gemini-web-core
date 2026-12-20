@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import stat
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -15,6 +14,11 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
 
+from .infrastructure.secure_fs import (
+    ensure_private_dir as _ensure_private_dir,
+    reject_symlink as _reject_symlink,
+    write_atomic_private_bytes as _write_atomic_private_bytes,
+)
 from .sdk_auth_logging import suppress_sdk_auth_logs
 
 from .cookie_types import (
@@ -261,49 +265,19 @@ class CookieManager:
     def write_cookies_file(path: Path | str, payload: Dict[str, Any]) -> Path:
         """Atomically persist cookie data with 0o700 dir and 0o600 file permissions."""
         target = Path(path).expanduser()
-        if target.is_symlink():
+        if _reject_symlink(target):
             raise OSError(f"Refusing symlink target: {target.name}")
         parent = target.parent
         if _has_symlink_ancestor(parent):
             raise OSError(f"Refusing symlink ancestor directory: {parent.name}")
-        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if _has_symlink_ancestor(parent):
-            raise OSError(f"Refusing symlink ancestor directory: {parent.name}")
-        try:
-            os.chmod(parent, 0o700)
-        except OSError:
-            pass
-        if parent.is_symlink():
+        if not _ensure_private_dir(parent, mode=0o700):
+            raise OSError(f"Unable to prepare private directory: {parent.name}")
+        if _reject_symlink(parent):
             raise OSError(f"Refusing symlink parent directory: {parent.name}")
-
-        fd, tmp_name = tempfile.mkstemp(prefix=".cookies-", suffix=".tmp", dir=str(parent))
-        tmp_path = Path(tmp_name)
-        try:
-            if stat.S_ISREG(os.fstat(fd).st_mode):
-                os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
-            serialized = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-            view = memoryview(serialized)
-            written = 0
-            while written < len(serialized):
-                written += os.write(fd, view[written:])
-            os.fsync(fd)
-            os.close(fd)
-            fd = -1
-            if target.is_symlink() or _has_symlink_ancestor(parent):
-                raise OSError(f"Refusing symlink target: {target.name}")
-            os.replace(tmp_path, target)
-            return target
-        except Exception:
-            if fd >= 0:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
+        serialized = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+        if not _write_atomic_private_bytes(target, serialized, mode=stat.S_IRUSR | stat.S_IWUSR):
+            raise OSError(f"Failed to atomically write cookies file: {target.name}")
+        return target
 
     @staticmethod
     def load_cookies_file(path: Path | str) -> Dict[str, Any]:

@@ -67,8 +67,8 @@ def _proactive_browser_refresh_seconds() -> float:
         return 2700.0
     return max(0.0, parsed) if math.isfinite(parsed) else 2700.0
 
-def _enforce_dir_mode(path: Path, mode: int = 0o700) -> None:
-    _ensure_private_dir(path, mode=mode)
+def _enforce_dir_mode(path: Path, mode: int = 0o700) -> bool:
+    return _ensure_private_dir(path, mode=mode)
 
 
 def _read_regular_file_bounded(path: Path, *, max_bytes: int = _MAX_CACHE_BYTES) -> Optional[bytes]:
@@ -240,11 +240,10 @@ def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_sessi
                     logger.debug("无法删除 Gemini WebAPI cookie cache error_type=%s", type(e).__name__)
         return
 
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        cache_dir.chmod(0o700)
-    except OSError:
-        pass
+    if not _enforce_dir_mode(cache_dir, 0o700):
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        with suppress(OSError):
+            cache_dir.chmod(0o700)
 
     for cache_file in cache_dir.glob(".cached_cookies_*.json"):
         try:
