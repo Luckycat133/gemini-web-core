@@ -33,7 +33,7 @@ Because `gemini-web-core` and `gemini-auto-approver` are packaged independently,
 
 Core reuses `gemini-auto-approver` for Gemini.app button recognition, conversation identification, and native macOS Accessibility (`AX`) handling while retaining the Core Web protocol and a single scheduler. Run only one approval watcher instance—do not start a second watcher in parallel.
 
-By default, active Tasks target a two-second polling interval, including time spent scanning. Scans run one at a time with at least one second between them. Set `GEMINI_TASK_APPROVAL_POLL_SECONDS` to specify a longer pause. Idle scans and rate-limit backoff keep their existing delays.
+By default, active Tasks target a two-second polling interval (`GEMINI_TASK_APPROVAL_POLL_SECONDS`, minimum one-second gap between scans), including time spent scanning. Scans run one at a time with at least one second between them. Set `GEMINI_TASK_APPROVAL_POLL_SECONDS` to specify a longer pause. Idle scans and rate-limit backoff keep their existing delays.
 
 The watcher checks for a new turn or resumed Task after sending a Web approval. It can repeat the check twice without sending the approval again. The `approved` list excludes unverified Web actions and queued Mac checks. Local Mac cards are intercepted and kept strictly on the native Gemini.app path so they never fall back to Web Task replies, requesting the window title to verify the current conversation for scheduled Tasks.
 

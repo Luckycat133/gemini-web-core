@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Roll back `GEMINI_PSID` / `GEMINI_PSIDTS` environment updates on ownership race in `_refresh_verified_browser_cookies`.
+- Evict oldest entry instead of clearing the entire proxy health cache when capacity is reached.
+- Align CI dependency installation with `pyproject.toml` (`gemini-auto-approver>=0.1.2,<0.2`) and include `browser_session_cache.py` and `web_task_approval_actions.py` in mypy checks.
+- Document `GEMINI_TASK_APPROVAL_POLL_SECONDS` default in `README.md` and `README.zh-CN.md`.
+
 - Resolve `fetch_recent_task_turns` dynamically in `WebTaskApprovalWatcher.scan()` (`fe02ad6`).
 - Sync module lists, changelog, and facade helpers (`cdbd75a`).
 - Fix dynamic facade lookup helper `_facade_attr` in `web_task_approval_actions.py` and resolve patched Mac approval hook dynamically in watcher (`b7db772`).

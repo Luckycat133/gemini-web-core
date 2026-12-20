@@ -186,11 +186,23 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
         notify=False, expected_psid=bound_psid, guard=external_owner_current,
     ) or not owner_current():
         return False
+    previous_psid = os.environ.get("GEMINI_PSID")
+    previous_psidts = os.environ.get("GEMINI_PSIDTS")
     os.environ["GEMINI_PSID"] = bound_psid
     if cookies.get("__Secure-1PSIDTS"):
         os.environ["GEMINI_PSIDTS"] = cookies["__Secure-1PSIDTS"]
     else:
         os.environ.pop("GEMINI_PSIDTS", None)
+    if not owner_current():
+        if previous_psid is None:
+            os.environ.pop("GEMINI_PSID", None)
+        else:
+            os.environ["GEMINI_PSID"] = previous_psid
+        if previous_psidts is None:
+            os.environ.pop("GEMINI_PSIDTS", None)
+        else:
+            os.environ["GEMINI_PSIDTS"] = previous_psidts
+        return False
     return True
 
 

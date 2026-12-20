@@ -37,7 +37,8 @@ def get_configured_proxy_with_cache(
         except OSError:
             reachable = False
         if len(cache) >= 64:
-            cache.clear()
+            oldest_key = min(cache.items(), key=lambda item: item[1][1])[0]
+            cache.pop(oldest_key, None)
         cache[cache_key] = (reachable, now)
         if not reachable:
             logger.warning("Configured local Gemini proxy is not reachable; continuing without proxy")

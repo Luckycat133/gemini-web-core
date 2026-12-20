@@ -31,7 +31,7 @@ uv pip install -e ../gemini-auto-approver -e '.[dev]'
 
 Core 复用 `gemini-auto-approver` 处理 `Gemini.app` 按钮识别、对话匹配与原生 macOS Accessibility（`AX`）操作，同时保留 Core Web 协议与单调度器。同一时间请仅运行一个批准监听实例，切勿并行启动多个 watcher。
 
-- 活跃 Task 默认按约 2 秒间隔串行轮询（单次扫描间隔至少 1 秒）；可通过 `GEMINI_TASK_APPROVAL_POLL_SECONDS` 拉长间隔。
+- 活跃 Task 默认按约 2 秒间隔串行轮询（`GEMINI_TASK_APPROVAL_POLL_SECONDS`，单次扫描间隔至少 1 秒）；可通过 `GEMINI_TASK_APPROVAL_POLL_SECONDS` 拉长间隔。
 - 发送 Web 批准后会复核是否产生新回合或恢复执行（最多复查两次且不重复点击）；本地 Mac 卡片严格走原生 `Gemini.app` 路径，不回退到 Web Task 回复。
 - 设置 `GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true` 可在已验证的权限卡片上优先选择「在此对话中允许」，无匹配项时回退到单次允许，绝不将「始终允许」视为对话级授权。
 - 连续三次 Task 元数据拉取失败时，watcher 会用同一账号建立独立连接，不中断网关主客户端，并在账号切换或停止时释放。
