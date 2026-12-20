@@ -17,6 +17,14 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Dict, Optional
 
+from .infrastructure.secure_fs import (
+    ensure_private_dir as _ensure_private_dir,
+    has_symlink_ancestor as _has_symlink_ancestor,
+    open_regular_nofollow_read as _open_regular_nofollow_read,
+    read_bounded_regular_bytes as _read_bounded_regular_bytes,
+    reject_symlink as _reject_symlink,
+)
+
 logger = logging.getLogger("gemini_web_core.client_manager")
 
 _VERIFIED_BROWSER_SESSION_TTL_SECONDS = 900.0
@@ -26,17 +34,6 @@ _STALE_BROWSER_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60.0
 _VERIFIED_BROWSER_SESSION_FILENAME = ".cli_browser_session.json"
 
 _MAX_CACHE_BYTES = 4 * 1024 * 1024
-
-_SYSTEM_ROOTS = frozenset(
-    {
-        Path("/"),
-        Path("/tmp"),
-        Path("/var"),
-        Path("/private"),
-        Path("/private/tmp"),
-        Path("/private/var"),
-    }
-)
 
 def _default_verified_browser_session_dir() -> Path:
     return Path.home() / ".local" / "state" / "gemini-web-mcp" / "cookies"
@@ -70,70 +67,29 @@ def _proactive_browser_refresh_seconds() -> float:
         return 2700.0
     return max(0.0, parsed) if math.isfinite(parsed) else 2700.0
 
-def _reject_symlink(path: Path) -> bool:
-    try:
-        return path.is_symlink()
-    except OSError:
-        return True
-
-
-def _has_symlink_ancestor(path: Path) -> bool:
-    for parent in (path, *path.parents):
-        if parent in _SYSTEM_ROOTS:
-            break
-        if _reject_symlink(parent):
-            return True
-    return False
-
-
 def _enforce_dir_mode(path: Path, mode: int = 0o700) -> None:
-    if _has_symlink_ancestor(path):
-        return
-    with suppress(OSError):
-        path.chmod(mode)
+    _ensure_private_dir(path, mode=mode)
 
 
 def _read_regular_file_bounded(path: Path, *, max_bytes: int = _MAX_CACHE_BYTES) -> Optional[bytes]:
-    if _reject_symlink(path) or _has_symlink_ancestor(path.parent):
-        return None
-    fd = -1
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
-            return None
-        stream = os.fdopen(fd, "rb")
-        fd = -1
-        with stream:
-            data = stream.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            return None
-        return data
-    except OSError:
-        return None
-    finally:
-        if fd >= 0:
-            with suppress(OSError):
-                os.close(fd)
+    return _read_bounded_regular_bytes(path, max_bytes=max_bytes)
 
 
 def _verified_browser_session_cache_stat() -> Optional[tuple[int, int]]:
     cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is None or _reject_symlink(cache_path) or _has_symlink_ancestor(cache_path.parent):
         return None
-    fd = -1
+    fd = _open_regular_nofollow_read(cache_path)
+    if fd is None:
+        return None
     try:
-        fd = os.open(cache_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            return None
         return (st.st_mtime_ns, st.st_size)
     except OSError:
         return None
     finally:
-        if fd >= 0:
-            with suppress(OSError):
-                os.close(fd)
+        with suppress(OSError):
+            os.close(fd)
 
 
 def _verified_browser_session_cache_signature() -> Optional[str]:

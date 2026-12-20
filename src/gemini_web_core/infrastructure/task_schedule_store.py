@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
-import stat
 import time
 from contextlib import contextmanager
 from collections.abc import Iterator
@@ -12,29 +10,7 @@ from pathlib import Path
 
 from .account_identity import account_key_scope, account_matches, current_account_key
 from .operation_store import default_operation_db_path
-
-_SYSTEM_ROOTS = frozenset(
-    {
-        Path("/"),
-        Path("/tmp"),
-        Path("/var"),
-        Path("/private"),
-        Path("/private/tmp"),
-        Path("/private/var"),
-    }
-)
-
-
-def _has_symlink_ancestor(path: Path) -> bool:
-    for parent in (path, *path.parents):
-        if parent in _SYSTEM_ROOTS:
-            break
-        try:
-            if parent.is_symlink():
-                return True
-        except OSError:
-            return True
-    return False
+from .secure_fs import open_sqlite_regular_nofollow
 
 
 class TaskScheduleGuardStore:
@@ -57,32 +33,15 @@ class TaskScheduleGuardStore:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        if _has_symlink_ancestor(self.path.parent):
-            raise OSError(f"Refusing symlink ancestor directory: {self.path.parent.name}")
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if _has_symlink_ancestor(self.path.parent):
-            raise OSError(f"Refusing symlink ancestor directory: {self.path.parent.name}")
-        if self.path.is_symlink():
-            raise OSError(f"Refusing symlink target: {self.path.name}")
-        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(self.path, flags, 0o600)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise OSError(f"Not a regular file: {self.path.name}")
-            os.fchmod(fd, 0o600)
-        finally:
-            os.close(fd)
-        if self.path.is_symlink() or _has_symlink_ancestor(self.path.parent):
-            raise OSError(f"Refusing symlink target: {self.path.name}")
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            db.execute("""CREATE TABLE IF NOT EXISTS task_schedule_guards (
-                account_key TEXT NOT NULL, schedule_id TEXT NOT NULL, chat_id TEXT NOT NULL,
-                observed_at REAL NOT NULL, PRIMARY KEY(account_key,schedule_id))""")
-            with db:
-                yield db
-        finally:
-            db.close()
+        with open_sqlite_regular_nofollow(self.path, timeout=10) as db:
+            try:
+                db.execute("""CREATE TABLE IF NOT EXISTS task_schedule_guards (
+                    account_key TEXT NOT NULL, schedule_id TEXT NOT NULL, chat_id TEXT NOT NULL,
+                    observed_at REAL NOT NULL, PRIMARY KEY(account_key,schedule_id))""")
+                with db:
+                    yield db
+            finally:
+                pass
 
     def replace_chat(self, account_key: str, chat_id: str, schedule_ids: list[str]) -> None:
         owner, scope = self._current_scope(account_key)
