@@ -70,11 +70,13 @@ def _facade_attr(name: str, fallback: Any) -> Any:
 
 
 def _mac_app_ax_lock() -> asyncio.Lock:
-    loop_id = id(asyncio.get_running_loop())
+    loop = asyncio.get_running_loop()
+    loop_id = id(loop)
     lock = _MAC_APP_AX_LOCKS.get(loop_id)
     if lock is None:
-        if len(_MAC_APP_AX_LOCKS) > 16:
-            _MAC_APP_AX_LOCKS.clear()
+        stale = [k for k, existing in _MAC_APP_AX_LOCKS.items() if getattr(existing, "_loop", None) is not None and existing._loop.is_closed()]
+        for k in stale:
+            _MAC_APP_AX_LOCKS.pop(k, None)
         lock = asyncio.Lock()
         _MAC_APP_AX_LOCKS[loop_id] = lock
     return lock
@@ -122,6 +124,7 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
         try:
             native_res = await asyncio.wait_for(asyncio.to_thread(native_fn, tool, payload), timeout=timeout)
         except (asyncio.TimeoutError, TimeoutError):
+            logger.debug("Native AX tool timed out tool=%s timeout=%.1fs", tool, timeout)
             native_res = None
         if isinstance(native_res, dict):
             if tool == "list_windows" and not native_res.get("windows") and pref == "auto" and cua_bin_fn():

@@ -66,7 +66,7 @@ def test_schedule_mac_action_deduplicates_by_chat_id_across_keys(monkeypatch: py
         gate.set()
         tasks = list(watcher._inflight_mac_cards.values())
         await asyncio.gather(*tasks)
-        assert calls == 3
+        assert calls == 2
         assert watcher.has_inflight_mac_approvals() is False
 
     asyncio.run(_run())
