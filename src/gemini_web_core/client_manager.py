@@ -8,14 +8,13 @@ import inspect
 import json
 import math
 import os
+import socket  # noqa: F401 (monkeypatched by tests via client_manager.socket)
 import tempfile as tempfile
-import socket
 import threading
 import logging
 import time
 from contextlib import suppress
 from typing import Optional, Any, Dict, TypedDict
-from urllib.parse import urlparse
 
 from .sdk_auth_logging import suppress_sdk_auth_logs
 
@@ -28,6 +27,12 @@ from .browser_session_cache import (
     _verified_browser_session_cache_stat,
     isolated_worker_cookie_cache as isolated_worker_cookie_cache,
     prepare_browser_cookie_cache,
+)
+from .client_manager_health import (
+    auth_status_snapshot_for_manager,
+    get_configured_proxy_with_cache,
+    maybe_schedule_proactive_browser_refresh,
+    run_proactive_browser_refresh,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,32 +63,7 @@ _PROXY_PROBE_TTL_SECONDS = 10.0
 
 def get_configured_proxy() -> Optional[str]:
     """Return a usable proxy, ignoring stale local proxy endpoints."""
-    proxy = os.environ.get("GEMINI_PROXY", "").strip()
-    if not proxy:
-        return None
-
-    parsed = urlparse(proxy if "://" in proxy else f"http://{proxy}")
-    host = parsed.hostname
-    port = parsed.port
-    if host in {"127.0.0.1", "localhost", "::1"} and port:
-        cache_key = (host, int(port))
-        now = time.monotonic()
-        cached = _PROXY_PROBE_CACHE.get(cache_key)
-        if cached is not None and (now - cached[1]) < _PROXY_PROBE_TTL_SECONDS:
-            return proxy if cached[0] else None
-        reachable = True
-        try:
-            with socket.create_connection((host, port), timeout=0.25):
-                pass
-        except OSError:
-            reachable = False
-        if len(_PROXY_PROBE_CACHE) >= 64:
-            _PROXY_PROBE_CACHE.clear()
-        _PROXY_PROBE_CACHE[cache_key] = (reachable, now)
-        if not reachable:
-            logger.warning("Configured local Gemini proxy is not reachable; continuing without proxy")
-            return None
-    return proxy
+    return get_configured_proxy_with_cache(_PROXY_PROBE_CACHE, _PROXY_PROBE_TTL_SECONDS, logger)
 
 
 def get_default_chat_retention_seconds() -> int:
@@ -252,15 +232,7 @@ class ClientManager:
 
     def auth_status_snapshot(self) -> dict[str, Any]:
         """Return side-effect-free auth readiness state for /health diagnostics."""
-        with self._lock:
-            client = self._client
-            initialized = self._initialized
-        running = bool(client is not None and getattr(client, "_running", False))
-        if initialized and running and not _explicitly_unauthenticated(client):
-            return {"auth_status": "ready", "auth_reason": None}
-        if self.browser_auth_reason:
-            return {"auth_status": "expired", "auth_reason": self.browser_auth_reason}
-        return {"auth_status": "uninitialized", "auth_reason": None}
+        return auth_status_snapshot_for_manager(self, _explicitly_unauthenticated)
 
     def _remember_rate_limit(self) -> None:
         self.browser_auth_reason = "BROWSER_COOKIE_RATE_LIMITED"
@@ -532,46 +504,19 @@ class ClientManager:
         self, loop: asyncio.AbstractEventLoop, disk_stat: Optional[tuple[int, int]],
     ) -> None:
         """Wake the macOS on-demand helper before __Secure-1PSIDTS silently expires under processSession-only traffic."""
-        if disk_stat is None or not COOKIE_MANAGER_AVAILABLE or not browser_cookie_auto_load_enabled():
-            return
-        max_age = _proactive_browser_refresh_seconds()
-        if max_age <= 0:
-            return
-        cache_age = time.time() - (disk_stat[0] / 1_000_000_000.0)
-        if cache_age < max_age:
-            return
-        now = time.monotonic()
-        if now < self._proactive_refresh_retry_at:
-            return
-        if self._proactive_refresh_task is not None and not self._proactive_refresh_task.done():
-            return
-        bound_psid = os.environ.get("GEMINI_PSID", "")
-        if not bound_psid:
-            return
-        try:
-            cookie_info = get_cookie_manager().get_cookie()
-            cookie_source = str(getattr(cookie_info, "source", "") or "")
-        except Exception:
-            cookie_source = ""
-        if not cookie_source.startswith(("browser_", "browser_worker")):
-            return
-        from .services.browser_cookie_refresh import _installed_on_demand_helper
-        if not _installed_on_demand_helper():
-            return
-        self._proactive_refresh_retry_at = now + 600.0
-        self._proactive_refresh_task = loop.create_task(
-            self._run_proactive_browser_refresh(bound_psid),
-            name="gemini-proactive-browser-refresh",
+        maybe_schedule_proactive_browser_refresh(
+            self,
+            loop,
+            disk_stat,
+            cookie_manager_available=COOKIE_MANAGER_AVAILABLE,
+            browser_cookie_auto_load_enabled=browser_cookie_auto_load_enabled,
+            proactive_refresh_seconds=_proactive_browser_refresh_seconds,
+            get_cookie_manager=get_cookie_manager,
+            logger=logger,
         )
 
     async def _run_proactive_browser_refresh(self, expected_psid: str) -> None:
-        from .services.browser_cookie_refresh import refresh_browser_cookies_on_demand
-        try:
-            refreshed = await refresh_browser_cookies_on_demand(expected_psid)
-            if refreshed is not None:
-                logger.info("Proactive browser cookie refresh completed source=%s", refreshed.source)
-        except Exception as error:
-            logger.debug("Proactive browser cookie refresh skipped error_type=%s", type(error).__name__)
+        await run_proactive_browser_refresh(expected_psid, logger=logger)
 
     async def _initialize_generation(self, client: Any, generation: int, *, restore_auth: bool = False) -> Any:
         """Initialize one client generation without publishing stale state."""

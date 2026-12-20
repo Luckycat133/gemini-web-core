@@ -49,14 +49,13 @@ def _assert_attachment_scope(
 ) -> None:
     if expected_session is not None and getattr(client, "_live_client", None) is not expected_session:
         raise ProcessSessionAttachmentScopeChanged("Chat session changed before dispatch.")
+    actual_hash = _client_psid_hash(client)
     if expected_account:
-        actual_hash = _client_psid_hash(client)
-        if actual_hash and actual_hash != expected_account:
+        if not actual_hash or actual_hash != expected_account:
             raise ProcessSessionAttachmentScopeChanged("Chat account changed before dispatch.")
     expected_env_hash = _expected_psid_hash()
     if expected_env_hash:
-        actual_hash = _client_psid_hash(client)
-        if actual_hash and actual_hash != expected_env_hash:
+        if not actual_hash or actual_hash != expected_env_hash:
             raise ProcessSessionAttachmentScopeChanged("Chat account changed before dispatch.")
 
 

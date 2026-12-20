@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from gemini_web_core.services import process_session_transport as ps
+from gemini_web_core.services.process_session_protocol import PS_CONTINUATION_PREFIX
 from gemini_web_core.services.streams import StreamTextAccumulator
 
 
@@ -879,5 +880,33 @@ def test_cleanup_store_schedule_deterministic_now_and_framing_exports(tmp_path, 
     store.schedule("acct_a", "chat_1", t0 + 500.0, "test", retain=True, now=t0 + 200.0)
     assert store.get("acct_a", "chat_1")["state"] == "retained"
 
-    assert process_session_framing.extract_process_session_continuation(["c_1", "", "", f"{ps.PS_CONTINUATION_PREFIX}tok_1"]) == ("c_1", "tok_1")
+    assert process_session_framing.extract_process_session_continuation(["c_1", "", "", f"{PS_CONTINUATION_PREFIX}tok_1"]) == ("c_1", "tok_1")
     assert process_session_dispatch.supports_process_session_files(SimpleNamespace(cookies={"__Secure-1PSID": "x"}))
+
+
+def test_assert_attachment_scope_denies_mismatched_session_account_and_env(monkeypatch):
+    from gemini_web_core.services import process_session_dispatch
+
+    session_a = object()
+    session_b = object()
+    acct_a = hashlib.sha256(b"acct-a").hexdigest()
+    acct_b = hashlib.sha256(b"acct-b").hexdigest()
+    client = SimpleNamespace(_live_client=session_a, cookies={"__Secure-1PSID": "acct-a"})
+
+    # Session mismatch
+    with pytest.raises(ps.ProcessSessionAttachmentScopeChanged, match="session"):
+        process_session_dispatch._assert_attachment_scope(client, expected_session=session_b)
+
+    # Account hash mismatch
+    with pytest.raises(ps.ProcessSessionAttachmentScopeChanged, match="account"):
+        process_session_dispatch._assert_attachment_scope(client, expected_account=acct_b, expected_session=session_a)
+
+    # Missing PSID hash when expected_account is set
+    missing_cookie_client = SimpleNamespace(_live_client=session_a, cookies={})
+    with pytest.raises(ps.ProcessSessionAttachmentScopeChanged, match="account"):
+        process_session_dispatch._assert_attachment_scope(missing_cookie_client, expected_account=acct_a)
+
+    # Env PSID mismatch
+    monkeypatch.setenv("GEMINI_PSID", "acct-b")
+    with pytest.raises(ps.ProcessSessionAttachmentScopeChanged, match="account"):
+        process_session_dispatch._assert_attachment_scope(client, expected_account=acct_a, expected_session=session_a)

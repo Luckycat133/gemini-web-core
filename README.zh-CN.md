@@ -11,7 +11,7 @@
 
 ## 安装
 
-`gemini-web-core` 依赖 `gemini-auto-approver>=0.1.1,<0.2`，请配合同源或匹配的 `.whl` 包安装：
+`gemini-web-core` 依赖 `gemini-auto-approver>=0.1.2,<0.2`，请配合同源或匹配的 `.whl` 包安装：
 
 ```bash
 uv pip install -e ../gemini-auto-approver -e '.[dev]'

@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping
 from typing import Any
 
+from curl_cffi.requests import Cookies
+
+from ..client_manager import get_configured_proxy
 from .process_session_protocol import (
     PS_CONTINUATION_PREFIX,
     _LANGUAGE_TAG_RE,
     _accept_language_header,
 )
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_PS_MODELS = frozenset({"auto", "helium", "neon", "carbon"})
 
@@ -101,9 +107,7 @@ def _resolve_model_id(client: Any, model: str | None) -> str:
 
 
 def _session_kwargs(client: Any, *, timeout: float | None = None) -> dict[str, Any]:
-    from collections.abc import Mapping
-    from curl_cffi.requests import Cookies
-    from ..client_manager import get_configured_proxy
+    from .. import client_manager
 
     kwargs: dict[str, Any] = {"impersonate": "chrome"}
     if isinstance(client, Mapping):
@@ -116,8 +120,10 @@ def _session_kwargs(client: Any, *, timeout: float | None = None) -> dict[str, A
         proxy = getattr(client, "proxy", None)
     if not proxy:
         try:
-            proxy = get_configured_proxy()
-        except Exception:
+            resolver = getattr(client_manager, "get_configured_proxy", get_configured_proxy)
+            proxy = resolver()
+        except Exception as exc:
+            logger.debug("Failed to resolve configured proxy for processSession: %s", exc)
             proxy = None
     if proxy:
         kwargs["proxy"] = proxy

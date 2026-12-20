@@ -116,9 +116,11 @@ _SHELL_CONFIG_TTL_SECONDS = 1800.0
 
 _SHELL_CONFIG_CACHE: dict[str, tuple[str, str | None, float]] = {}
 _API_KEY_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
-_MAX_CONSECUTIVE_POLL_FAILURES = 8
-_GET_STREAM_IDLE_TIMEOUT_SECONDS = 75.0
-_GET_STREAM_MAX_DURATION_SECONDS = 180.0
+from .process_session_wire import (  # noqa: E402
+    GET_STREAM_IDLE_TIMEOUT_SECONDS as _GET_STREAM_IDLE_TIMEOUT_SECONDS,
+    GET_STREAM_MAX_DURATION_SECONDS as _GET_STREAM_MAX_DURATION_SECONDS,
+    MAX_CONSECUTIVE_POLL_FAILURES as _MAX_CONSECUTIVE_POLL_FAILURES,
+)
 
 def _get_api_key_lock() -> asyncio.Lock:
     loop = asyncio.get_running_loop()

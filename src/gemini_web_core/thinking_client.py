@@ -10,10 +10,9 @@ import os
 import re
 from typing import Any, AsyncGenerator, Iterator
 
-import orjson
 from gemini_webapi import GeminiClient
 from gemini_webapi.client import ChatSession
-from gemini_webapi.constants import Endpoint, GRPC, Model, MODEL_HEADER_KEY
+from gemini_webapi.constants import Endpoint, GRPC, Model
 from gemini_webapi.exceptions import UsageLimitExceededError, TimeoutError as SDKTimeoutError
 from gemini_webapi.types import AvailableModel, GeneratedImage, ModelOutput
 
@@ -23,8 +22,6 @@ from .constants import (
     gemini_4_model_family, is_auto_model_name, is_generation_failure_reply,
     resolve_learning_mode_config,
     resolve_thinking_level_id,
-    resolve_thinking_mode_id,
-    supported_learning_modes,
 )
 from .domain.results import classify_exception
 from .infrastructure.rpc_contracts import (
@@ -32,16 +29,20 @@ from .infrastructure.rpc_contracts import (
 )
 from .infrastructure.rpc_parsers import (
     AnimatedGifArtifact,
-    extract_animated_gif_artifacts,
     extract_turn_animated_gifs_from_rpc,
-    parse_candidate_attribution_sources,
 )
-from .infrastructure.media_companions import MediaCompanionCatalog, parse_media_companions
+from .infrastructure.media_companions import parse_media_companions
 from .infrastructure.account_identity import current_account_key
 from .infrastructure.model_policy_store import ModelPolicyStore
 from .services.model_policy import (
     ModelPolicyError, ModelSelection, account_model_tier, current_model_policy,
     membership_restriction, model_policy_family,
+)
+from .thinking_client_options import (
+    apply_thinking_stream_headers,
+    build_web_request_options,
+    decode_candidate_payload,
+    resolve_media_companion_options,
 )
 
 from .thinking_request_options import (
@@ -574,177 +575,20 @@ class ThinkingLevelGeminiClient(GeminiClient):
 
     def _media_companion_options(self, options: WebRequestOptions) -> tuple[int, ...]:
         catalog = getattr(self, "_mcp_media_companions", None)
-        if not isinstance(catalog, MediaCompanionCatalog):
-            return ()
-        mode = 11 if options.video_generation else 14 if options.image_generation else 21
-        selected = list(catalog.default_option_ids(mode))
-        if mode == 14:
-            groups_14 = catalog.by_mode.get(14, ())
-            is_gif = (options.image_format or "").strip().lower() == "gif"
-            if is_gif:
-                if options.image_resolution:
-                    raise ModelPolicyError("Image resolution is not supported for GIF format.")
-                if options.image_aspect_ratio and options.image_aspect_ratio.strip() not in {"9:16", "16:9"}:
-                    raise ModelPolicyError("GIF image format only supports '9:16' or '16:9' aspect_ratio.")
-            formats = [group for group in groups_14 if group.id == 20 and group.available]
-            if formats:
-                wanted_id = 64 if is_gif else 65
-                img_choices = [choice for group in formats for choice in group.options if choice.id == wanted_id and choice.available]
-                if len(img_choices) == 1:
-                    selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
-                    selected.append(wanted_id)
-                elif wanted_id == 64:
-                    raise ModelPolicyError("GIF image format is unavailable in the current Web catalog.")
-            elif is_gif:
-                raise ModelPolicyError("GIF image format is unavailable in the current Web catalog.")
-            if is_gif:
-                # Live GetUserStatus option 64 disables groups 22/23 and non-9:16/16:9 ratios (61, 60, 62).
-                disabled_group_option_ids = {
-                    choice.id
-                    for group in groups_14
-                    if group.id in {22, 23}
-                    for choice in group.options
-                } | {61, 60, 62}
-                selected = [item for item in selected if item not in disabled_group_option_ids]
-            if options.image_aspect_ratio:
-                aspects = [group for group in groups_14 if group.id == 19 and group.available]
-                if len(aspects) == 1:
-                    group = aspects[0]
-                    target_ratio = options.image_aspect_ratio.strip()
-                    matches = [
-                        choice for choice in group.options
-                        if choice.available and (choice.title.strip() == target_ratio or target_ratio in choice.title)
-                    ]
-                    if len(matches) == 1:
-                        selected = [item for item in selected if item not in {choice.id for choice in group.options}]
-                        selected.append(matches[0].id)
-            if options.image_resolution:
-                target_res = options.image_resolution.strip().upper()
-                if target_res not in {"1K", "2K"}:
-                    raise ModelPolicyError("Image resolution must be '1K' or '2K'.")
-                resolutions = [group for group in groups_14 if group.id == 23 and group.available]
-                if len(resolutions) != 1:
-                    raise ModelPolicyError("Image resolution is unavailable in the current Web catalog.")
-                group = resolutions[0]
-                matches = [
-                    choice for choice in group.options
-                    if choice.available and choice.title.strip().upper() == target_res
-                ]
-                if len(matches) != 1:
-                    raise ModelPolicyError(f"Image resolution '{target_res}' is unavailable in the current Web catalog.")
-                selected = [item for item in selected if item not in {choice.id for choice in group.options}]
-                selected.append(matches[0].id)
-            return tuple(dict.fromkeys(selected))
-        if mode == 11:
-            is_video_gif = (options.video_format or "").strip().lower() == "gif"
-            if is_video_gif and options.video_duration_seconds is not None:
-                raise ModelPolicyError("Video duration_seconds is not supported for GIF format.")
-            groups_11 = catalog.by_mode.get(mode, ())
-            formats = [group for group in groups_11 if group.id == 21 and group.available]
-            if formats:
-                wanted_video_id = 66 if is_video_gif else 67
-                video_choices = [choice for group in formats for choice in group.options if choice.id == wanted_video_id and choice.available]
-                if len(video_choices) != 1:
-                    label = "GIF video format" if wanted_video_id == 66 else "Video format"
-                    raise ModelPolicyError(f"{label} is unavailable in the current Web catalog.")
-                selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
-                selected.append(video_choices[0].id)
-            elif is_video_gif:
-                raise ModelPolicyError("GIF video format is unavailable in the current Web catalog.")
-            if is_video_gif:
-                # Live GetUserStatus option 66 disables duration group 11.
-                duration_ids = {choice.id for group in groups_11 if group.id == 11 for choice in group.options}
-                selected = [item for item in selected if item not in duration_ids]
-            for group_id, requested in ((11, options.video_duration_seconds), (12, options.video_aspect_ratio)):
-                if requested is None:
-                    continue
-                groups = [group for group in groups_11 if group.id == group_id and group.available]
-                if len(groups) != 1:
-                    raise ModelPolicyError("The requested video option is unavailable in the current Web catalog.")
-                group = groups[0]
-                matches = [choice for choice in group.options if choice.available and (
-                    re.search(rf"(?<![0-9]){requested}(?![0-9])", choice.title) if group_id == 11
-                    else str(requested) in choice.title)]
-                if len(matches) != 1:
-                    raise ModelPolicyError("The requested video option is unavailable in the current Web catalog.")
-                selected = [item for item in selected if item not in {choice.id for choice in group.options}]
-                selected.append(matches[0].id)
-            return tuple(dict.fromkeys(selected))
-        if mode == 21:
-            music_groups = catalog.by_mode.get(21, ())
-            _music_titles = {
-                (16, "short"): {"短版", "short"},
-                (16, "standard"): {"标准", "standard"},
-                (17, "instrumental"): {"纯音乐", "instrumental"},
-                (17, "vocals"): {"开启人声", "人声", "vocals", "with vocals"},
-                (17, "auto"): {"自定义", "auto", "custom"},
-                (18, "auto"): {"自定义", "auto", "custom"},
-                (18, "pop"): {"流行", "pop"},
-                (18, "hip_hop"): {"嘻哈与说唱", "hip hop & rap", "hip-hop & rap", "hip hop"},
-                (18, "rock"): {"摇滚", "rock"},
-                (18, "kpop"): {"韩国流行音乐", "k-pop", "kpop"},
-                (18, "latin"): {"拉丁", "latin"},
-                (18, "electronic"): {"电子", "electronic"},
-                (18, "rnb"): {"r&b", "r & b"},
-                (18, "country"): {"乡村", "country"},
-                (18, "afrobeats"): {"非洲节拍", "afrobeats"},
-                (18, "reggae"): {"雷鬼", "reggae"},
-                (18, "jazz_blues"): {"爵士与布鲁斯", "jazz & blues", "jazz and blues"},
-                (18, "classical"): {"古典", "classical"},
-                (18, "folk"): {"民谣", "folk"},
-                (18, "lofi"): {"低保真", "lo-fi", "lofi"},
-                (18, "acoustic"): {"原声", "acoustic"},
-                (18, "cinematic"): {"电影配乐", "cinematic"},
-                (18, "ambient"): {"氛围音乐", "ambient"},
-            }
-            for group_id, requested in ((16, options.music_duration), (17, options.music_vocals), (18, options.music_genre)):
-                if not requested:
-                    continue
-                groups = [group for group in music_groups if group.id == group_id and group.available]
-                if len(groups) != 1:
-                    continue
-                group = groups[0]
-                allowed = _music_titles.get((group_id, requested), {requested.lower()})
-                matches = [
-                    choice for choice in group.options
-                    if choice.available and choice.title.strip().lower() in allowed
-                ]
-                if len(matches) == 1:
-                    selected = [item for item in selected if item not in {choice.id for choice in group.options}]
-                    selected.append(matches[0].id)
-        return tuple(dict.fromkeys(selected))
+        return resolve_media_companion_options(catalog, options)
 
     def _parse_candidate(self, candidate_data: list[Any], cid: str, rid: str, rcid: str) -> Any:
         result = super()._parse_candidate(candidate_data, cid, rid, rcid)
-        evidence = _candidate_evidence.get()
-        if evidence is not None:
-            evidence[rcid] = parse_candidate_attribution_sources(candidate_data)
-        if isinstance(result, tuple) and len(result) >= 4 and isinstance(result[3], list):
-            candidate_gifs = extract_animated_gif_artifacts(candidate_data)
-            if candidate_gifs:
-                extra = self._build_animated_gif_images(
-                    candidate_gifs, result[3], cid=cid, rid=rid, rcid=rcid,
-                )
-                if extra:
-                    result = (*result[:3], [*result[3], *extra], *result[4:])
-        options = _web_request.get()
-        if (options and options.learning_mode_id == 8 and isinstance(candidate_data, list)
-                and len(candidate_data) > 30 and isinstance(candidate_data[30], list)
-                and candidate_data[30] and isinstance(candidate_data[30][0], list)
-                and isinstance(result, tuple) and len(result) >= 1 and isinstance(result[0], str)):
-            doc = candidate_data[30][0]
-            if len(doc) <= 3 or not doc[3]:
-                doc_title = doc[2] if len(doc) > 2 and isinstance(doc[2], str) else ""
-                doc_body = ""
-                if len(doc) > 4 and isinstance(doc[4], str) and doc[4].strip():
-                    doc_body = doc[4]
-                elif len(doc) > 17 and isinstance(doc[17], list) and doc[17] and isinstance(doc[17][0], str):
-                    doc_body = doc[17][0]
-                if doc_body.strip() and doc_body.strip() not in result[0]:
-                    header = f"## {doc_title.strip()}\n\n" if doc_title.strip() else ""
-                    merged = f"{result[0].rstrip()}\n\n{header}{doc_body}".strip()
-                    result = (merged, *result[1:])
-        return result
+        return decode_candidate_payload(
+            result,
+            candidate_data,
+            cid,
+            rid,
+            rcid,
+            evidence=_candidate_evidence.get(),
+            options=_web_request.get(),
+            build_animated_gif_images=self._build_animated_gif_images,
+        )
 
     async def init(self, *args: Any, **kwargs: Any) -> None:
         await super().init(*args, **kwargs)
@@ -828,54 +672,11 @@ class ThinkingLevelGeminiClient(GeminiClient):
         learning_mode: str | None,
     ):
         previous = _web_request.get()
-        if thinking_level is None and learning_mode is None and previous:
-            if _video_generation.get() and previous.learning_mode_id:
-                raise ValueError("Video generation cannot use a learning mode")
-            if _video_generation.get():
-                return _web_request.set(replace(
-                    previous,
-                    video_generation=True,
-                    video_duration_seconds=_video_duration_seconds.get(),
-                    video_aspect_ratio=_video_aspect_ratio.get(),
-                    video_format=_video_format.get(),
-                ))
-            return _web_request.set(previous)
-
-        level_id = resolve_thinking_level_id(thinking_level)
-        if thinking_level is not None and level_id is None:
-            raise ValueError("thinking_level 仅支持 low/medium/high 或 standard/extended。")
-
-        learning_config = resolve_learning_mode_config(learning_mode)
-        if learning_mode is not None and learning_config is None:
-            raise ValueError(f"learning_mode 仅支持 {supported_learning_modes()}。")
-        if _video_generation.get() and learning_config is not None:
-            raise ValueError("Video generation cannot use a learning mode")
-
-        mode_id = resolve_thinking_mode_id(model)
-        options = WebRequestOptions(
-            thinking_mode_id=mode_id,
-            thinking_level_id=level_id,
-            thinking_level_name=({"低": "low", "中": "medium", "高": "high", "标准": "standard",
-                                  "扩展": "extended"}.get(thinking_level.strip().lower(),
-                                                        thinking_level.strip().lower())
-                                 if thinking_level is not None else None),
-            learning_mode_id=(
-                int(learning_config["id"]) if learning_config is not None else None  # type: ignore[call-overload]
-            ),
-            learning_x9b_field=(
-                str(learning_config["x9b_field"]) if learning_config is not None else None
-            ),
-            learning_x9b_value=(
-                int(learning_config["x9b_value"]) if learning_config is not None else None  # type: ignore[call-overload]
-            ),
-            image_generation=bool(previous and previous.image_generation),
-            image_aspect_ratio=(previous.image_aspect_ratio if previous else None),
-            image_resolution=(previous.image_resolution if previous else None),
-            image_format=(previous.image_format if previous else None),
-            music_generation=bool(previous and previous.music_generation),
-            music_duration=(previous.music_duration if previous else None),
-            music_vocals=(previous.music_vocals if previous else None),
-            music_genre=(previous.music_genre if previous else None),
+        should_set, options = build_web_request_options(
+            previous,
+            model,
+            thinking_level,
+            learning_mode,
             video_generation=_video_generation.get(),
             video_duration_seconds=_video_duration_seconds.get(),
             video_aspect_ratio=_video_aspect_ratio.get(),
@@ -885,18 +686,8 @@ class ThinkingLevelGeminiClient(GeminiClient):
             task_action_choice_id=_task_action_choice.get(),
             notebooks=_notebook_context.get(),
         )
-        if not any(
-            (
-                options.thinking_level_id,
-                options.learning_mode_id,
-                options.image_generation,
-                options.music_generation,
-                options.video_generation,
-                options.task_generation,
-                options.notebooks,
-            )
-        ):
-            return _web_request.set(None)
+        if not should_set:
+            return _web_request.set(previous)
         return _web_request.set(options)
 
     @contextmanager
@@ -1049,28 +840,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 raise VideoTransportChanged("Video generation transport request is unavailable")
             if request and url == Endpoint.GENERATE and isinstance(data, dict):
                 kwargs["data"] = inject_web_request_options(data, request)
-                headers = dict(kwargs.get("headers") or {})
-                if request.thinking_level_id is not None:
-                    raw_header = headers.get(MODEL_HEADER_KEY)
-                    if raw_header is None:
-                        if request.thinking_level_id == 4:
-                            raise ValueError("Thinking-level model header is unavailable.")
-                    else:
-                        try:
-                            model_header = orjson.loads(raw_header)
-                            # The SDK appends thinking level and session ID to
-                            # model headers with either capacity layout.
-                            if (not isinstance(model_header, list) or len(model_header) < 17
-                                    or type(model_header[-3]) is not int or type(model_header[-2]) is not int
-                                    or not isinstance(model_header[-1], str)):
-                                raise ValueError
-                            if model_header[-2] != request.thinking_level_id:
-                                model_header[-2] = request.thinking_level_id
-                                headers[MODEL_HEADER_KEY] = orjson.dumps(model_header).decode()
-                        except (ValueError, TypeError):
-                            raise ValueError("Thinking-level model header has changed.") from None
-                headers["x-goog-ext-73010990-jspb"] = "[0,0,0]"
-                kwargs["headers"] = headers
+                kwargs["headers"] = apply_thinking_stream_headers(kwargs.get("headers") or {}, request)
             return stream(method, url, *args, **kwargs)
 
         session.stream = stream_with_thinking

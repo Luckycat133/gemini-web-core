@@ -58,27 +58,59 @@ def initialize_schema(connection: sqlite3.Connection, *, read_only: bool = False
         )"""
     )
     columns = {row[1] for row in connection.execute("PRAGMA table_info(operations)")}
-    if version < 2 and columns == _V1_COLUMNS:
-        connection.execute("ALTER TABLE operations ADD COLUMN retain_chat INTEGER NOT NULL DEFAULT 1")
-        connection.execute("ALTER TABLE operations ADD COLUMN delete_after_seconds INTEGER")
-        connection.execute("ALTER TABLE operations ADD COLUMN cleanup_state TEXT NOT NULL DEFAULT 'not_scheduled'")
-        columns = _V2_COLUMNS
-    if version < 3 and columns == _V2_COLUMNS:
-        connection.execute("ALTER TABLE operations ADD COLUMN cleanup_protected INTEGER NOT NULL DEFAULT 1")
-        columns = _V3_COLUMNS
-    if version < 4 and columns == _V3_COLUMNS:
-        connection.execute("ALTER TABLE operations ADD COLUMN requested_model TEXT")
-        connection.execute("ALTER TABLE operations ADD COLUMN thinking_level TEXT")
-        columns = _V4_COLUMNS
-    if version < 5 and columns == _V4_COLUMNS:
-        for column in sorted(_MEDIA_COLUMNS):
-            sql_type = "INTEGER" if column == "worker_pid" else "REAL" if column == "heartbeat_at" else "TEXT"
-            connection.execute(f"ALTER TABLE operations ADD COLUMN {column} {sql_type}")
-        columns = _V5_COLUMNS
-    if version < 6 and columns == _V5_COLUMNS:
-        connection.execute("ALTER TABLE operations ADD COLUMN account_key TEXT")
-        connection.execute("ALTER TABLE operations ADD COLUMN account_binding_pending INTEGER NOT NULL DEFAULT 0")
-        columns = _COLUMNS
+    column_migrations: tuple[tuple[int, frozenset[str], frozenset[str], tuple[tuple[str, str], ...]], ...] = (
+        (
+            2,
+            frozenset(_V1_COLUMNS),
+            frozenset(_V2_COLUMNS),
+            (
+                ("retain_chat", "INTEGER NOT NULL DEFAULT 1"),
+                ("delete_after_seconds", "INTEGER"),
+                ("cleanup_state", "TEXT NOT NULL DEFAULT 'not_scheduled'"),
+            ),
+        ),
+        (
+            3,
+            frozenset(_V2_COLUMNS),
+            frozenset(_V3_COLUMNS),
+            (("cleanup_protected", "INTEGER NOT NULL DEFAULT 1"),),
+        ),
+        (
+            4,
+            frozenset(_V3_COLUMNS),
+            frozenset(_V4_COLUMNS),
+            (
+                ("requested_model", "TEXT"),
+                ("thinking_level", "TEXT"),
+            ),
+        ),
+        (
+            5,
+            frozenset(_V4_COLUMNS),
+            frozenset(_V5_COLUMNS),
+            tuple(
+                (
+                    column,
+                    "INTEGER" if column == "worker_pid" else "REAL" if column == "heartbeat_at" else "TEXT",
+                )
+                for column in sorted(_MEDIA_COLUMNS)
+            ),
+        ),
+        (
+            6,
+            frozenset(_V5_COLUMNS),
+            frozenset(_COLUMNS),
+            (
+                ("account_key", "TEXT"),
+                ("account_binding_pending", "INTEGER NOT NULL DEFAULT 0"),
+            ),
+        ),
+    )
+    for target_version, expected_before, expected_after, additions in column_migrations:
+        if version < target_version and columns == expected_before:
+            for column_name, column_spec in additions:
+                connection.execute(f"ALTER TABLE operations ADD COLUMN {column_name} {column_spec}")
+            columns = set(expected_after)
     if columns != _COLUMNS:
         raise RuntimeError("operation database schema is incompatible")
     if version < SCHEMA_VERSION:
