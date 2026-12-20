@@ -451,11 +451,12 @@ class WebTaskApprovalWatcher:
             parent_targets.append((parent_cid, status))
 
         parents_scanned = len(parent_targets)
+        turns_fn = globals().get("fetch_recent_task_turns", fetch_recent_task_turns)
         fetched_parent_turns: list[tuple[str, int, list[dict[str, Any]]]] = []
         if len(parent_targets) == 1:
             parent_cid, status = parent_targets[0]
             try:
-                turns = await fetch_recent_task_turns(client, parent_cid, limit=8)
+                turns = await turns_fn(client, parent_cid, limit=8)
                 fetched_parent_turns.append((parent_cid, status, turns))
             except Exception:
                 pass
@@ -467,7 +468,7 @@ class WebTaskApprovalWatcher:
                     if not web_task_approvals_enabled() or current_account_key() != owner:
                         return parent_cid, status, None
                     try:
-                        return parent_cid, status, await fetch_recent_task_turns(client, parent_cid, limit=8)
+                        return parent_cid, status, await turns_fn(client, parent_cid, limit=8)
                     except Exception:
                         return parent_cid, status, None
 
