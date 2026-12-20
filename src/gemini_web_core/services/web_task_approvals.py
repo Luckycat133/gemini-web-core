@@ -168,7 +168,7 @@ def web_task_approval_status_snapshot() -> dict[str, Any]:
             "last_scan_at": _WEB_APPROVAL_TELEMETRY["last_scan_at"],
             "active_tasks": int(_WEB_APPROVAL_TELEMETRY["active_tasks"]),
             "approved_total": int(_WEB_APPROVAL_TELEMETRY["approved_total"]),
-            "recent_approvals": list(_WEB_APPROVAL_TELEMETRY["recent_approvals"]),
+            "recent_approvals": [dict(entry) if isinstance(entry, dict) else entry for entry in _WEB_APPROVAL_TELEMETRY["recent_approvals"]],
             "last_error": _WEB_APPROVAL_TELEMETRY["last_error"],
             "last_error_at": _WEB_APPROVAL_TELEMETRY["last_error_at"],
         }
@@ -203,17 +203,21 @@ class WebTaskApprovalWatcher:
         self.last_scan_summary: dict[str, Any] = {}
         self._scanned_completed_cids: set[str] = set()
         self._background_mac_approvals = background_mac_approvals
+        self._mac_lock = threading.Lock()
         self._inflight_mac_cards: dict[tuple[str, str, str], asyncio.Task[bool]] = {}
         self._mac_ui_retry_after: dict[str, float] = {}
 
     def has_inflight_mac_approvals(self) -> bool:
-        return any(not task.done() for task in self._inflight_mac_cards.values())
+        with self._mac_lock:
+            return any(not task.done() for task in self._inflight_mac_cards.values())
 
     def cancel_inflight_mac_approvals(self) -> None:
-        for task in list(self._inflight_mac_cards.values()):
+        with self._mac_lock:
+            tasks = list(self._inflight_mac_cards.values())
+            self._inflight_mac_cards.clear()
+        for task in tasks:
             if not task.done():
                 task.cancel()
-        self._inflight_mac_cards.clear()
 
     def _schedule_mac_approval(
         self, client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
@@ -224,16 +228,18 @@ class WebTaskApprovalWatcher:
     def _schedule_mac_action(
         self, identity: tuple[str, str, str], action: Callable[[], Coroutine[Any, Any, bool]],
     ) -> str:
-        existing = self._inflight_mac_cards.get(identity)
-        if existing is not None and not existing.done():
-            return "skipped"
+        with self._mac_lock:
+            existing = self._inflight_mac_cards.get(identity)
+            if existing is not None and not existing.done():
+                return "skipped"
 
-        task = asyncio.create_task(action())
-        self._inflight_mac_cards[identity] = task
+            task = asyncio.create_task(action())
+            self._inflight_mac_cards[identity] = task
 
         def _cleanup(done: asyncio.Task[bool]) -> None:
-            if self._inflight_mac_cards.get(identity) is done:
-                self._inflight_mac_cards.pop(identity, None)
+            with self._mac_lock:
+                if self._inflight_mac_cards.get(identity) is done:
+                    self._inflight_mac_cards.pop(identity, None)
             if done.cancelled():
                 return
             exc = done.exception()
@@ -259,9 +265,10 @@ class WebTaskApprovalWatcher:
         try:
             return await _approve_mac_gemini_app_unparsed_task(client, owner, chat_id)
         finally:
-            if len(self._mac_ui_retry_after) > 128:
-                self._mac_ui_retry_after.clear()
-            self._mac_ui_retry_after[chat_id] = time.monotonic() + _MAC_RETRY_COOLDOWN_SECONDS
+            with self._mac_lock:
+                if len(self._mac_ui_retry_after) > 128:
+                    self._mac_ui_retry_after.clear()
+                self._mac_ui_retry_after[chat_id] = time.monotonic() + _MAC_RETRY_COOLDOWN_SECONDS
 
     async def _process_task_chat(
         self,

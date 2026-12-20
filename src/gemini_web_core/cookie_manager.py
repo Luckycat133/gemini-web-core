@@ -166,7 +166,13 @@ class CookieManager:
             return CookieManager.discover_browser_cookies(browser, timeout_seconds=timeout_seconds).cookies
         try:
             candidates = CookieManager._read_browser_candidates(browser, timeout_seconds)
-        except (Exception, _BrowserCookieAccessTimeout):
+        except (Exception, _BrowserCookieAccessTimeout) as exc:
+            logger.warning(
+                "Failed to read browser cookie candidates browser=%s profile=%s error_type=%s",
+                browser,
+                profile,
+                type(exc).__name__,
+            )
             return {}
         return CookieManager._select_named_cookie_candidate(candidates, profile)
 
