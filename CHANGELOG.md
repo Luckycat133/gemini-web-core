@@ -45,13 +45,13 @@
 
 ## 0.1.16 (2026-12-18)
 
-- Remove official Gemini API catalog and REST adapters (`gemini_api_models.py` and `NANO_BANANA_3` / `LYRIA_4` / `DECISION_2` / `LIVE_1` / `TRANSCRIBE_1` constants) to keep `gemini-web-core` strictly focused on reverse-engineered Gemini Web transport, models, and media options.
+- Remove official Gemini API catalog and REST adapters (`gemini_api_models.py` and `NANO_BANANA_3` / `LYRIA_4` / `DECISION_2` / `LIVE_1` / `TRANSCRIBE_1` constants) that were added in `0.1.15`, keeping `gemini-web-core` strictly focused on reverse-engineered Gemini Web transport, models, and media options.
 
 ## 0.1.15 (2026-12-18)
 
 - Support Gemini Web `auto` (`自动`, `1d44b34bcaa1c04d`, mode `6`) directly on `/v1/processSession`, prioritize live `_model_registry` model IDs in `_resolve_model_id()`, and map retired `argon`/`gemini-4-argon` to `carbon` (`95a4c0abcba24364`) when absent from the discovered registry.
 - Add Web media `output_format` (`"image"`/`"gif"` in `image_generation_scope` via companion option `65`/`64`, and `"video"`/`"gif"` in `video_generation_scope` via companion option `67`/`66`) and preserve `image_format`/`music_*`/`video_format` options when `thinking_level` is set in `_set_web_request()`.
-- Add `gemini_web_core.services.gemini_api_models` containing the official Dec 2026 Gemini API model catalog (`gemini-4-*`, `gemini-nano-banana-3`, `lyria-4`, `veo-3.1`, `gemini-decision-2`, `gemini-live-1`, `gemini-live-duplex-1`, `gemini-transcribe-1`, `gemini-transcribe-live-1`, `gemini-titanium`) and strictly opt-in `GEMINI_API_KEY` REST helpers (`call_gemini_image_api`, `call_gemini_music_api`, `call_gemini_decision_api`, `call_gemini_transcribe_api`).
+- (Superseded in `0.1.16`.) Added `gemini_web_core.services.gemini_api_models` containing the official Dec 2026 Gemini API model catalog (`gemini-4-*`, `gemini-nano-banana-3`, `lyria-4`, `veo-3.1`, `gemini-decision-2`, `gemini-live-1`, `gemini-live-duplex-1`, `gemini-transcribe-1`, `gemini-transcribe-live-1`, `gemini-titanium`) and strictly opt-in `GEMINI_API_KEY` REST helpers (`call_gemini_image_api`, `call_gemini_music_api`, `call_gemini_decision_api`, `call_gemini_transcribe_api`).
 
 ## 0.1.14 (2026-12-17)
 

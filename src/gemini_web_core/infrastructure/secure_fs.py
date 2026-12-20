@@ -109,13 +109,8 @@ def read_bounded_regular_bytes(path: Path, *, max_bytes: int) -> Optional[bytes]
 def open_sqlite_regular_nofollow(path: Path, *, timeout: float = 10.0) -> Iterator[sqlite3.Connection]:
     """Ensure SQLite backing file is a private regular file without symlinks, then connect."""
     parent = path.parent
-    if has_symlink_ancestor(parent):
-        raise OSError(f"Refusing symlink ancestor directory: {parent.name}")
-    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if has_symlink_ancestor(parent):
-        raise OSError(f"Refusing symlink ancestor directory: {parent.name}")
-    with suppress(OSError):
-        parent.chmod(0o700)
+    if not ensure_private_dir(parent, mode=0o700):
+        raise OSError(f"Refusing unsafe directory: {parent.name}")
     if reject_symlink(path):
         raise OSError(f"Refusing symlink target: {path.name}")
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
@@ -126,15 +121,15 @@ def open_sqlite_regular_nofollow(path: Path, *, timeout: float = 10.0) -> Iterat
             raise OSError(f"Not a regular file: {path.name}")
         with suppress(OSError):
             os.fchmod(fd, 0o600)
+        if reject_symlink(path) or has_symlink_ancestor(parent):
+            raise OSError(f"Refusing symlink target: {path.name}")
+        conn = sqlite3.connect(path, timeout=timeout)
+        try:
+            yield conn
+        finally:
+            conn.close()
     finally:
         os.close(fd)
-    if reject_symlink(path) or has_symlink_ancestor(parent):
-        raise OSError(f"Refusing symlink target: {path.name}")
-    conn = sqlite3.connect(path, timeout=timeout)
-    try:
-        yield conn
-    finally:
-        conn.close()
 
 
 def write_atomic_private_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> bool:

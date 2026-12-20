@@ -156,10 +156,8 @@ def _save_verified_browser_session_cache(
         return False
     temporary_path: Path | None = None
     try:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        if _has_symlink_ancestor(cache_path.parent):
+        if not _ensure_private_dir(cache_path.parent, mode=0o700):
             return False
-        _enforce_dir_mode(cache_path.parent, 0o700)
         payload = json.dumps(
             {
                 "verified_at": time.time(),

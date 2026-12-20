@@ -13,4 +13,4 @@
 - Lint: `.venv/bin/python -m ruff check src tests` (or `uvx ruff@0.9.10 check src/ tests/`)
 - Format check: `.venv/bin/python -m ruff format --check src tests`
 - Type check (CI subset): `.venv/bin/python -m mypy src/gemini_web_core/thinking_client.py src/gemini_web_core/client_manager.py src/gemini_web_core/session_manager.py src/gemini_web_core/cookie_manager.py src/gemini_web_core/infrastructure/operation_schema.py src/gemini_web_core/infrastructure/cleanup_store.py src/gemini_web_core/infrastructure/account_identity.py src/gemini_web_core/infrastructure/rpc_contracts_account.py src/gemini_web_core/infrastructure/rpc_parsers_account.py src/gemini_web_core/services/resilience.py src/gemini_web_core/services/quota.py src/gemini_web_core/services/client_timeouts.py src/gemini_web_core/services/lifecycle.py`
-- Tests: `PYTHONPATH=src /Users/jack/Documents/DevProjects/gemini-web-core/.venv/bin/python -m pytest -q`
+- Tests: `PYTHONPATH=src .venv/bin/python -m pytest -q`
