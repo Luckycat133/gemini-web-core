@@ -104,6 +104,7 @@ def extract_remote_chat_id(response) -> Optional[str]:
     return None
 
 
+
 def get_stream_text_piece(response) -> str:
     """Return one legacy text piece; collected streams use StreamTextAccumulator."""
     text_delta = getattr(response, "text_delta", None)

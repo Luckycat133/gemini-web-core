@@ -348,17 +348,12 @@ def result_from_exception(
 
 _Classification = tuple[DomainErrorCode, str, bool, str | None, OperationState]
 _TextRule = tuple[Callable[[str, str], bool], _Classification]
-_HTTP_RATE_LIMIT = re.compile(
-    r"\b(?:http(?:/\d(?:\.\d)?)?\s*(?:status(?:\s+code)?\s*[:=]?\s*)?|status(?:\s+code)?\s*[:=]?\s*)429\b",
-    re.IGNORECASE,
-)
+_HTTP_RATE_LIMIT = re.compile(r"\b(?:http(?:/\d(?:\.\d)?)?\s*(?:status(?:\s+code)?\s*[:=]?\s*)?|status(?:\s+code)?\s*[:=]?\s*)429\b", re.IGNORECASE)
 
 
 def _is_http_rate_limit(error: BaseException) -> bool:
-    if any(
-        cls.__name__ == "TemporarilyBlockedError" and cls.__module__.startswith("gemini_webapi.")
-        for cls in type(error).__mro__
-    ):
+    if any(cls.__name__ == "TemporarilyBlockedError" and cls.__module__.startswith("gemini_webapi.")
+           for cls in type(error).__mro__):
         return True
     for value in (getattr(error, "status_code", None), getattr(getattr(error, "response", None), "status_code", None)):
         if isinstance(value, int) and not isinstance(value, bool) and value == 429:
@@ -489,122 +484,83 @@ def _contains_any(error_text: str, *markers: str) -> bool:
 
 # Ordered text/legacy-code rules; first match wins, mirroring the original ladder.
 _TEXT_CLASSIFICATION_RULES: tuple[_TextRule, ...] = (
-    (
-        (lambda code, text: code == "UPSTREAM_LIMIT_EXCEEDED"),
-        (
-            DomainErrorCode.RATE_LIMITED,
-            "Gemini Web limited this request.",
-            False,
-            "Do not replay this request; quota fallback is considered for new queries only.",
-            OperationState.FAILED,
-        ),
-    ),
-    (
-        _matches_no_cookie,
-        (
-            DomainErrorCode.AUTH_REQUIRED,
-            "Gemini Web authentication is not configured.",
-            False,
-            "Use gemini_get_cookie_from_browser or configure GEMINI_PSID, then retry.",
-            OperationState.FAILED,
-        ),
-    ),
-    (
-        (
-            lambda code, text: code in {"AUTH_REQUIRED", "UNAUTHORIZED"}
-            or _contains_any(text, "authentication required", "not authenticated")
-        ),
-        (
-            DomainErrorCode.AUTH_REQUIRED,
-            "Authentication is required for this operation.",
-            False,
-            "Load a valid Gemini Web cookie and retry.",
-            OperationState.FAILED,
-        ),
-    ),
-    (
-        _matches_invalid_cookie,
-        (
-            DomainErrorCode.AUTH_EXPIRED,
-            "Gemini Web authentication is invalid or expired.",
-            False,
-            "Restore access to the same Gemini Web account. Check any existing operation handle before resubmitting.",
-            OperationState.FAILED,
-        ),
-    ),
-    (
-        _matches_session_not_found,
-        (
-            DomainErrorCode.SESSION_NOT_FOUND,
-            "The requested session does not exist.",
-            False,
-            "Create a session with gemini_start_chat and use the returned ID.",
-            OperationState.FAILED,
-        ),
-    ),
-    (
-        (lambda code, text: code in {"RATE_LIMIT", "RATE_LIMITED"} or "rate limit" in text),
-        (
-            DomainErrorCode.RATE_LIMITED,
-            "The upstream service rate limit was reached.",
-            True,
-            "Wait before retrying or use a lower-cost model.",
-            OperationState.FAILED,
-        ),
-    ),
-    (
-        (lambda code, text: "timeout" in text or "timed out" in text),
-        (
-            DomainErrorCode.TIMED_OUT,
-            "The upstream operation timed out.",
-            True,
-            "Retry later or increase the operation timeout.",
-            OperationState.TIMED_OUT,
-        ),
-    ),
-    (
-        _matches_network_error,
-        (
-            DomainErrorCode.NETWORK_ERROR,
-            "The upstream service could not be reached.",
-            True,
-            "Check network or proxy settings and retry.",
-            OperationState.FAILED,
-        ),
-    ),
-    (
-        _matches_model_unavailable,
-        (
-            DomainErrorCode.CAPABILITY_UNAVAILABLE,
-            "The requested model or capability is unavailable.",
-            False,
-            "Choose an available model or inspect account capabilities.",
-            OperationState.UNAVAILABLE,
-        ),
-    ),
-    (
-        (
-            lambda code, text: code == "UPSTREAM_CHANGED"
-            or _contains_any(text, "upstream response changed", "response shape changed", "parse drift")
-        ),
-        (
-            DomainErrorCode.UPSTREAM_CHANGED,
-            "The upstream response no longer matches the supported contract.",
-            False,
-            "Update the adapter or report the diagnostic ID.",
-            OperationState.FAILED,
-        ),
-    ),
-    (
-        (lambda code, text: _contains_any(text, "upstream rejected", "forbidden", "permission denied")),
-        (
-            DomainErrorCode.UPSTREAM_REJECTED,
-            "The upstream service rejected the operation.",
-            False,
-            "Check account permissions and request parameters before retrying.",
-            OperationState.FAILED,
-        ),
-    ),
+    ((lambda code, text: code == "UPSTREAM_LIMIT_EXCEEDED"), (
+        DomainErrorCode.RATE_LIMITED,
+        "Gemini Web limited this request.",
+        False,
+        "Do not replay this request; quota fallback is considered for new queries only.",
+        OperationState.FAILED,
+    )),
+    (_matches_no_cookie, (
+        DomainErrorCode.AUTH_REQUIRED,
+        "Gemini Web authentication is not configured.",
+        False,
+        "Use gemini_get_cookie_from_browser or configure GEMINI_PSID, then retry.",
+        OperationState.FAILED,
+    )),
+    ((lambda code, text: code in {"AUTH_REQUIRED", "UNAUTHORIZED"} or _contains_any(text, "authentication required", "not authenticated")), (
+        DomainErrorCode.AUTH_REQUIRED,
+        "Authentication is required for this operation.",
+        False,
+        "Load a valid Gemini Web cookie and retry.",
+        OperationState.FAILED,
+    )),
+    (_matches_invalid_cookie, (
+        DomainErrorCode.AUTH_EXPIRED,
+        "Gemini Web authentication is invalid or expired.",
+        False,
+        "Restore access to the same Gemini Web account. Check any existing operation handle before resubmitting.",
+        OperationState.FAILED,
+    )),
+    (_matches_session_not_found, (
+        DomainErrorCode.SESSION_NOT_FOUND,
+        "The requested session does not exist.",
+        False,
+        "Create a session with gemini_start_chat and use the returned ID.",
+        OperationState.FAILED,
+    )),
+    ((lambda code, text: code in {"RATE_LIMIT", "RATE_LIMITED"} or "rate limit" in text), (
+        DomainErrorCode.RATE_LIMITED,
+        "The upstream service rate limit was reached.",
+        True,
+        "Wait before retrying or use a lower-cost model.",
+        OperationState.FAILED,
+    )),
+    ((lambda code, text: "timeout" in text or "timed out" in text), (
+        DomainErrorCode.TIMED_OUT,
+        "The upstream operation timed out.",
+        True,
+        "Retry later or increase the operation timeout.",
+        OperationState.TIMED_OUT,
+    )),
+    (_matches_network_error, (
+        DomainErrorCode.NETWORK_ERROR,
+        "The upstream service could not be reached.",
+        True,
+        "Check network or proxy settings and retry.",
+        OperationState.FAILED,
+    )),
+    (_matches_model_unavailable, (
+        DomainErrorCode.CAPABILITY_UNAVAILABLE,
+        "The requested model or capability is unavailable.",
+        False,
+        "Choose an available model or inspect account capabilities.",
+        OperationState.UNAVAILABLE,
+    )),
+    ((lambda code, text: code == "UPSTREAM_CHANGED" or _contains_any(text, "upstream response changed", "response shape changed", "parse drift")), (
+        DomainErrorCode.UPSTREAM_CHANGED,
+        "The upstream response no longer matches the supported contract.",
+        False,
+        "Update the adapter or report the diagnostic ID.",
+        OperationState.FAILED,
+    )),
+    ((lambda code, text: _contains_any(text, "upstream rejected", "forbidden", "permission denied")), (
+        DomainErrorCode.UPSTREAM_REJECTED,
+        "The upstream service rejected the operation.",
+        False,
+        "Check account permissions and request parameters before retrying.",
+        OperationState.FAILED,
+    )),
 )
 
 
@@ -612,13 +568,8 @@ def _classify_exception(
     error: BaseException,
 ) -> _Classification:
     if _is_http_rate_limit(error):
-        return (
-            DomainErrorCode.RATE_LIMITED,
-            "The upstream service temporarily limited requests.",
-            True,
-            "Wait before retrying; keep the current account credentials.",
-            OperationState.FAILED,
-        )
+        return (DomainErrorCode.RATE_LIMITED, "The upstream service temporarily limited requests.", True,
+                "Wait before retrying; keep the current account credentials.", OperationState.FAILED)
     type_classification = _exception_type_classification(error)
     if type_classification is not None:
         return type_classification
@@ -640,14 +591,8 @@ def _classify_exception(
 def classify_exception(error: BaseException) -> DomainResult[None]:
     """Inspect the shared error taxonomy without logging or starting any request."""
     code, message, retryable, suggested_action, state = _classify_exception(error)
-    return DomainResult.failure(
-        code,
-        message,
-        retryable=retryable,
-        suggested_action=suggested_action,
-        operation_state=state,
-        verification_status="exception_classified",
-    )
+    return DomainResult.failure(code, message, retryable=retryable, suggested_action=suggested_action,
+                                operation_state=state, verification_status="exception_classified")
 
 
 def _json_safe(value: Any) -> Any:

@@ -9,7 +9,9 @@ from .account_identity import current_account_key, omni_video_api_key, omni_vide
 from .operation_schema import OperationRecord, _account_parameters, _record_from_row
 
 
-def query_cleanup_repair_candidates(db: sqlite3.Connection, account_key: str) -> tuple[OperationRecord, ...]:
+def query_cleanup_repair_candidates(
+    db: sqlite3.Connection, account_key: str
+) -> tuple[OperationRecord, ...]:
     """Find observed conversations belonging to this account for queue reconciliation."""
     if not account_key:
         return ()
@@ -35,7 +37,9 @@ def query_has_active_worker(db: sqlite3.Connection, cutoff: float) -> bool:
     return row is not None
 
 
-def query_recoverable_media(db: sqlite3.Connection, *, now: float, limit: int = 20) -> tuple[OperationRecord, ...]:
+def query_recoverable_media(
+    db: sqlite3.Connection, *, now: float, limit: int = 20
+) -> tuple[OperationRecord, ...]:
     api_owner = omni_video_owner(omni_video_api_key())
     web_owner = current_account_key()
     cutoff = now - 60
@@ -99,7 +103,9 @@ def query_recoverable_web_workflows(
     )
 
 
-def query_recoverable_research(db: sqlite3.Connection, *, now: float, limit: int = 20) -> tuple[OperationRecord, ...]:
+def query_recoverable_research(
+    db: sqlite3.Connection, *, now: float, limit: int = 20
+) -> tuple[OperationRecord, ...]:
     """Original owned CIDs eligible for read-only report observation, never submission."""
     account = current_account_key()
     if not account:
@@ -122,7 +128,9 @@ def query_recoverable_research(db: sqlite3.Connection, *, now: float, limit: int
     )
 
 
-def query_disposable_task_records(db: sqlite3.Connection, chat_id: str) -> tuple[OperationRecord, ...]:
+def query_disposable_task_records(
+    db: sqlite3.Connection, chat_id: str
+) -> tuple[OperationRecord, ...]:
     """Only MCP-owned Tasks whose verified answer already permits cleanup."""
     return tuple(
         _record_from_row(row)

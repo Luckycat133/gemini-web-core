@@ -43,65 +43,35 @@ def test_sdk_multipart_upload_defaults_to_verified_type_one_wire_shape():
     )
 
 
-@pytest.mark.parametrize(
-    "reference",
-    [
-        None,
-        "",
-        "https://example.test/file",
-        "/contrib_service/",
-        "/other/file",
-        "/contrib_service/../file",
-        "/contrib_service/file?token=synthetic",
-        "/contrib_service/file\n",
-        "/contrib_service/" + "x" * 8192,
-    ],
-)
+@pytest.mark.parametrize("reference", [
+    None, "", "https://example.test/file", "/contrib_service/", "/other/file",
+    "/contrib_service/../file", "/contrib_service/file?token=synthetic",
+    "/contrib_service/file\n", "/contrib_service/" + "x" * 8192,
+])
 def test_rejects_unverified_upload_reference_without_echoing_it(reference):
     with pytest.raises(ValueError, match="^Invalid ProcessSession upload reference\\.$"):
         process_session_file_attachment(reference, "message.txt", attachment_id=_ATTACHMENT_ID)
 
 
-@pytest.mark.parametrize(
-    "filename",
-    [
-        None,
-        "",
-        " ",
-        ".",
-        "..",
-        "../message.txt",
-        "nested/message.txt",
-        "nested\\message.txt",
-        "message..txt",
-        "message\x00.txt",
-        "message\n.txt",
-        "message\x7f.txt",
-        "message\x85.txt",
-        "message\u202e.txt",
-        "x" * 257,
-    ],
-)
+@pytest.mark.parametrize("filename", [
+    None, "", " ", ".", "..", "../message.txt", "nested/message.txt", "nested\\message.txt",
+    "message..txt", "message\x00.txt", "message\n.txt", "message\x7f.txt", "message\x85.txt",
+    "message\u202e.txt", "x" * 257,
+])
 def test_rejects_non_basename_or_control_bearing_filename(filename):
     with pytest.raises(ValueError, match="^Invalid ProcessSession attachment filename\\.$"):
         process_session_file_attachment(_REFERENCE, filename, attachment_id=_ATTACHMENT_ID)
 
 
-@pytest.mark.parametrize(
-    "attachment_id",
-    [
-        None,
-        "",
-        "not-a-uuid",
-        "12345678123442348234123456789abc",
-        "{12345678-1234-4234-8234-123456789abc}",
-        "urn:uuid:12345678-1234-4234-8234-123456789abc",
-        "12345678-1234-4234-8234-123456789abg",
-        "12345678-1234-4234-8234-123456789abc\n",
-        " 12345678-1234-4234-8234-123456789abc",
-        "12345678/1234/4234/8234/123456789abc",
-    ],
-)
+@pytest.mark.parametrize("attachment_id", [
+    None, "", "not-a-uuid", "12345678123442348234123456789abc",
+    "{12345678-1234-4234-8234-123456789abc}",
+    "urn:uuid:12345678-1234-4234-8234-123456789abc",
+    "12345678-1234-4234-8234-123456789abg",
+    "12345678-1234-4234-8234-123456789abc\n",
+    " 12345678-1234-4234-8234-123456789abc",
+    "12345678/1234/4234/8234/123456789abc",
+])
 def test_rejects_nonstandard_attachment_id_without_echoing_it(attachment_id):
     with pytest.raises(ValueError, match="^Invalid ProcessSession attachment ID\\.$"):
         process_session_file_attachment(_REFERENCE, "message.txt", attachment_id=attachment_id)
@@ -118,28 +88,14 @@ def test_attachment_id_is_required_as_a_keyword():
 def test_rejects_non_integer_or_unobserved_upload_types(upload_type):
     with pytest.raises(ValueError, match="^Invalid ProcessSession attachment upload type\\.$"):
         process_session_file_attachment(
-            _REFERENCE,
-            "message.txt",
-            attachment_id=_ATTACHMENT_ID,
-            upload_type=upload_type,
+            _REFERENCE, "message.txt", attachment_id=_ATTACHMENT_ID, upload_type=upload_type,
         )
 
 
-@pytest.mark.parametrize(
-    "mime_type",
-    [
-        None,
-        "",
-        "text",
-        "/plain",
-        "text/",
-        "text//plain",
-        "text/plain; charset=utf-8",
-        "text/plain\nX-Test: injected",
-        "*/*",
-        "text/pl ain",
-    ],
-)
+@pytest.mark.parametrize("mime_type", [
+    None, "", "text", "/plain", "text/", "text//plain", "text/plain; charset=utf-8",
+    "text/plain\nX-Test: injected", "*/*", "text/pl ain",
+])
 def test_rejects_malformed_or_parameterized_mime_type(mime_type):
     with pytest.raises(ValueError, match="^Invalid ProcessSession attachment MIME type\\.$"):
         process_session_file_attachment(_REFERENCE, "message.txt", attachment_id=_ATTACHMENT_ID, mime_type=mime_type)
@@ -150,14 +106,9 @@ def test_rejects_malformed_or_parameterized_mime_type(mime_type):
 def test_encodes_valid_basename_and_mime_metadata_without_changing_them(filename, mime_type):
     fields = {
         field.number: field.value
-        for field in parse_protobuf(
-            process_session_file_attachment(
-                _REFERENCE,
-                filename,
-                attachment_id=_ATTACHMENT_ID,
-                mime_type=mime_type,
-            )
-        )
+        for field in parse_protobuf(process_session_file_attachment(
+            _REFERENCE, filename, attachment_id=_ATTACHMENT_ID, mime_type=mime_type,
+        ))
     }
     upload = {field.number: field.value for field in parse_protobuf(fields[1])}
     assert fields[2].decode("utf-8") == filename
@@ -168,13 +119,9 @@ def test_accepts_upload_reference_at_declared_length_boundary():
     reference = "/contrib_service/" + "x" * (8192 - len("/contrib_service/"))
     fields = {
         field.number: field.value
-        for field in parse_protobuf(
-            process_session_file_attachment(
-                reference,
-                "message.txt",
-                attachment_id=_ATTACHMENT_ID,
-            )
-        )
+        for field in parse_protobuf(process_session_file_attachment(
+            reference, "message.txt", attachment_id=_ATTACHMENT_ID,
+        ))
     }
     upload = {field.number: field.value for field in parse_protobuf(fields[1])}
     assert upload[1].decode() == reference

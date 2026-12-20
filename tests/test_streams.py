@@ -49,9 +49,7 @@ def test_explicit_cumulative_replacement_never_repeats_identical_error_frames() 
 
     err = "I seem to be encountering an error. Can I try something else for you?"
     acc = StreamTextAccumulator()
-    p1 = acc.consume(
-        ProcessSessionChunk(text='<tool_call>\n{"name": "Bash", "arguments": {"command": "ls"}}\n</tool_call>')
-    )
+    p1 = acc.consume(ProcessSessionChunk(text='<tool_call>\n{"name": "Bash", "arguments": {"command": "ls"}}\n</tool_call>'))
     p2 = acc.consume(ProcessSessionChunk(text=err))
     p3 = acc.consume(ProcessSessionChunk(text=err))
     p4 = acc.consume(ProcessSessionChunk(text=err, is_final=True))
@@ -89,7 +87,11 @@ def test_extract_candidate_error_dedup_and_mixed_parts() -> None:
     # Repeated failure notices with empty/whitespace-only entries collapse to one error.
     cand_gaps = pb_str(1, "rc_err") + pb_bytes(
         2,
-        pb_str(1, "") + pb_str(1, err) + pb_str(1, "   \n  ") + pb_str(1, f" {err} ") + pb_str(1, err),
+        pb_str(1, "")
+        + pb_str(1, err)
+        + pb_str(1, "   \n  ")
+        + pb_str(1, f" {err} ")
+        + pb_str(1, err),
     )
     rcid, text, thoughts = _extract_candidate(cand_gaps)
     assert rcid == "rc_err"

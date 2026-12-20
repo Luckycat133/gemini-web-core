@@ -97,7 +97,6 @@ def maybe_schedule_proactive_browser_refresh(
     if not cookie_source.startswith(("browser_", "browser_worker")):
         return
     from .services.browser_cookie_refresh import _installed_on_demand_helper
-
     if not _installed_on_demand_helper():
         return
     manager._proactive_refresh_retry_at = now + 600.0
@@ -110,7 +109,6 @@ def maybe_schedule_proactive_browser_refresh(
 async def run_proactive_browser_refresh(expected_psid: str, *, logger: logging.Logger) -> None:
     """Execute proactive browser cookie refresh in the background."""
     from .services.browser_cookie_refresh import refresh_browser_cookies_on_demand
-
     try:
         refreshed = await refresh_browser_cookies_on_demand(expected_psid)
         if refreshed is not None:

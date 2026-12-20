@@ -23,7 +23,7 @@ T = TypeVar("T")
 # frontend to task states. Every other status (including None and bools) is
 # unknown; the upstream integer is preserved verbatim and never coerced.
 TASK_STATUS_COMPLETED = 3
-TASK_STATUS_FAILED = 4  # could-not-complete
+TASK_STATUS_FAILED = 4          # could-not-complete
 TASK_STATUS_INPUT_REQUIRED = 5  # needs-input
 
 # Single shared pure mapping from upstream goal status to task state, used by
@@ -45,7 +45,6 @@ def goal_state_from_upstream_status(upstream_status: int | None) -> TaskState:
     if type(upstream_status) is not int:
         return "unknown"
     return _GOAL_STATUS_TO_STATE.get(upstream_status, "unknown")
-
 
 # Service-side limits. Gemini Web publishes no public task pagination or
 # length contract, so these are local guards, not observed upstream constants.

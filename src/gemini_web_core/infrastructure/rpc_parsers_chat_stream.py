@@ -121,19 +121,10 @@ def parse_music_chat_turn_evidence(body: Any, *, rid: str, rcid: str) -> RPCPars
         return RPCParseResult("changed_shape")
     if "73" in group:
         card = group["73"]
-        if (
-            isinstance(rich, list)
-            and len(rich) == 1
-            and set(group) == {"8", "73"}
-            and group["8"] == []
-            and isinstance(card, list)
-            and len(card) == 4
-            and card[0] is None
-            and card[1] == "Generating your track"
-            and card[2] is None
-            and type(card[3]) is int
-            and card[3] == 3
-        ):
+        if (isinstance(rich, list) and len(rich) == 1 and set(group) == {"8", "73"} and group["8"] == []
+                and isinstance(card, list) and len(card) == 4 and card[0] is None
+                and card[1] == "Generating your track" and card[2] is None
+                and type(card[3]) is int and card[3] == 3):
             return RPCParseResult("rejected")
         return RPCParseResult("changed_shape")
     cards = group.get("87", [])
@@ -205,14 +196,10 @@ def _task_goal_metadata(entry: Any) -> dict[str, Any] | None:
         pinned = bool(pinned)
     if pinned is not None and type(pinned) is not bool:
         return None
-    return {
-        "chat_id": identifier,
-        "description": description,
-        "upstream_status": status,
-        "is_pinned": pinned,
-        "created_at": _task_timestamp(_nested(entry, [16, 0])),
-        "updated_at": _task_timestamp(_nested(entry, [17, 0])),
-    }
+    return {"chat_id": identifier, "description": description, "upstream_status": status,
+            "is_pinned": pinned,
+            "created_at": _task_timestamp(_nested(entry, [16, 0])),
+            "updated_at": _task_timestamp(_nested(entry, [17, 0]))}
 
 
 def _task_timestamp(value: Any) -> str | None:
@@ -249,14 +236,11 @@ def parse_task_goal_page(body: Any, **_: Any) -> RPCParseResult:
     if len(identifiers) != len(goals_with_metadata) or (token and not goals_with_metadata):
         return RPCParseResult("changed_shape")
     items = [goal for goal in goals_with_metadata if is_valid_remote_chat_id(goal["chat_id"])]
-    return RPCParseResult(
-        "success" if goals_with_metadata else "empty",
-        value={
-            "items": items,
-            "next_page_token": token or None,
-            "unaddressable_count": len(goals_with_metadata) - len(items),
-        },
-    )
+    return RPCParseResult("success" if goals_with_metadata else "empty", value={
+        "items": items,
+        "next_page_token": token or None,
+        "unaddressable_count": len(goals_with_metadata) - len(items),
+    })
 
 
 def parse_task_schedule_refs(body: Any, **_: Any) -> RPCParseResult:
@@ -284,14 +268,8 @@ def _task_progress_turn(turn: Any) -> dict[str, Any] | None:
     if not isinstance(turn, list) or len(turn) < 4:
         return None
     metadata = turn[0]
-    if (
-        not isinstance(metadata, list)
-        or len(metadata) < 2
-        or not isinstance(metadata[0], str)
-        or not metadata[0].startswith("c_")
-        or not isinstance(metadata[1], str)
-        or not metadata[1].startswith("r_")
-    ):
+    if (not isinstance(metadata, list) or len(metadata) < 2 or not isinstance(metadata[0], str)
+            or not metadata[0].startswith("c_") or not isinstance(metadata[1], str) or not metadata[1].startswith("r_")):
         return None
     response = turn[3]
     if not isinstance(response, list) or not response or not isinstance(response[0], list):
@@ -299,12 +277,7 @@ def _task_progress_turn(turn: Any) -> dict[str, Any] | None:
     candidates = response[0]
     ids = []
     for candidate in candidates:
-        if (
-            not isinstance(candidate, list)
-            or not candidate
-            or not isinstance(candidate[0], str)
-            or not candidate[0].startswith("rc_")
-        ):
+        if not isinstance(candidate, list) or not candidate or not isinstance(candidate[0], str) or not candidate[0].startswith("rc_"):
             return None
         ids.append(candidate[0])
     if len(set(ids)) != len(ids):
@@ -348,21 +321,10 @@ def parse_task_browser_credentials(body: Any, **_: Any) -> RPCParseResult:
     if not isinstance(body, list) or not body or not isinstance(body[0], list) or len(body[0]) > 32:
         return RPCParseResult("changed_shape")
     for server in body[0]:
-        if (
-            not isinstance(server, list)
-            or not server
-            or len(server) > 3
-            or not isinstance(server[0], list)
-            or not server[0]
-            or len(server[0]) > 32
-            or any(
-                not isinstance(url, str)
-                or len(url) > 2048
-                or not url.startswith(("stun:", "stuns:", "turn:", "turns:"))
-                for url in server[0]
-            )
-            or any(value is not None and (not isinstance(value, str) or len(value) > 16384) for value in server[1:])
-        ):
+        if (not isinstance(server, list) or not server or len(server) > 3 or not isinstance(server[0], list)
+                or not server[0] or len(server[0]) > 32
+                or any(not isinstance(url, str) or len(url) > 2048 or not url.startswith(("stun:", "stuns:", "turn:", "turns:")) for url in server[0])
+                or any(value is not None and (not isinstance(value, str) or len(value) > 16384) for value in server[1:])):
             return RPCParseResult("changed_shape")
     return RPCParseResult("success" if body[0] else "empty", value=body[0])
 
@@ -370,49 +332,26 @@ def parse_task_browser_credentials(body: Any, **_: Any) -> RPCParseResult:
 def parse_task_browser_answer(body: Any, **_: Any) -> RPCParseResult:
     if body == [] or body == [None]:
         return RPCParseResult("empty", value=None)
-    if (
-        not isinstance(body, list)
-        or len(body) < 3
-        or not isinstance(body[0], str)
-        or not body[0].startswith("v=0")
-        or len(body[0]) > 262144
-        or body[1] != "answer"
-        or not isinstance(body[2], str)
-        or not body[2]
-        or len(body[2]) > 8192
-    ):
+    if (not isinstance(body, list) or len(body) < 3 or not isinstance(body[0], str)
+            or not body[0].startswith("v=0") or len(body[0]) > 262144 or body[1] != "answer"
+            or not isinstance(body[2], str) or not body[2] or len(body[2]) > 8192):
         return RPCParseResult("changed_shape")
     candidates = body[3] if len(body) > 3 and body[3] is not None else []
     if not isinstance(candidates, list) or len(candidates) > 256:
         return RPCParseResult("changed_shape")
     for row in candidates:
-        if (
-            not isinstance(row, list)
-            or not row
-            or not isinstance(row[0], str)
-            or len(row[0]) > 8192
-            or (len(row) > 2 and row[2] is not None and not isinstance(row[2], str))
-            or (len(row) > 3 and row[3] is not None and (type(row[3]) is not int or not 0 <= row[3] <= 128))
-        ):
+        if (not isinstance(row, list) or not row or not isinstance(row[0], str) or len(row[0]) > 8192
+                or (len(row) > 2 and row[2] is not None and not isinstance(row[2], str))
+                or (len(row) > 3 and row[3] is not None and (type(row[3]) is not int or not 0 <= row[3] <= 128))):
             return RPCParseResult("changed_shape")
-    return RPCParseResult(
-        "success", value={"sdp": body[0], "type": body[1], "session_id": body[2], "candidates": candidates}
-    )
+    return RPCParseResult("success", value={"sdp": body[0], "type": body[1], "session_id": body[2], "candidates": candidates})
 
 
-def parse_workflow_turn(
-    body: Any, *, chat_id: str = "", rid: str = "", rcid: str | None = None, **_: Any
-) -> RPCParseResult:
+def parse_workflow_turn(body: Any, *, chat_id: str = "", rid: str = "", rcid: str | None = None,
+                         **_: Any) -> RPCParseResult:
     """Read one explicit reply; missing identity or alternative candidates are not completion."""
-    if (
-        not isinstance(body, list)
-        or not body
-        or not isinstance(body[0], list)
-        or not isinstance(chat_id, str)
-        or not chat_id.startswith("c_")
-        or not isinstance(rid, str)
-        or not rid
-    ):
+    if (not isinstance(body, list) or not body or not isinstance(body[0], list)
+            or not isinstance(chat_id, str) or not chat_id.startswith("c_") or not isinstance(rid, str) or not rid):
         return RPCParseResult("changed_shape")
     turns = [turn for turn in body[0] if _nested(turn, [0, 1]) == rid]
     if not turns:
@@ -430,11 +369,7 @@ def parse_workflow_turn(
     if not isinstance(candidate_id, str) or not candidate_id or (text is not None and not isinstance(text, str)):
         return RPCParseResult("changed_shape")
     complete = type(state) is int and state == 2 and isinstance(text, str) and bool(text.strip())
-    input_required = (
-        complete
-        and isinstance(text, str)
-        and "[googleusercontent.com/action_card_content/](https://googleusercontent.com/action_card_content/)" in text
-    )
+    input_required = complete and isinstance(text, str) and "[googleusercontent.com/action_card_content/](https://googleusercontent.com/action_card_content/)" in text
     confirmation: dict[str, Any] = {"input_options": []}
     clarification = native_clarification_card(candidate) if isinstance(candidate, list) else None
     card = native_confirmation_card(candidate) if isinstance(candidate, list) else None
@@ -445,48 +380,30 @@ def parse_workflow_turn(
     elif isinstance(card, list):
         input_required = complete
         if complete:
-            confirmation = parse_confirmation_replies(card, chat_id=chat_id, response_id=rid, candidate_id=candidate_id)
+            confirmation = parse_confirmation_replies(card, chat_id=chat_id, response_id=rid,
+                                                      candidate_id=candidate_id)
     setup = parse_app_setup_card(candidate)
     if setup["setup_card_present"]:
         input_required = False
         confirmation = {"input_options": []}
-    return RPCParseResult(
-        "success",
-        value={
-            "chat_id": chat_id,
-            "rid": rid,
-            "rcid": candidate_id,
-            "completed": complete and not input_required and not setup["setup_card_present"],
-            "text": text if complete and not input_required and not setup["setup_card_present"] else None,
-            "input_required": input_required,
-            **confirmation,
-            **setup,
-            "input_prompt": text if input_required else None,
-        },
-    )
+    return RPCParseResult("success", value={"chat_id": chat_id, "rid": rid, "rcid": candidate_id,
+                                             "completed": complete and not input_required and not setup["setup_card_present"],
+                                             "text": text if complete and not input_required and not setup["setup_card_present"] else None,
+                                             "input_required": input_required,
+                                             **confirmation,
+                                             **setup,
+                                             "input_prompt": text if input_required else None})
 
 
 def parse_completed_empty_media_turn(
-    body: Any,
-    *,
-    chat_id: str,
-    rid: str,
-    rcid: str,
-    text: str,
-    reject_code: int | None = None,
+    body: Any, *, chat_id: str, rid: str, rcid: str, text: str, reject_code: int | None = None,
 ) -> RPCParseResult:
     """Prove one exact completed reply has only empty rich-content containers."""
     return _parse_completed_media_turn(body, chat_id=chat_id, rid=rid, rcid=rcid, text=text, reject_code=reject_code)
 
 
 def parse_completed_music_failure_turn(
-    body: Any,
-    *,
-    chat_id: str,
-    rid: str,
-    rcid: str,
-    text: str,
-    reject_code: int | None = None,
+    body: Any, *, chat_id: str, rid: str, rcid: str, text: str, reject_code: int | None = None,
 ) -> RPCParseResult:
     """Prove the observed technical music failure card accompanies known NoTool text."""
     from ..constants import is_music_tool_unavailable_reply
@@ -499,28 +416,14 @@ def parse_completed_music_failure_turn(
 
 
 def _parse_completed_media_turn(
-    body: Any,
-    *,
-    chat_id: str,
-    rid: str,
-    rcid: str,
-    text: str,
-    reject_code: int | None = None,
+    body: Any, *, chat_id: str, rid: str, rcid: str, text: str, reject_code: int | None = None,
     music_error_card: bool = False,
 ) -> RPCParseResult:
     """Share exact completion/identity/URI guards without widening the empty-media proof."""
     if reject_code is not None:
         return RPCParseResult("rejected", reject_code=reject_code)
-    if (
-        not is_valid_remote_chat_id(chat_id)
-        or not rid
-        or not rcid
-        or not isinstance(text, str)
-        or not text.strip()
-        or not isinstance(body, list)
-        or not body
-        or not isinstance(body[0], list)
-    ):
+    if (not is_valid_remote_chat_id(chat_id) or not rid or not rcid or not isinstance(text, str) or not text.strip()
+            or not isinstance(body, list) or not body or not isinstance(body[0], list)):
         return RPCParseResult("changed_shape")
     turns = []
     for turn in body[0]:
@@ -546,13 +449,8 @@ def _parse_completed_media_turn(
         return RPCParseResult("changed_shape")
     observed = parse_workflow_turn(body, chat_id=chat_id, rid=rid, rcid=rcid)
     value = observed.value
-    if (
-        not observed.ok
-        or not isinstance(value, dict)
-        or value.get("completed") is not True
-        or value.get("text") != text
-        or type(_nested(selected[0], [8, 0])) is not int
-    ):
+    if (not observed.ok or not isinstance(value, dict) or value.get("completed") is not True
+            or value.get("text") != text or type(_nested(selected[0], [8, 0])) is not int):
         return RPCParseResult("changed_shape")
 
     def empty_rich(item: Any) -> bool:
@@ -567,11 +465,8 @@ def _parse_completed_media_turn(
             return any(has_location(child) for child in item.values())
         return False
 
-    rich_verified = (
-        parse_music_chat_turn_evidence(body, rid=rid, rcid=rcid).status == "rejected"
-        if music_error_card
-        else empty_rich(selected[0][12])
-    )
+    rich_verified = (parse_music_chat_turn_evidence(body, rid=rid, rcid=rcid).status == "rejected"
+                     if music_error_card else empty_rich(selected[0][12]))
     if not rich_verified or has_location(selected[0]):
         return RPCParseResult("changed_shape")
     return RPCParseResult("success", value=value)
@@ -629,7 +524,6 @@ def _remy_trigger(number: int, raw: Any) -> dict[str, Any]:
         raise ValueError("Invalid trigger")
     if number in (11, 13):
         return {"frequency": "unknown"}
-
     def f(n: int) -> Any:
         return _remy_field(raw, n)
 
@@ -638,11 +532,9 @@ def _remy_trigger(number: int, raw: Any) -> dict[str, Any]:
     if number == 4:
         result, window_field = {"frequency": "daily", "time": _remy_time(f(1))}, 2
     elif number in (5, 19):
-        result = {
-            "frequency": "weekly" if number == 5 else "monthly",
-            "weekdays" if number == 5 else "days_of_month": _remy_days(f(1), 7 if number == 5 else 31),
-            "time": _remy_time(f(2)),
-        }
+        result = {"frequency": "weekly" if number == 5 else "monthly",
+                  "weekdays" if number == 5 else "days_of_month": _remy_days(f(1), 7 if number == 5 else 31),
+                  "time": _remy_time(f(2))}
         window_field = 3
     elif number == 18:
         minute = f(1) if f(1) is not None else 0
@@ -690,7 +582,6 @@ def parse_remy_schedule_object(raw: Any, **_: Any) -> RPCParseResult:
     try:
         if not isinstance(raw, list) or not raw:
             raise ValueError("Invalid object")
-
         def f(n: int) -> Any:
             return _remy_field(raw, n)
 
@@ -716,32 +607,13 @@ def parse_remy_schedule_object(raw: Any, **_: Any) -> RPCParseResult:
             raise ValueError("Invalid trigger type")
         trigger = _remy_trigger(triggers[0], f(triggers[0])) if len(triggers) == 1 else {"frequency": "unknown"}
         known = not any(v is not None and i not in _REMY_READ_FIELDS for i, v in enumerate(raw, 1))
-        editable = (
-            kind == 1
-            and status in (1, 2)
-            and len(triggers) == 1
-            and trigger["frequency"] not in ("unknown", "gmail")
-            and known
-        )
+        editable = kind == 1 and status in (1, 2) and len(triggers) == 1 and trigger["frequency"] not in ("unknown", "gmail") and known
         projection = [_remy_field(raw, i) if i in _REMY_WRITABLE_FIELDS else None for i in range(1, 28)]
-        revision = hashlib.sha256(
-            json.dumps(projection, ensure_ascii=False, separators=(",", ":")).encode()
-        ).hexdigest()
-        result = {
-            "schedule_id": schedule_id,
-            "title": f(2) or "",
-            "instructions": f(8) or "",
-            "timezone": f(7) or "",
-            "status": status,
-            "kind": kind,
-            "trigger": trigger,
-            "conversation_id": f(12),
-            "project_id": f(27),
-            "starts_at": _remy_timestamp(f(14)),
-            "ends_at": _remy_timestamp(f(15)),
-            "editable": editable,
-            "revision": revision,
-        }
+        revision = hashlib.sha256(json.dumps(projection, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        result = {"schedule_id": schedule_id, "title": f(2) or "", "instructions": f(8) or "",
+                  "timezone": f(7) or "", "status": status, "kind": kind, "trigger": trigger,
+                  "conversation_id": f(12), "project_id": f(27), "starts_at": _remy_timestamp(f(14)),
+                  "ends_at": _remy_timestamp(f(15)), "editable": editable, "revision": revision}
         return RPCParseResult("success", value=result)
     except (ValueError, OverflowError, OSError, TypeError):
         return RPCParseResult("changed_shape")
@@ -770,6 +642,4 @@ def parse_remy_schedule_list(body: Any, **_: Any) -> RPCParseResult:
         schedules.append(parsed.value)
     if len({item["schedule_id"] for item in schedules}) != len(schedules):
         return RPCParseResult("changed_shape")
-    return RPCParseResult(
-        "success" if schedules else "empty", value={"schedules": schedules, "active_limit_reached": bool(flag)}
-    )
+    return RPCParseResult("success" if schedules else "empty", value={"schedules": schedules, "active_limit_reached": bool(flag)})

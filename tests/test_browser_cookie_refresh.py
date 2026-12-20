@@ -1,5 +1,4 @@
 """Tests for macOS on-demand browser cookie refresh LaunchAgent detection."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -28,67 +27,49 @@ def test_installed_on_demand_helper_recognizes_studio_direct_binary_and_open_n(m
     studio_bin.write_text("#!/bin/sh\n", encoding="utf-8")
 
     # 1. Direct GeminiWebStudio --once works even when legacy Gemini Cookie Refresh.app is absent
-    _write_agent(
-        tmp_path,
-        {
-            "Label": bcr.LABEL,
-            "ProgramArguments": [str(studio_bin), "--once"],
-            "KeepAlive": False,
-        },
-    )
+    _write_agent(tmp_path, {
+        "Label": bcr.LABEL,
+        "ProgramArguments": [str(studio_bin), "--once"],
+        "KeepAlive": False,
+    })
     assert bcr._installed_on_demand_helper() is True
 
     # 2. /usr/bin/open -n -g -W <Studio.app> --args --once is also accepted
-    _write_agent(
-        tmp_path,
-        {
-            "Label": bcr.LABEL,
-            "ProgramArguments": ["/usr/bin/open", "-n", "-g", "-W", str(studio_app), "--args", "--once"],
-            "KeepAlive": False,
-        },
-    )
+    _write_agent(tmp_path, {
+        "Label": bcr.LABEL,
+        "ProgramArguments": ["/usr/bin/open", "-n", "-g", "-W", str(studio_app), "--args", "--once"],
+        "KeepAlive": False,
+    })
     assert bcr._installed_on_demand_helper() is True
 
     # 3. /usr/bin/open -g -W WITHOUT -n must be rejected (would activate running GUI instead of --once)
-    _write_agent(
-        tmp_path,
-        {
-            "Label": bcr.LABEL,
-            "ProgramArguments": ["/usr/bin/open", "-g", "-W", str(studio_app), "--args", "--once"],
-            "KeepAlive": False,
-        },
-    )
+    _write_agent(tmp_path, {
+        "Label": bcr.LABEL,
+        "ProgramArguments": ["/usr/bin/open", "-g", "-W", str(studio_app), "--args", "--once"],
+        "KeepAlive": False,
+    })
     assert bcr._installed_on_demand_helper() is False
 
     # 4. KeepAlive=True or StartInterval set must be rejected (must stay one-shot on-demand)
-    _write_agent(
-        tmp_path,
-        {
-            "Label": bcr.LABEL,
-            "ProgramArguments": [str(studio_bin), "--once"],
-            "KeepAlive": True,
-        },
-    )
+    _write_agent(tmp_path, {
+        "Label": bcr.LABEL,
+        "ProgramArguments": [str(studio_bin), "--once"],
+        "KeepAlive": True,
+    })
     assert bcr._installed_on_demand_helper() is False
 
-    _write_agent(
-        tmp_path,
-        {
-            "Label": bcr.LABEL,
-            "ProgramArguments": [str(studio_bin), "--once"],
-            "StartInterval": 1800,
-        },
-    )
+    _write_agent(tmp_path, {
+        "Label": bcr.LABEL,
+        "ProgramArguments": [str(studio_bin), "--once"],
+        "StartInterval": 1800,
+    })
     assert bcr._installed_on_demand_helper() is False
 
     # 5. Suppression context disables helper discovery cleanly
-    _write_agent(
-        tmp_path,
-        {
-            "Label": bcr.LABEL,
-            "ProgramArguments": [str(studio_bin), "--once"],
-        },
-    )
+    _write_agent(tmp_path, {
+        "Label": bcr.LABEL,
+        "ProgramArguments": [str(studio_bin), "--once"],
+    })
     with bcr.without_browser_cookie_refresh():
         assert bcr._installed_on_demand_helper() is False
 
@@ -101,14 +82,11 @@ def test_installed_on_demand_helper_preserves_legacy_cookie_refresh_app_fallback
 
     legacy_app = tmp_path / "Applications/Gemini Cookie Refresh.app"
     legacy_app.mkdir(parents=True, exist_ok=True)
-    _write_agent(
-        tmp_path,
-        {
-            "Label": bcr.LABEL,
-            "ProgramArguments": ["/usr/bin/open", "-g", "-W", str(legacy_app), "--args", "--once"],
-            "KeepAlive": False,
-        },
-    )
+    _write_agent(tmp_path, {
+        "Label": bcr.LABEL,
+        "ProgramArguments": ["/usr/bin/open", "-g", "-W", str(legacy_app), "--args", "--once"],
+        "KeepAlive": False,
+    })
     assert bcr._installed_on_demand_helper() is True
 
     # Removing legacy app invalidates legacy plist cleanly

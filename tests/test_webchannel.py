@@ -17,7 +17,9 @@ def test_decodes_handshake_data_control_and_nested_protobuf():
     # field 2 -> message: field 1 = 3, field 7 -> empty message
     message = b"\x12\x04\x08\x03\x3a\x00"
     encoded = base64.b64encode(message).decode()
-    stream = frame([[0, ["c", "synthetic", "", 8, 15, 1000]]]) + frame([[1, [encoded]], [2, ["noop"]], [3, ["stop"]]])
+    stream = frame([[0, ["c", "synthetic", "", 8, 15, 1000]]]) + frame(
+        [[1, [encoded]], [2, ["noop"]], [3, ["stop"]]]
+    )
     frames = decode_frames(stream)
     assert [entry.kind for entry in frames] == ["handshake", "data", "control", "control"]
     assert [entry.sequence for entry in frames] == [0, 1, 2, 3]
@@ -38,19 +40,7 @@ def test_rejects_truncated_or_invalid_framing(data):
         decode_frames(data)
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        None,
-        {},
-        [[0, ["halt"]]],
-        [[0, ["bad?"]]],
-        [[0, ["noop", 1]]],
-        [[True, ["stop"]]],
-        [[0, ["c", "x"]]],
-        [[0, ["!invalid!"]]],
-    ],
-)
+@pytest.mark.parametrize("value", [None, {}, [[0, ["halt"]]], [[0, ["bad?"]]], [[0, ["noop", 1]]], [[True, ["stop"]]], [[0, ["c", "x"]]], [[0, ["!invalid!"]]]])
 def test_rejects_changed_or_unrecognized_envelopes(value):
     with pytest.raises(ValueError):
         decode_frames(frame(value))

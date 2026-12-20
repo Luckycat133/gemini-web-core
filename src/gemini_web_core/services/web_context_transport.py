@@ -14,7 +14,8 @@ class WebContextUnavailable(RuntimeError):
 
 async def _batch(client: Any, key: str, **arguments: Any) -> Any:
     contract = get_contract(key)
-    response = await execute_contract(client, key, retry_count=0 if contract.mode == "mutation" else None, **arguments)
+    response = await execute_contract(client, key, retry_count=0 if contract.mode == "mutation" else None,
+                                      **arguments)
     if getattr(response, "status_code", None) != 200:
         raise WebContextUnavailable("The Web metadata HTTP response was not accepted.")
     envelope = parse_rpc_envelope(getattr(response, "text", "") or "", contract.rpc_id)
@@ -27,8 +28,8 @@ async def _batch(client: Any, key: str, **arguments: Any) -> Any:
     result = parse_contract_body(contract, envelope.bodies[0])
     if not result.ok:
         raise WebContextUnavailable("The Web metadata response shape changed.")
-    if key == "tasks.get" and result.value is None:
-        raise WebContextUnavailable("An empty Task reply is not verified absence.")
+    if key == 'tasks.get' and result.value is None:
+        raise WebContextUnavailable('An empty Task reply is not verified absence.')
     return result.value
 
 
@@ -38,18 +39,13 @@ async def fetch_notebooklm_metadata(client: Any) -> list[dict[str, Any]]:
 
 
 async def fetch_task_metadata(client: Any, chat_id: str) -> dict[str, Any] | None:
-    return cast(
-        dict[str, Any] | None, await await_before_deadline(_batch(client, "tasks.get", chat_id=chat_id), timeout=30)
-    )
+    return cast(dict[str, Any] | None,
+                await await_before_deadline(_batch(client, "tasks.get", chat_id=chat_id), timeout=30))
 
 
 async def fetch_task_metadata_page(client: Any, limit: int, page_token: str | None = None) -> dict[str, Any]:
-    return cast(
-        dict[str, Any],
-        await await_before_deadline(
-            _batch(client, "tasks.list", page_size=limit, next_page_token=page_token), timeout=30
-        ),
-    )
+    return cast(dict[str, Any], await await_before_deadline(
+        _batch(client, "tasks.list", page_size=limit, next_page_token=page_token), timeout=30))
 
 
 async def delete_task_metadata(client: Any, chat_id: str) -> None:
@@ -60,8 +56,7 @@ async def delete_task_metadata(client: Any, chat_id: str) -> None:
 async def update_task_metadata(client: Any, chat_id: str, field: TaskMetadataField, value: str | bool) -> None:
     """Dispatch one field-masked update and leave verification to a fresh Task read."""
     task = await await_before_deadline(
-        _batch(client, "tasks.update_metadata", chat_id=chat_id, field=field, value=value),
-        timeout=30,
+        _batch(client, "tasks.update_metadata", chat_id=chat_id, field=field, value=value), timeout=30,
     )
     if not isinstance(task, dict) or task.get("chat_id") != chat_id:
         raise WebContextUnavailable("The Task metadata update response did not identify the exact Task.")
@@ -81,13 +76,12 @@ async def refresh_task_schedule_guard(client: Any, chat_id: str, *, store: Any =
     if not isinstance(value, dict) or value.get("chat_id") != chat_id:
         raise WebContextUnavailable("The exact Task schedule references were not observed.")
     guards = TaskScheduleGuardStore(getattr(store, "path", None))
-    guards.replace_chat(owner, chat_id, value["schedule_ids"])
-    return cast(list[str], value["schedule_ids"])
+    guards.replace_chat(owner, chat_id, value['schedule_ids'])
+    return cast(list[str], value['schedule_ids'])
 
 
-async def fetch_task_progress_turn(
-    client: Any, chat_id: str, rid: str | None = None, candidate_id: str | None = None
-) -> dict[str, Any] | None:
+async def fetch_task_progress_turn(client: Any, chat_id: str, rid: str | None = None,
+                                   candidate_id: str | None = None) -> dict[str, Any] | None:
     """Explicit Task-account activity read, distinct from operation answer recovery."""
     from ..infrastructure.account_identity import current_account_key
 
@@ -97,42 +91,37 @@ async def fetch_task_progress_turn(
     task = await fetch_task_metadata(client, chat_id)
     if current_account_key() != owner:
         raise WebContextUnavailable("The Task account changed.")
-    if not task or task.get("chat_id") != chat_id:
+    if not task or task.get('chat_id') != chat_id:
         raise WebContextUnavailable("The exact Task was not observed.")
     if rid is None:
-        items = await await_before_deadline(
-            _batch(client, "tasks.progress_latest", chat_id=chat_id, limit=1), timeout=30
-        )
+        items = await await_before_deadline(_batch(client, 'tasks.progress_latest', chat_id=chat_id, limit=1), timeout=30)
         if not isinstance(items, list) or len(items) != 1:
             return None
         value = items[0]
     else:
-        value = await await_before_deadline(_batch(client, "tasks.progress_turn", chat_id=chat_id, rid=rid), timeout=30)
+        value = await await_before_deadline(_batch(client, 'tasks.progress_turn', chat_id=chat_id, rid=rid), timeout=30)
     if current_account_key() != owner:
         raise WebContextUnavailable("The Task account changed.")
-    if (
-        not isinstance(value, dict)
-        or value.get("chat_id") != chat_id
-        or (rid is not None and value.get("response_id") != rid)
-    ):
+    if (not isinstance(value, dict) or value.get('chat_id') != chat_id
+            or (rid is not None and value.get('response_id') != rid)):
         raise WebContextUnavailable("The Task turn identity did not match.")
-    candidates = value["candidates"]
+    candidates = value['candidates']
     selected = [candidate for candidate in candidates if candidate[0] == candidate_id] if candidate_id else candidates
     if len(selected) != 1:
         raise WebContextUnavailable("The Task candidate is ambiguous or unavailable.")
     turn_result: dict[str, Any] = {
-        "chat_id": chat_id,
-        "response_id": value["response_id"],
-        "candidate": selected[0],
-        "latest_verified": rid is None,
-        "upstream_status": task.get("upstream_status"),
+        'chat_id': chat_id,
+        'response_id': value['response_id'],
+        'candidate': selected[0],
+        'latest_verified': rid is None,
+        'upstream_status': task.get('upstream_status'),
     }
-    if isinstance(value.get("model_id"), str) and value["model_id"].strip():
-        turn_result["model_id"] = value["model_id"].strip()
-    if type(value.get("client_origin")) is int:
-        turn_result["client_origin"] = value["client_origin"]
-    if isinstance(value.get("bound_device"), list) and value["bound_device"]:
-        turn_result["bound_device"] = list(value["bound_device"])
+    if isinstance(value.get('model_id'), str) and value['model_id'].strip():
+        turn_result['model_id'] = value['model_id'].strip()
+    if type(value.get('client_origin')) is int:
+        turn_result['client_origin'] = value['client_origin']
+    if isinstance(value.get('bound_device'), list) and value['bound_device']:
+        turn_result['bound_device'] = list(value['bound_device'])
     return turn_result
 
 
@@ -143,19 +132,16 @@ async def fetch_recent_task_turns(client: Any, chat_id: str, limit: int = 8) -> 
     owner = current_account_key()
     if not owner:
         raise WebContextUnavailable("The Task account is unavailable.")
-    items = await await_before_deadline(
-        _batch(client, "tasks.progress_latest", chat_id=chat_id, limit=limit), timeout=30
-    )
+    items = await await_before_deadline(_batch(client, 'tasks.progress_latest', chat_id=chat_id, limit=limit), timeout=30)
     if current_account_key() != owner:
         raise WebContextUnavailable("The Task account changed.")
     if not isinstance(items, list):
         return []
-    return [item for item in items if isinstance(item, dict) and item.get("chat_id") == chat_id]
+    return [item for item in items if isinstance(item, dict) and item.get('chat_id') == chat_id]
 
 
-async def fetch_task_browser_turn(
-    client: Any, chat_id: str, rid: str | None = None, candidate_id: str | None = None
-) -> dict[str, Any] | None:
+async def fetch_task_browser_turn(client: Any, chat_id: str, rid: str | None = None,
+                                  candidate_id: str | None = None) -> dict[str, Any] | None:
     """Refresh VM credentials through the native history path, bound to the exact turn.
 
     The live viewer uses ListConversationTurns. Its opaque VM credential differs
@@ -166,42 +152,32 @@ async def fetch_task_browser_turn(
 
     owner = current_account_key()
     if not owner:
-        raise WebContextUnavailable("The Task account is unavailable.")
+        raise WebContextUnavailable('The Task account is unavailable.')
     task = await fetch_task_metadata(client, chat_id)
-    if current_account_key() != owner or not task or task.get("chat_id") != chat_id:
-        raise WebContextUnavailable("The exact Task account could not be verified.")
-    items = await await_before_deadline(
-        _batch(client, "tasks.progress_latest", chat_id=chat_id, limit=100 if rid else 1), timeout=30
-    )
+    if current_account_key() != owner or not task or task.get('chat_id') != chat_id:
+        raise WebContextUnavailable('The exact Task account could not be verified.')
+    items = await await_before_deadline(_batch(client, 'tasks.progress_latest', chat_id=chat_id,
+                                              limit=100 if rid else 1), timeout=30)
     if current_account_key() != owner:
-        raise WebContextUnavailable("The Task account changed.")
+        raise WebContextUnavailable('The Task account changed.')
     if not isinstance(items, list):
-        raise WebContextUnavailable("The browser turn list was not observed.")
+        raise WebContextUnavailable('The browser turn list was not observed.')
     if rid is None and len(items) != 1:
-        raise WebContextUnavailable("The latest browser turn response exceeded its read window.")
-    turns = [
-        item for item in items if item.get("chat_id") == chat_id and (rid is None or item.get("response_id") == rid)
-    ]
+        raise WebContextUnavailable('The latest browser turn response exceeded its read window.')
+    turns = [item for item in items if item.get('chat_id') == chat_id and (rid is None or item.get('response_id') == rid)]
     if len(turns) != 1:
-        raise WebContextUnavailable("The exact browser turn was not found in the bounded read window.")
+        raise WebContextUnavailable('The exact browser turn was not found in the bounded read window.')
     value = turns[0]
-    candidates = [item for item in value["candidates"] if candidate_id is None or item[0] == candidate_id]
+    candidates = [item for item in value['candidates'] if candidate_id is None or item[0] == candidate_id]
     if len(candidates) != 1:
-        raise WebContextUnavailable("The exact browser candidate is ambiguous or unavailable.")
-    return {
-        "chat_id": chat_id,
-        "response_id": value["response_id"],
-        "candidate": candidates[0],
-        "candidate_id": candidates[0][0],
-        "latest_verified": rid is None,
-    }
+        raise WebContextUnavailable('The exact browser candidate is ambiguous or unavailable.')
+    return {'chat_id': chat_id, 'response_id': value['response_id'], 'candidate': candidates[0],
+            'candidate_id': candidates[0][0], 'latest_verified': rid is None}
 
 
-async def fetch_workflow_turn(
-    client: Any, chat_id: str, rid: str, rcid: str | None, *, limit: int = 100
-) -> dict[str, Any] | None:
+async def fetch_workflow_turn(client: Any, chat_id: str, rid: str, rcid: str | None,
+                              *, limit: int = 100) -> dict[str, Any] | None:
     """Observe an exact reply without sending a prompt or picking an unrelated turn."""
-
     async def read() -> dict[str, Any] | None:
         contract = get_contract("web_workflow.turn")
         response = await execute_contract(client, contract.key, chat_id=chat_id, limit=limit)
@@ -214,7 +190,6 @@ async def fetch_workflow_turn(
         if not parsed.ok:
             raise WebContextUnavailable("Reply read-back identity or shape changed.")
         return cast(dict[str, Any] | None, parsed.value)
-
     return cast(dict[str, Any] | None, await await_before_deadline(read(), timeout=60))
 
 
@@ -223,16 +198,15 @@ async def fetch_task_file_cards(client: Any, chat_id: str, rid: str, rcid: str) 
     from ..infrastructure.task_files import parse_task_files
 
     async def read() -> tuple[Any, ...]:
-        contract = get_contract("web_workflow.turn")
+        contract = get_contract('web_workflow.turn')
         response = await execute_contract(client, contract.key, chat_id=chat_id, limit=100)
-        if getattr(response, "status_code", None) != 200:
-            raise WebContextUnavailable("Task file read-back HTTP response was not accepted.")
-        envelope = parse_rpc_envelope(getattr(response, "text", "") or "", contract.rpc_id)
+        if getattr(response, 'status_code', None) != 200:
+            raise WebContextUnavailable('Task file read-back HTTP response was not accepted.')
+        envelope = parse_rpc_envelope(getattr(response, 'text', '') or '', contract.rpc_id)
         if not envelope.parsed or envelope.reject_code is not None or len(envelope.bodies) != 1:
-            raise WebContextUnavailable("Task file read-back envelope was not accepted.")
+            raise WebContextUnavailable('Task file read-back envelope was not accepted.')
         parsed = parse_task_files(envelope.bodies[0], rid=rid, rcid=rcid)
         if not parsed.ok:
-            raise WebContextUnavailable("Task file candidate or card shape was not verified.")
+            raise WebContextUnavailable('Task file candidate or card shape was not verified.')
         return cast(tuple[Any, ...], parsed.value)
-
     return cast(tuple[Any, ...], await await_before_deadline(read(), timeout=60))

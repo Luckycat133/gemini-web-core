@@ -1,5 +1,4 @@
 """Request one refresh from the user's existing permission-owning macOS helper."""
-
 from __future__ import annotations
 
 import asyncio
@@ -62,36 +61,21 @@ def _matches_on_demand_helper(program_args: object, *, home: Path) -> bool:
         if studio_bin.is_file() and program_args == [str(studio_bin), "--once"]:
             return True
         if studio_app.is_dir() and program_args == [
-            "/usr/bin/open",
-            "-n",
-            "-g",
-            "-W",
-            str(studio_app),
-            "--args",
-            "--once",
+            "/usr/bin/open", "-n", "-g", "-W", str(studio_app), "--args", "--once",
         ]:
             return True
     # Legacy fallback for non-Studio hosts still using standalone Gemini Cookie Refresh.app.
     for legacy_app in _legacy_app_candidates(home):
         if legacy_app.is_dir() and program_args == [
-            "/usr/bin/open",
-            "-g",
-            "-W",
-            str(legacy_app),
-            "--args",
-            "--once",
+            "/usr/bin/open", "-g", "-W", str(legacy_app), "--args", "--once",
         ]:
             return True
     return False
 
 
 def _installed_on_demand_helper() -> bool:
-    if (
-        sys.platform != "darwin"
-        or not _ALLOW_REFRESH.get()
-        or os.environ.get("PYTEST_CURRENT_TEST")
-        or os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1"
-    ):
+    if (sys.platform != "darwin" or not _ALLOW_REFRESH.get()
+            or os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1"):
         return False
     home = Path.home()
     agent = home / "Library/LaunchAgents" / f"{LABEL}.plist"
@@ -109,11 +93,8 @@ def _installed_on_demand_helper() -> bool:
 
 async def _kickstart_helper() -> bool:
     process = await asyncio.create_subprocess_exec(
-        "/bin/launchctl",
-        "kickstart",
-        f"gui/{os.getuid()}/{LABEL}",
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.DEVNULL,
+        "/bin/launchctl", "kickstart", f"gui/{os.getuid()}/{LABEL}",
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
     )
     try:
         return await asyncio.wait_for(process.wait(), timeout=5) == 0
@@ -141,7 +122,6 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
     if not expected_psid or not _installed_on_demand_helper():
         return None
     import fcntl
-
     old_signature = _verified_browser_session_cache_signature()
     current = _load_verified_browser_session_cache(allow_stale=True)
     if current and current[0].get("__Secure-1PSID") != expected_psid:
@@ -162,13 +142,9 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
     def fresh_cache() -> VerifiedBrowserRefresh | None:
         signature = _verified_browser_session_cache_signature()
         cached = _load_verified_browser_session_cache()
-        if (
-            signature
-            and signature != old_signature
-            and cached
-            and cached[0].get("__Secure-1PSID") == expected_psid
-            and _verified_browser_session_cache_signature() == signature
-        ):
+        if (signature and signature != old_signature and cached
+                and cached[0].get("__Secure-1PSID") == expected_psid
+                and _verified_browser_session_cache_signature() == signature):
             return VerifiedBrowserRefresh(cached[0], cached[1], signature)
         return None
 

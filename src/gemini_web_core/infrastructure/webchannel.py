@@ -40,7 +40,7 @@ def _varint(data: bytes, pos: int) -> tuple[int, int]:
         pos += 1
         if index == 9 and byte > 1:
             raise ValueError("varint overflow")
-        value |= (byte & 0x7F) << (7 * index)
+        value |= (byte & 0x7f) << (7 * index)
         if byte < 0x80:
             return value, pos
     raise ValueError("varint overflow")
@@ -107,12 +107,7 @@ def decode_frames(data: bytes) -> list[WebChannelFrame]:
             if not isinstance(parts, list) or not parts or not isinstance(parts[0], str):
                 raise ValueError("invalid envelope body")
             if parts[0] == "c":
-                if (
-                    len(parts) != 6
-                    or not isinstance(parts[1], str)
-                    or not isinstance(parts[2], str)
-                    or any(isinstance(v, bool) or not isinstance(v, int) for v in parts[3:])
-                ):
+                if len(parts) != 6 or not isinstance(parts[1], str) or not isinstance(parts[2], str) or any(isinstance(v, bool) or not isinstance(v, int) for v in parts[3:]):
                     raise ValueError("invalid handshake")
                 result.append(WebChannelFrame(sequence, "handshake"))
             elif parts[0] in ("noop", "stop"):

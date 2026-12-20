@@ -39,7 +39,7 @@ def test_read_cookie_jar_filters_expired_and_host_scoped_cookies():
 def test_chrome_selected_profile_directory_reads_local_state(tmp_path: Path):
     local_state = tmp_path / "Local State"
     local_state.write_text(
-        '{"profile": {"last_used": "Profile 2"}}',
+        "{\"profile\": {\"last_used\": \"Profile 2\"}}",
         encoding="utf-8",
     )
     selected = discovery.chrome_selected_profile_directory(

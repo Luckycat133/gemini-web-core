@@ -47,7 +47,6 @@ logger = logging.getLogger(__name__)
 
 try:
     from .cookie_manager import CookieData, get_cookie_manager, init_cookie_manager
-
     COOKIE_MANAGER_AVAILABLE = True
 except ImportError:
     COOKIE_MANAGER_AVAILABLE = False
@@ -98,7 +97,6 @@ def _install_history_compatibility(client: Any) -> Any:
 
     list_chats = getattr(client, "list_chats", None)
     if callable(list_chats):
-
         @wraps(list_chats)
         def list_chats_compatible(*args: Any, **kwargs: Any) -> Any:
             return _adapt_history_value(list_chats(*args, **kwargs))
@@ -110,7 +108,6 @@ def _install_history_compatibility(client: Any) -> Any:
 
     read_chat = getattr(client, "read_chat", None)
     if callable(read_chat):
-
         @wraps(read_chat)
         async def read_chat_compatible(*args: Any, **kwargs: Any) -> Any:
             result = read_chat(*args, **kwargs)
@@ -166,7 +163,6 @@ def _session_data_to_dict(data: Optional[SessionData]) -> Optional[Dict[str, Any
 
 
 # ============ 客户端管理接口 ============
-
 
 def get_gemini_client() -> Any:
     """获取 GeminiClient，并规范化混合对象/映射历史返回值。"""
@@ -229,7 +225,6 @@ async def recover_client_connection(*, refresh_browser_cookie: bool = False) -> 
 
 
 # ============ 会话管理接口 ============
-
 
 def create_session(
     session: Any,
@@ -335,7 +330,6 @@ def list_sessions() -> Dict[str, Dict[str, Any]]:
 
 # ============ 远程聊天清理接口 ============
 
-
 def schedule_remote_chat_cleanup_from_response(
     response: Any,
     retain_chat: bool = False,
@@ -370,12 +364,8 @@ def schedule_remote_chat_cleanup(
     """登记远端 Gemini chat 的自动删除任务。"""
     if _owner_account is not None:
         return _cleanup_manager.schedule_cleanup_result(
-            cid,
-            retain_chat=retain_chat,
-            delete_after_seconds=delete_after_seconds,
-            source=source,
-            reschedule_pending=reschedule_pending,
-            _owner_account=_owner_account,
+            cid, retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
+            source=source, reschedule_pending=reschedule_pending, _owner_account=_owner_account,
         )
     return _lifecycle_service.schedule_cleanup(
         cid,
@@ -412,23 +402,14 @@ async def finalize_remote_chat_cleanup(
     try:
         if retain_chat or delay > 0 or not is_valid_remote_chat_id(cid):
             return schedule_remote_chat_cleanup(
-                cid,
-                retain_chat=retain_chat,
-                delete_after_seconds=delete_after_seconds,
-                source=source,
-                reschedule_pending=True,
-                _owner_account=owner,
+                cid, retain_chat=retain_chat, delete_after_seconds=delete_after_seconds, source=source,
+                reschedule_pending=True, _owner_account=owner,
             )
         # Apply the latest explicit policy synchronously without launching a
         # competing delete task that might use a different client instance.
         observation = _cleanup_manager.schedule_cleanup_result(
-            cid,
-            retain_chat=False,
-            delete_after_seconds=0,
-            source=source,
-            dispatch=False,
-            reschedule_pending=True,
-            _owner_account=owner,
+            cid, retain_chat=False, delete_after_seconds=0, source=source, dispatch=False,
+            reschedule_pending=True, _owner_account=owner,
         )
         if not account_matches(owner, _cleanup_manager._account_key_provider()):
             return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid, source=source)
@@ -440,14 +421,10 @@ async def finalize_remote_chat_cleanup(
             return _cleanup_manager.record_cleanup_failure(cid, error, source=source, expected_account=owner)
         except Exception as persistence_error:
             diagnostic = new_diagnostic_id()
-            logger.warning(
-                "Cleanup metadata not persisted diagnostic_id=%s error_type=%s",
-                diagnostic,
-                type(persistence_error).__name__,
-            )
-            return CleanupObservation(
-                state=CleanupState.FAILED, upstream_chat_id=cid, attempts=1, diagnostic_id=diagnostic, source=source
-            )
+            logger.warning("Cleanup metadata not persisted diagnostic_id=%s error_type=%s",
+                           diagnostic, type(persistence_error).__name__)
+            return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid,
+                                      attempts=1, diagnostic_id=diagnostic, source=source)
 
 
 async def finalize_remote_chat_cleanup_from_response(
@@ -465,12 +442,8 @@ async def finalize_remote_chat_cleanup_from_response(
     if getattr(response, "_mcp_native_media", False) is True:
         source += ":native_media_browser"
     return await finalize_remote_chat_cleanup(
-        extract_remote_chat_id(response),
-        retain_chat=retain_chat,
-        delete_after_seconds=delete_after_seconds,
-        source=source,
-        client=client,
-        expected_account=expected_account,
+        extract_remote_chat_id(response), retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
+        source=source, client=client, expected_account=expected_account,
     )
 
 
@@ -492,11 +465,8 @@ async def delete_remote_chat_result(
             return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid)
     if client is None:
         await initialize_client()
-        if (
-            isinstance(manager, RemoteChatCleanupManager)
-            and expected_account is not None
-            and not account_matches(expected_account, manager._account_key_provider())
-        ):
+        if (isinstance(manager, RemoteChatCleanupManager) and expected_account is not None
+                and not account_matches(expected_account, manager._account_key_provider())):
             return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid)
         client = get_gemini_client()
     return await _lifecycle_service.delete_chat_result(cid, client=client, expected_account=expected_account)
@@ -595,10 +565,7 @@ async def server_lifespan(_server: Any):
     # or explicit `gemini-web-cli approve-tasks`). Long-lived stdio MCP server children spawned by
     # desktop apps must not run stale duplicate approval watchers unless explicitly opted in.
     mcp_watcher_opt_in = os.environ.get("GEMINI_MCP_WEB_APPROVAL_WATCHER", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
+        "1", "true", "yes", "on",
     }
     if mcp_watcher_opt_in and web_task_approvals_enabled():
         token = _YIELD_TO_LOCAL_GATEWAY.set(True)
@@ -630,8 +597,7 @@ async def server_lifespan(_server: Any):
                         await _await_shutdown_step(outcome, deadline)
                 if asyncio.get_running_loop().time() < deadline:
                     await _await_shutdown_step(
-                        _lifecycle_service.reset_all(delete_callback=delete_remote_chat_result),
-                        deadline,
+                        _lifecycle_service.reset_all(delete_callback=delete_remote_chat_result), deadline,
                     )
                 if asyncio.get_running_loop().time() < deadline:
                     await _await_shutdown_step(_drain_due_cleanup(), deadline)
@@ -662,7 +628,6 @@ async def _await_shutdown_step(awaitable: Any, deadline: float) -> bool:
 
 
 # ============ Cookie 管理接口 ============
-
 
 def _on_cookie_update(cookie_data: CookieData) -> None:
     """Cookie 更新回调"""
@@ -754,10 +719,6 @@ def get_cookie_status() -> Dict[str, Any]:
     if not COOKIE_MANAGER_AVAILABLE:
         return {"available": False, "message": "Cookie Manager 不可用"}
     status, info = get_cookie_manager().get_cookie_status()
-    return {
-        **info,
-        "available": True,
-        "status": status.value,
-        "browser_auto_load": browser_cookie_auto_load_enabled(),
-        "browser_auth_reason": _client_manager.browser_auth_reason,
-    }
+    return {**info, "available": True, "status": status.value,
+            "browser_auto_load": browser_cookie_auto_load_enabled(),
+            "browser_auth_reason": _client_manager.browser_auth_reason}

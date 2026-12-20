@@ -45,12 +45,10 @@ class _AccountReadClient:
         if not callable(value):
             check_account_read()
             return value
-
         def call(*args: Any, **kwargs: Any) -> Any:
             check_account_read()
             result = value(*args, **kwargs)
             if inspect.isawaitable(result):
-
                 async def checked() -> Any:
                     try:
                         check_account_read()
@@ -63,16 +61,15 @@ class _AccountReadClient:
                     finally:
                         check_account_read()
                     return output
-
                 return checked()
             check_account_read()
             return result
-
         return call
 
 
 def bind_account_read_client(client: Any) -> Any:
     return _AccountReadClient(client) if _read_account.get() else client
+
 
 
 def format_timestamp(timestamp: object) -> str:
@@ -157,34 +154,20 @@ def compact_history_payload(action: str, payload: dict[str, Any]) -> dict[str, A
     """Keep actionable identities and pagination; omit repeated metadata prose."""
     if action not in {"list", "search", "read"}:
         return payload
-    keys = (
-        "chat_id",
-        "query",
-        "count",
-        "match_count",
-        "scanned_count",
-        "total_count",
-        "offset",
-        "limit",
-        "has_more",
-        "next_offset",
-        "scan_turns",
-        "turns",
-    )
+    keys = ("chat_id", "query", "count", "match_count", "scanned_count", "total_count",
+            "offset", "limit", "has_more", "next_offset", "scan_turns", "turns")
     result = {key: payload[key] for key in keys if key in payload}
     diagnostic = payload.get("diagnostic")
     if isinstance(diagnostic, dict):
-        coverage = {
-            key: diagnostic[key]
-            for key in ("source", "source_rpc", "fetched_count", "has_remote_more")
-            if key in diagnostic
-        }
+        coverage = {key: diagnostic[key] for key in ("source", "source_rpc", "fetched_count", "has_remote_more")
+                    if key in diagnostic}
         coverage["scope"] = "current_metadata_page" if action == "search" else "fetched_metadata"
         result["coverage"] = coverage
     items_key = "matches" if action == "search" else "items"
     if items_key in payload:
         fields = ("id", "title", "is_pinned", "matched_fields", "snippets")
-        result[items_key] = [{key: item[key] for key in fields if key in item} for item in payload[items_key]]
+        result[items_key] = [{key: item[key] for key in fields if key in item}
+                             for item in payload[items_key]]
     return result
 
 
@@ -503,18 +486,12 @@ async def delete_chat_result(
         )
 
     owner = expected_account or account_key_provider()
-
     def account_failure() -> DomainResult[dict[str, Any]]:
-        return DomainResult.failure(
-            DomainErrorCode.AUTH_REQUIRED,
-            "Gemini account changed or is unavailable.",
-            verification_status="account_mismatch",
-        )
-
+        return DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable.",
+                                    verification_status="account_mismatch")
     if not owner or account_key_provider() != owner:
         return account_failure()
     from ..thinking_client import mutation_scope
-
     try:
         with mutation_scope(owner=owner, account_key_provider=account_key_provider):
             await client.delete_chat(normalized_chat_id)  # type: ignore[attr-defined]
@@ -533,9 +510,9 @@ async def delete_chat_result(
         )
 
     try:
-        absent, observation_details = await observe_chat_absence(
-            client, normalized_chat_id, expected_account=owner, account_key_provider=account_key_provider
-        )
+        absent, observation_details = await observe_chat_absence(client, normalized_chat_id,
+                                                                  expected_account=owner,
+                                                                  account_key_provider=account_key_provider)
         if account_key_provider() != owner:
             return account_failure()
     except Exception as error:
@@ -567,12 +544,8 @@ async def delete_chat_result(
             try:
                 _cleanup_manager.record_explicit_verified_absence(normalized_chat_id, expected_account=owner)
             except (OSError, sqlite3.Error):
-                warnings = (
-                    DomainWarning(
-                        code="cleanup_ledger_unverified",
-                        message="The chat is absent, but its local cleanup ledger could not be updated.",
-                    ),
-                )
+                warnings = (DomainWarning(code="cleanup_ledger_unverified",
+                                          message="The chat is absent, but its local cleanup ledger could not be updated."),)
         return DomainResult.success(
             _deletion_payload(normalized_chat_id, True, "verified_absent", "history.exact"),
             verification_status="verified_absent",

@@ -53,11 +53,8 @@ def is_flash_lite_model_name(value: str) -> bool:
 
 def model_policy_family(model: Any) -> str:
     """Classify exact discovered labels and reject conflicting family evidence."""
-    labels = (
-        getattr(model, "model_name", ""),
-        getattr(model, "display_name", ""),
-        *(getattr(model, "aliases", None) or ()),
-    )
+    labels = (getattr(model, "model_name", ""), getattr(model, "display_name", ""),
+              *(getattr(model, "aliases", None) or ()))
     families = set()
     for label in labels:
         if not isinstance(label, str):
@@ -72,7 +69,9 @@ def model_policy_family(model: Any) -> str:
         elif match := re.fullmatch(r"(?:gemini-)?(?:\d+(?:\.\d+)?-)?(flash|pro)(?:-preview)?", normalized):
             families.add(match.group(1))
     if "lite" in families and len(families) > 1:
-        raise ModelPolicyError("Conflicting Flash-Lite metadata cannot bypass verified Flash quota exhaustion policy.")
+        raise ModelPolicyError(
+            "Conflicting Flash-Lite metadata cannot bypass verified Flash quota exhaustion policy."
+        )
     return next(iter(families)) if len(families) == 1 else "unknown"
 
 
@@ -139,17 +138,13 @@ class ModelPolicyError(RuntimeError):
 
 
 _policy_context: ContextVar[ModelPolicyContext] = ContextVar(
-    "gemini_model_policy",
-    default=ModelPolicyContext("unspecified"),
+    "gemini_model_policy", default=ModelPolicyContext("unspecified"),
 )
 
 
 @contextmanager
 def model_policy_scope(
-    purpose: str,
-    *,
-    allow_fallback: bool = False,
-    requested_alias: str | None = None,
+    purpose: str, *, allow_fallback: bool = False, requested_alias: str | None = None,
 ) -> Iterator[None]:
     token = _policy_context.set(ModelPolicyContext(purpose, allow_fallback, requested_alias))
     try:

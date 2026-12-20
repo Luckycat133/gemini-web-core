@@ -13,17 +13,12 @@ from gemini_web_core.services import web_task_approvals as w
 @pytest.fixture
 def approval(monkeypatch):
     from gemini_web_core import thinking_client
-
     monkeypatch.setattr(thinking_client, "current_account_key", lambda: "owner")
     monkeypatch.setattr(w, "current_account_key", lambda: "owner")
     monkeypatch.setattr(w, "web_task_approvals_enabled", lambda: True)
     card = SimpleNamespace(
-        chat_id="c_t",
-        response_id="r_1",
-        candidate_id="rc_1",
-        model_id="carbon",
-        local_machine=False,
-        summary=SimpleNamespace(kind="confirmation"),
+        chat_id="c_t", response_id="r_1", candidate_id="rc_1", model_id="carbon",
+        local_machine=False, summary=SimpleNamespace(kind="confirmation"),
         confirmation={"input_card": {"replies": [{"input_option_id": "id", "action_choice_id": None}]}},
     )
     monkeypatch.setattr(w, "pending_web_task_card", lambda turn: card)
@@ -67,11 +62,7 @@ def test_single_submission_and_verified_summary(monkeypatch, approval, outcome):
         client.generate_content.assert_awaited_once()
         assert client.generate_content.await_args.kwargs["model"] == "carbon"
         store.finish_web_task_approval.assert_called_once_with(
-            "owner",
-            "c_t",
-            "r_1",
-            "rc_1",
-            continuation_verified=outcome == "delayed",
+            "owner", "c_t", "r_1", "rc_1", continuation_verified=outcome == "delayed",
         )
 
 
@@ -99,7 +90,6 @@ def test_local_card_never_sent_to_web(monkeypatch, approval, enabled):
 @pytest.mark.parametrize(("active", "explicit", "delay"), [(1, None, 1.0), (0, None, 8.0), (1, "7", 7.0)])
 def test_active_scan_interval(monkeypatch, active, explicit, delay):
     from gemini_web_core import client_wrapper
-
     monkeypatch.delenv("GEMINI_TASK_APPROVAL_POLL_SECONDS", raising=False)
     if explicit:
         monkeypatch.setenv("GEMINI_TASK_APPROVAL_POLL_SECONDS", explicit)
@@ -136,7 +126,6 @@ def test_targeted_mac_scan_requests_window_and_checks_title(monkeypatch):
 
 def _permission_turn(first="在此对话中允许"):
     from gemini_web_core.infrastructure.task_confirmation import parse_confirmation_replies
-
     card = [None] * 13
     for slot, label in enumerate((first, "允许一次", "不允许"), start=6):
         card[slot] = [[label, [None, None, None, label]]]
@@ -149,22 +138,15 @@ def test_scoped_grant_is_opt_in_and_bound_to_native_reply(monkeypatch):
     assert w._card_option(turn)["prompt"] == "允许一次"
     monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "true")
     assert w._card_option(turn) == {
-        "input_option_id": turn["input_options"][0]["input_option_id"],
-        "prompt": "在此对话中允许",
+        "input_option_id": turn["input_options"][0]["input_option_id"], "prompt": "在此对话中允许",
     }
     assert w._card_option(_permission_turn("始终允许"))["prompt"] == "始终允许"
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("action_choice_id", "other"),
-        ("action_path", [6, 1]),
-        ("subagent_conversation_id", "c_other"),
-        ("prompt", "始终允许"),
-        ("input_option_id", "unknown"),
-    ],
-)
+@pytest.mark.parametrize(("field", "value"), [
+    ("action_choice_id", "other"), ("action_path", [6, 1]), ("subagent_conversation_id", "c_other"),
+    ("prompt", "始终允许"), ("input_option_id", "unknown"),
+])
 def test_mismatched_scoped_action_never_grants_conversation(monkeypatch, field, value):
     monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "1")
     turn = _permission_turn()
@@ -192,7 +174,6 @@ def test_mac_conversation_scope_requires_local_card_and_bound_chat(monkeypatch):
 def test_metadata_outage_switches_only_scan_client(monkeypatch):
     from gemini_web_core import client_manager
     from gemini_web_core.services.web_context_transport import WebContextUnavailable
-
     shared, private = Mock(), Mock()
     private.init = AsyncMock()
     manager = Mock()
@@ -227,7 +208,6 @@ def test_metadata_outage_switches_only_scan_client(monkeypatch):
 def test_changed_owner_during_private_init_cannot_approve(monkeypatch):
     from gemini_web_core import client_manager
     from gemini_web_core.services.web_context_transport import WebContextUnavailable
-
     manager = Mock()
     manager.get_client.return_value.init = AsyncMock()
     manager.reset_async = AsyncMock()
@@ -337,9 +317,7 @@ def test_resolve_approval_model_never_defaults_to_hydrogen():
     assert w._resolve_approval_model(client, None) is None
     assert w._resolve_approval_model(client, "unknown_id") is None
     matched_carbon = w._resolve_approval_model(client, "95a4c0abcba24364")
-    assert (
-        matched_carbon is not None and matched_carbon[0].model_name == "gemini-carbon" and matched_carbon[1] == "task"
-    )
+    assert matched_carbon is not None and matched_carbon[0].model_name == "gemini-carbon" and matched_carbon[1] == "task"
     matched_auto = w._resolve_approval_model(client, "1d44b34bcaa1c04d")
     assert matched_auto is not None and matched_auto[1] == "unspecified"
 
@@ -379,21 +357,7 @@ def test_task_progress_turn_parses_mac_client_origin_and_bound_device():
     mac_turn = [
         ["c_mac", "r_1"],
         None,
-        [
-            ["hello"],
-            2,
-            None,
-            1,
-            "797f3d0293f288ad",
-            None,
-            41,
-            None,
-            None,
-            None,
-            None,
-            None,
-            ["UUID-1", "Robert's Mac Mini"],
-        ],
+        [["hello"], 2, None, 1, "797f3d0293f288ad", None, 41, None, None, None, None, None, ["UUID-1", "Robert's Mac Mini"]],
         [[["rc_1", ["ok"]]]],
     ]
     parsed_mac = _task_progress_turn(mac_turn)
@@ -448,9 +412,7 @@ def test_process_task_chat_refuses_web_rpc_when_recent_turn_is_mac_attached(monk
     monkeypatch.setattr(
         w,
         "fetch_recent_task_turns",
-        AsyncMock(
-            return_value=[{"chat_id": card.chat_id, "client_origin": 41, "bound_device": ["UUID-1", "Mac Mini"]}]
-        ),
+        AsyncMock(return_value=[{"chat_id": card.chat_id, "client_origin": 41, "bound_device": ["UUID-1", "Mac Mini"]}]),
     )
     watcher = w.WebTaskApprovalWatcher()
     result = asyncio.run(watcher._process_task_chat(client, store, "owner", card.chat_id, set()))

@@ -119,10 +119,8 @@ def test_update_cookie_invokes_callback(manager):
 
 def test_update_cookie_callback_exception_does_not_break_update(manager):
     """回调抛异常时 update_cookie 仍返回 True（异常被吞并记录）。"""
-
     def boom(_):
         raise RuntimeError("callback boom")
-
     manager.on_cookie_update = boom
     ok = manager.update_cookie("psid-1")
     assert ok is True
@@ -201,8 +199,7 @@ def test_refresh_cookie_with_browser_calls_update_on_success(manager, monkeypatc
     """refresh_cookie(browser) 成功获取后调用 update_cookie，source 带 browser 前缀。"""
     manager.update_cookie("old-psid")
     monkeypatch.setattr(
-        CookieManager,
-        "get_cookie_from_browser",
+        CookieManager, "get_cookie_from_browser",
         lambda self, browser="chrome", profile="": ("fresh-psid", "fresh-psidts"),
     )
     ok = manager.refresh_cookie(browser="chrome")
@@ -216,8 +213,7 @@ def test_refresh_cookie_with_browser_failure_returns_false(manager, monkeypatch)
     """refresh_cookie(browser) 未获取到 cookie 时返回 False。"""
     manager.update_cookie("old-psid")
     monkeypatch.setattr(
-        CookieManager,
-        "get_cookie_from_browser",
+        CookieManager, "get_cookie_from_browser",
         lambda self, browser="chrome", profile="": (None, None),
     )
     ok = manager.refresh_cookie(browser="chrome")
@@ -460,21 +456,15 @@ def test_browser_session_cache_save_load_and_invalidate(tmp_path, monkeypatch):
     monkeypatch.setattr(bsc, "_verified_browser_session_cache_path", lambda: cache_file)
     monkeypatch.setattr(cm, "_verified_browser_session_cache_path", lambda: cache_file)
 
-    assert (
-        bsc._save_verified_browser_session_cache(
-            {"__Secure-1PSID": "sid-1", "__Secure-1PSIDTS": "ts-1"},
-            "browser_chrome",
-        )
-        is True
-    )
-    loaded = bsc._load_verified_browser_session_cache()
-    assert loaded == (
-        {
-            "__Secure-1PSID": "sid-1",
-            "__Secure-1PSIDTS": "ts-1",
-        },
+    assert bsc._save_verified_browser_session_cache(
+        {"__Secure-1PSID": "sid-1", "__Secure-1PSIDTS": "ts-1"},
         "browser_chrome",
-    )
+    ) is True
+    loaded = bsc._load_verified_browser_session_cache()
+    assert loaded == ({
+        "__Secure-1PSID": "sid-1",
+        "__Secure-1PSIDTS": "ts-1",
+    }, "browser_chrome")
 
     # 模拟超过 TTL 过期：常规读取返回 None，allow_stale 仍可读取
     payload = json.loads(cache_file.read_text(encoding="utf-8"))

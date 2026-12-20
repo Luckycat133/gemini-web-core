@@ -39,9 +39,7 @@ def test_rejects_symlink_cache_and_lock(tmp_path: Path, monkeypatch: pytest.Monk
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     target = tmp_path / "outside.json"
-    target.write_text(
-        json.dumps({"verified_at": time.time(), "source": "browser_chrome", "cookies": {"__Secure-1PSID": "x"}})
-    )
+    target.write_text(json.dumps({"verified_at": time.time(), "source": "browser_chrome", "cookies": {"__Secure-1PSID": "x"}}))
     cache_file = cache_dir / bsc._VERIFIED_BROWSER_SESSION_FILENAME
     cache_file.symlink_to(target)
     _patch_cache_path(monkeypatch, cache_file)
@@ -65,12 +63,9 @@ def test_corrupted_json_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     assert bsc._load_verified_browser_session_cache() is None
     assert bsc._save_verified_browser_session_cache({"__Secure-1PSID": "recovered"}, "browser_chrome") is True
-    assert bsc._load_verified_browser_session_cache() == (
-        {
-            "__Secure-1PSID": "recovered",
-        },
-        "browser_chrome",
-    )
+    assert bsc._load_verified_browser_session_cache() == ({
+        "__Secure-1PSID": "recovered",
+    }, "browser_chrome")
     if os.name == "posix":
         assert stat.S_IMODE(cache_file.stat().st_mode) == 0o600
 

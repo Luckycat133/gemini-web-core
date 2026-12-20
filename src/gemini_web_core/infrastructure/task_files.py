@@ -53,14 +53,9 @@ def parse_task_files(body: Any, *, rid: str, rcid: str) -> RPCParseResult:
                 return RPCParseResult("changed_shape")
             try:
                 parsed = urlsplit(url)
-                valid = (
-                    parsed.scheme == "https"
-                    and parsed.hostname == "contribution.usercontent.google.com"
-                    and parsed.path == "/download"
-                    and not parsed.username
-                    and not parsed.password
-                    and parsed.port is None
-                )
+                valid = (parsed.scheme == "https" and parsed.hostname == "contribution.usercontent.google.com"
+                         and parsed.path == "/download" and not parsed.username and not parsed.password
+                         and parsed.port is None)
             except ValueError:
                 valid = False
             if not valid:

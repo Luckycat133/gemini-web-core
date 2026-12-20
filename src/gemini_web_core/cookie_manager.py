@@ -51,6 +51,13 @@ from .cookie_browser_discovery import (
 logger = logging.getLogger(__name__)
 
 
+
+
+
+
+
+
+
 class CookieManager:
     """Cookie 管理器 - 处理自动刷新、监控和浏览器Cookie获取"""
 
@@ -60,7 +67,7 @@ class CookieManager:
         psidts_env: str = "GEMINI_PSIDTS",
         refresh_threshold_hours: int = 24,
         auto_refresh: bool = True,
-        on_cookie_update: Optional[Callable[[CookieData], None]] = None,
+        on_cookie_update: Optional[Callable[[CookieData], None]] = None
     ):
         """
         初始化 Cookie 管理器
@@ -83,17 +90,20 @@ class CookieManager:
         self._monitor_thread: Optional[threading.Thread] = None
         self._monitor_running = False
         self._monitor_interval = 3600  # 1小时检查一次
-
+        
         self._load_initial_cookie()
 
     def _load_initial_cookie(self) -> None:
         """加载初始 Cookie（从环境变量）"""
         psid = os.environ.get(self.psid_env, "")
         psidts = os.environ.get(self.psidts_env, "")
-
+        
         if psid:
             self._cookie_data = CookieData(
-                psid=psid, psidts=psidts, extra_cookies=self._load_extra_cookies_from_env(psid, psidts), source="manual"
+                psid=psid,
+                psidts=psidts,
+                extra_cookies=self._load_extra_cookies_from_env(psid, psidts),
+                source="manual"
             )
             self._cookie_data.status = CookieStatus.VALID
             logger.info("✅ 从环境变量加载 Cookie")
@@ -230,7 +240,6 @@ class CookieManager:
             read_jar_fn=CookieManager._read_cookie_jar,
             firefox_reader_fn=_discovery_read_firefox_profile_cookies,
         )
-
     @staticmethod
     def _redact_log_text(text: str) -> str:
         """Redact raw cookie values before logging."""
@@ -246,7 +255,7 @@ class CookieManager:
                         parts.append(segment)
                         continue
                     sep_idx = next(
-                        (i for i, ch in enumerate(segment) if ch in ";& \t\r\n'\""),
+                        (i for i, ch in enumerate(segment) if ch in ';& \t\r\n\'"'),
                         len(segment),
                     )
                     parts.append("<redacted>" + segment[sep_idx:])
@@ -289,7 +298,6 @@ class CookieManager:
             base_path_fn=CookieManager._chrome_base_path,
             read_file_fn=_read_regular_file_bounded,
         )
-
     @staticmethod
     def _validate_browser_candidates(
         candidates: list[tuple[str, dict[str, str]]],
@@ -333,11 +341,7 @@ class CookieManager:
         from gemini_webapi import GeminiClient
         from gemini_webapi.constants import AccountStatus, Endpoint
         from gemini_webapi.utils.get_access_token import (
-            AsyncSession,
-            CurlFollow,
-            CurlHttpVersion,
-            _extract_payload,
-            _send_request,
+            AsyncSession, CurlFollow, CurlHttpVersion, _extract_payload, _send_request,
         )
 
         from .client_manager import get_configured_proxy
@@ -350,13 +354,9 @@ class CookieManager:
                 # Its general bootstrap prefers a persistent cache and can
                 # fall back to another jar. Neither verifies this candidate.
                 candidate = self.cookies
-                self.client = AsyncSession(
-                    impersonate=self.impersonate,
-                    proxy=self.proxy,
-                    allow_redirects=CurlFollow.SAFE,
-                    http_version=CurlHttpVersion.NONE,
-                    timeout=timeout,
-                )
+                self.client = AsyncSession(impersonate=self.impersonate, proxy=self.proxy,
+                                           allow_redirects=CurlFollow.SAFE, http_version=CurlHttpVersion.NONE,
+                                           timeout=timeout)
                 response = await _send_request(self.client, candidate, verbose=False)
                 landing = urlsplit(response.url)
                 if landing.scheme != "https" or landing.hostname != urlsplit(Endpoint.INIT).hostname:
@@ -391,9 +391,8 @@ class CookieManager:
                 self._running = False
                 await super().close(delay)
 
-        client = BrowserCookieProbeClient(
-            cookies.get("__Secure-1PSID"), cookies.get("__Secure-1PSIDTS", ""), proxy=get_configured_proxy()
-        )
+        client = BrowserCookieProbeClient(cookies.get("__Secure-1PSID"), cookies.get("__Secure-1PSIDTS", ""),
+                                          proxy=get_configured_proxy())
         client.cookies = gemini_cookie_jar(cookies)
         client.account_status = None  # The SDK starts with a synthetic AVAILABLE default.
         return client
@@ -428,15 +427,9 @@ class CookieManager:
                 try:
                     client = CookieManager._make_browser_cookie_probe_client(cookies)
                     suppress_sdk_auth_logs()
-                    await asyncio.wait_for(
-                        client.init(
-                            timeout=remaining,
-                            auto_close=False,
-                            auto_refresh=False,
-                            verbose=False,
-                        ),
-                        remaining,
-                    )
+                    await asyncio.wait_for(client.init(
+                        timeout=remaining, auto_close=False, auto_refresh=False, verbose=False,
+                    ), remaining)
                     reason = CookieManager._browser_auth_reason(client)
                     if not reason:
                         verified = getattr(client, "verified_browser_cookies", None) or cookies
@@ -446,14 +439,10 @@ class CookieManager:
                     classified = classify_exception(e)
                     if classified.error_code == DomainErrorCode.RATE_LIMITED.value:
                         return BrowserCookieDiscovery(reason="BROWSER_COOKIE_RATE_LIMITED")
-                    reasons.add(
-                        "BROWSER_COOKIE_AUTH_REJECTED" if isinstance(e, AuthError) else "BROWSER_COOKIE_AUTH_UNVERIFIED"
-                    )
-                    retry_network_probe = (
-                        not isinstance(e, AuthError)
-                        and attempt == 0
-                        and classified.error_code == DomainErrorCode.NETWORK_ERROR.value
-                    )
+                    reasons.add("BROWSER_COOKIE_AUTH_REJECTED" if isinstance(e, AuthError)
+                                else "BROWSER_COOKIE_AUTH_UNVERIFIED")
+                    retry_network_probe = (not isinstance(e, AuthError) and attempt == 0
+                                           and classified.error_code == DomainErrorCode.NETWORK_ERROR.value)
                 finally:
                     if client is not None:
                         try:
@@ -464,30 +453,17 @@ class CookieManager:
                 # client and whatever remains of this candidate's original budget.
                 if not retry_network_probe:
                     break
-        reason = (
-            "BROWSER_COOKIE_AUTH_REJECTED"
-            if reasons == {"BROWSER_COOKIE_AUTH_REJECTED"}
-            else "BROWSER_COOKIE_AUTH_UNVERIFIED"
-        )
+        reason = ("BROWSER_COOKIE_AUTH_REJECTED" if reasons == {"BROWSER_COOKIE_AUTH_REJECTED"}
+                  else "BROWSER_COOKIE_AUTH_UNVERIFIED")
         return BrowserCookieDiscovery(reason=reason)
 
     @staticmethod
-    async def _validate_cookie_candidate_profiles_async(
-        candidates: list[tuple[str, Dict[str, str]]],
-    ) -> list[dict[str, object]]:
+    async def _validate_cookie_candidate_profiles_async(candidates: list[tuple[str, Dict[str, str]]]) -> list[dict[str, object]]:
         from .domain.results import classify_exception
-
         try:
             import gemini_webapi  # noqa: F401 - keep this diagnostic usable without the SDK
         except Exception as e:
-            return [
-                {
-                    "profile": profile_name,
-                    "validation_error": "Cookie validation is unavailable.",
-                    "error_type": type(e).__name__,
-                }
-                for profile_name, _ in candidates
-            ]
+            return [{"profile": profile_name, "validation_error": "Cookie validation is unavailable.", "error_type": type(e).__name__} for profile_name, _ in candidates]
 
         profiles: list[dict[str, object]] = []
         for profile_name, cookies in candidates:
@@ -551,7 +527,6 @@ class CookieManager:
             return len(parsed.value) if isinstance(parsed.value, list) else 0
         except Exception as e:
             from .domain.results import classify_exception
-
             if classify_exception(e).error_code == "RATE_LIMITED":
                 raise
             logger.debug("Chrome profile 定时操作 registry 探测失败 error_type=%s", type(e).__name__)
@@ -586,12 +561,12 @@ class CookieManager:
     ) -> bool:
         """
         更新 Cookie
-
+        
         Args:
             psid: 新的 PSID
             psidts: 新的 PSIDTS
             source: Cookie 来源
-
+        
         Returns:
             是否更新成功
         """
@@ -603,29 +578,29 @@ class CookieManager:
             if not psid:
                 logger.error("❌ PSID 不能为空")
                 return False
-
+            
             self._cookie_data = CookieData(
                 psid=psid,
                 psidts=psidts,
                 extra_cookies=extra_cookies or self._load_extra_cookies_from_env(psid, psidts),
                 source=source,
-                status=CookieStatus.VALID,
+                status=CookieStatus.VALID
             )
-
+            
             logger.info(f"✅ Cookie 已更新 (来源: {source})")
-
+            
             if notify and self.on_cookie_update:
                 try:
                     self.on_cookie_update(self._cookie_data)
                 except Exception as e:
                     logger.error("❌ Cookie 更新回调失败 error_type=%s", type(e).__name__)
-
+            
             return True
 
     def get_cookie(self) -> Optional[CookieData]:
         """
         获取当前 Cookie
-
+        
         Returns:
             CookieData 对象或 None
         """
@@ -635,38 +610,41 @@ class CookieManager:
     def get_cookie_status(self) -> Tuple[CookieStatus, Dict[str, Any]]:
         """
         获取 Cookie 状态
-
+        
         Returns:
             (状态, 详细信息)
         """
         with self._lock:
             if not self._cookie_data:
-                return CookieStatus.UNKNOWN, {"has_cookie": False, "message": "未设置 Cookie"}
-
+                return CookieStatus.UNKNOWN, {
+                    "has_cookie": False,
+                    "message": "未设置 Cookie"
+                }
+            
             age = time.time() - self._cookie_data.acquired_at
             hours = age / 3600
-
+            
             info = {
                 "has_cookie": True,
                 "acquired_at": self._cookie_data.acquired_at,
                 "age_hours": round(hours, 2),
                 "source": self._cookie_data.source,
-                "status": self._cookie_data.status.value,
+                "status": self._cookie_data.status.value
             }
-
+            
             if hours > self.refresh_threshold / 3600:
                 status = CookieStatus.EXPIRED
                 info["needs_refresh"] = True
             else:
                 status = CookieStatus.VALID
                 info["needs_refresh"] = False
-
+            
             return status, info
 
     def needs_refresh(self) -> bool:
         """
         检查是否需要刷新 Cookie
-
+        
         Returns:
             是否需要刷新
         """
@@ -676,10 +654,10 @@ class CookieManager:
     def refresh_cookie(self, browser: Optional[str] = None) -> bool:
         """
         刷新 Cookie
-
+        
         Args:
             browser: 浏览器类型（如果指定，则尝试从浏览器获取）
-
+        
         Returns:
             是否刷新成功
         """
@@ -687,18 +665,18 @@ class CookieManager:
             if not self._cookie_data:
                 logger.error("❌ 没有可用的 Cookie 进行刷新")
                 return False
-
+            
             self._cookie_data.status = CookieStatus.REFRESHING
-
+        
         try:
             if browser:
                 psid, psidts = self.get_cookie_from_browser(browser)
                 if psid:
                     return self.update_cookie(psid, psidts or "", source=f"browser_{browser}")
-
+            
             logger.warning("⚠️ 自动刷新需要用户交互，请手动更新 Cookie")
             return False
-
+            
         finally:
             with self._lock:
                 if self._cookie_data:
@@ -707,20 +685,20 @@ class CookieManager:
     def _monitor_loop(self) -> None:
         """监控循环"""
         logger.info("🔍 Cookie 监控线程已启动")
-
+        
         while self._monitor_running:
             try:
                 status, info = self.get_cookie_status()
-
+                
                 if status == CookieStatus.EXPIRED:
                     logger.warning(f"⚠️ Cookie 可能已过期，使用时长: {info['age_hours']:.1f} 小时")
-
+                    
                     if self.auto_refresh:
                         logger.info("🔄 尝试自动刷新 Cookie...")
                         self.refresh_cookie()
-
+                
                 time.sleep(self._monitor_interval)
-
+                
             except Exception as e:
                 logger.error("❌ Cookie 监控出错 error_type=%s", type(e).__name__)
                 time.sleep(60)
@@ -728,7 +706,7 @@ class CookieManager:
     def start_monitor(self, interval: int = 3600) -> None:
         """
         启动 Cookie 监控
-
+        
         Args:
             interval: 监控间隔（秒）
         """
@@ -736,10 +714,13 @@ class CookieManager:
             if self._monitor_running:
                 logger.warning("⚠️ Cookie 监控已在运行")
                 return
-
+            
             self._monitor_interval = interval
             self._monitor_running = True
-            self._monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
+            self._monitor_thread = threading.Thread(
+                target=self._monitor_loop,
+                daemon=True
+            )
             self._monitor_thread.start()
             logger.info(f"✅ Cookie 监控已启动 (间隔: {interval}秒)")
 
@@ -748,26 +729,28 @@ class CookieManager:
         with self._lock:
             if not self._monitor_running:
                 return
-
+            
             self._monitor_running = False
             logger.info("🛑 Cookie 监控已停止")
 
     def to_env_vars(self) -> Dict[str, str]:
         """
         将 Cookie 转换为环境变量字典
-
+        
         Returns:
             环境变量字典
         """
         with self._lock:
             if not self._cookie_data:
                 return {}
-
-            env = {self.psid_env: self._cookie_data.psid}
-
+            
+            env = {
+                self.psid_env: self._cookie_data.psid
+            }
+            
             if self._cookie_data.psidts:
                 env[self.psidts_env] = self._cookie_data.psidts
-
+            
             return env
 
 
@@ -779,12 +762,12 @@ _cookie_manager_lock = threading.Lock()
 def get_cookie_manager() -> CookieManager:
     """
     获取全局 Cookie 管理器实例（单例模式）
-
+    
     Returns:
         CookieManager 实例
     """
     global _cookie_manager
-
+    
     with _cookie_manager_lock:
         if _cookie_manager is None:
             _cookie_manager = CookieManager()
@@ -792,24 +775,27 @@ def get_cookie_manager() -> CookieManager:
 
 
 def init_cookie_manager(
-    auto_refresh: bool = True, on_cookie_update: Optional[Callable[[CookieData], None]] = None
+    auto_refresh: bool = True,
+    on_cookie_update: Optional[Callable[[CookieData], None]] = None
 ) -> CookieManager:
     """
     初始化全局 Cookie 管理器
-
+    
     Args:
         auto_refresh: 是否启用自动刷新
         on_cookie_update: Cookie 更新回调
-
+    
     Returns:
         CookieManager 实例
     """
     global _cookie_manager
-
+    
     with _cookie_manager_lock:
-        _cookie_manager = CookieManager(auto_refresh=auto_refresh, on_cookie_update=on_cookie_update)
+        _cookie_manager = CookieManager(
+            auto_refresh=auto_refresh,
+            on_cookie_update=on_cookie_update
+        )
         return _cookie_manager
-
 
 from .cookie_types import (  # noqa: F401, E402
     Cookies as Cookies,
