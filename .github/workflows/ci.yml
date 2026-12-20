@@ -40,6 +40,8 @@ jobs:
           python -m pip install -e ".[dev]"
       - name: Ruff check
         run: python -m ruff check src tests
+      - name: Type check (mypy)
+        run: python -m mypy src/gemini_web_core/thinking_client.py src/gemini_web_core/client_manager.py src/gemini_web_core/infrastructure/operation_schema.py src/gemini_web_core/infrastructure/cleanup_store.py src/gemini_web_core/infrastructure/account_identity.py src/gemini_web_core/services/resilience.py src/gemini_web_core/services/quota.py src/gemini_web_core/services/client_timeouts.py
 
   test:
     name: Tests / Python ${{ matrix.python-version }}

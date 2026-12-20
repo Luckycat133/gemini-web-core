@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from .infrastructure.secure_fs import (
     ensure_private_dir as _ensure_private_dir,
+    read_bounded_regular_bytes as _read_bounded_regular_bytes,
     reject_symlink as _reject_symlink,
     write_atomic_private_bytes as _write_atomic_private_bytes,
 )
@@ -283,7 +284,9 @@ class CookieManager:
     def load_cookies_file(path: Path | str) -> Dict[str, Any]:
         """Load cookie data from a regular file, rejecting symlinks."""
         target = Path(path).expanduser()
-        raw = _read_regular_file_bounded(target)
+        raw = _read_bounded_regular_bytes(target, max_bytes=1024 * 1024)
+        if raw is None:
+            raise OSError(f"Unable to safely read cookies file: {target.name}")
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError("Invalid cookie payload")

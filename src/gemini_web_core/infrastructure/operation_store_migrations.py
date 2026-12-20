@@ -90,7 +90,7 @@ def initialize_schema(connection: sqlite3.Connection, *, read_only: bool = False
     )
     connection.execute(
         """CREATE TABLE IF NOT EXISTS operation_artifacts (
-            operation_id TEXT PRIMARY KEY, artifact_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL, artifact_id TEXT NOT NULL,
             kind TEXT NOT NULL, mime_type TEXT NOT NULL, local_path TEXT NOT NULL,
             size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
             PRIMARY KEY (operation_id, artifact_id)
@@ -104,7 +104,7 @@ def initialize_schema(connection: sqlite3.Connection, *, read_only: bool = False
     )
     connection.execute(
         """CREATE TABLE IF NOT EXISTS task_inputs (
-            operation_id TEXT PRIMARY KEY, input_id TEXT NOT NULL, account_key TEXT NOT NULL,
+            operation_id TEXT NOT NULL, input_id TEXT NOT NULL, account_key TEXT NOT NULL,
             previous_response_id TEXT NOT NULL, previous_candidate_id TEXT NOT NULL,
             created_at REAL NOT NULL, PRIMARY KEY (operation_id,input_id)
         )"""
