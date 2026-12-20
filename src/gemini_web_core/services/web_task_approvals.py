@@ -223,7 +223,9 @@ class WebTaskApprovalWatcher:
         self, client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
     ) -> str:
         identity = (card.chat_id, card.response_id, card.candidate_id)
-        return self._schedule_mac_action(identity, lambda: _approve_mac_gemini_app_card(client, store, owner, card))
+        parent = sys.modules.get("gemini_web_core.services.web_task_approvals")
+        mac_fn = getattr(parent, "_approve_mac_gemini_app_card", _approve_mac_gemini_app_card) if parent is not None else _approve_mac_gemini_app_card
+        return self._schedule_mac_action(identity, lambda: mac_fn(client, store, owner, card))
 
     def _schedule_mac_action(
         self, identity: tuple[str, str, str], action: Callable[[], Coroutine[Any, Any, bool]],
