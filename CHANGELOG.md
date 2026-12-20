@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Harden `browser_session_cache.py` with `0o700` directory modes, symlink rejection on cache/lock files, `0o600` temp file permissions via `os.fchmod`, and exception cleanup.
+- Add `'refactor/*'` to CI push branches.
+
 ## 0.1.24 (2026-12-19)
 
 - Prevent cumulative `/v1/processSession` streams from flipping `StreamTextAccumulator` into `DELTA` mode on full-buffer upstream error replacements (`ProcessSessionChunk.is_cumulative=True`), deduplicate unchanged non-final frames in `stream_process_session()` and repeated failure parts in `_extract_candidate()`, and recognize repeated upstream failure phrases (including `"I seem to be encountering an error. Can I try something else for you?"` × N) in `constants.is_generation_failure_reply()`.
