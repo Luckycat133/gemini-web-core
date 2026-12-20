@@ -274,10 +274,11 @@ class WebTaskApprovalWatcher:
         try:
             return await _approve_mac_gemini_app_unparsed_task(client, owner, chat_id)
         finally:
+            now_mono = time.monotonic()
             with self._mac_lock:
                 if len(self._mac_ui_retry_after) > 128:
-                    self._mac_ui_retry_after.clear()
-                self._mac_ui_retry_after[chat_id] = time.monotonic() + _MAC_RETRY_COOLDOWN_SECONDS
+                    self._mac_ui_retry_after = dict(sorted(((k, v) for k, v in self._mac_ui_retry_after.items() if v > now_mono), key=lambda i: i[1])[-128:])
+                self._mac_ui_retry_after[chat_id] = now_mono + _MAC_RETRY_COOLDOWN_SECONDS
 
     async def _process_task_chat(
         self,

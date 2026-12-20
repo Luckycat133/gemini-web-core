@@ -402,7 +402,7 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
     cookies = get_extra_cookies()
     browser_psid = cookies.get("__Secure-1PSID")
     env_psid = os.environ.get("GEMINI_PSID")
-    if not browser_psid or (env_psid and browser_psid != env_psid):
+    if not env_psid or not browser_psid or browser_psid != env_psid:
         return False
     identity = (card.chat_id, card.response_id, card.candidate_id)
     claimed = False
@@ -722,7 +722,7 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
     if not parent.mac_app_approvals_enabled():
         return 0
     with _MAC_STATE_LOCK:
-        if parent._MAC_APP_AX_BUSY:
+        if getattr(parent, "_MAC_APP_AX_BUSY", False) or _MAC_APP_AX_BUSY:
             return 0
         parent._MAC_APP_AX_BUSY = True
     try:
