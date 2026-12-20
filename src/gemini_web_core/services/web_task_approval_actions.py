@@ -78,12 +78,16 @@ def _mac_app_ax_lock() -> asyncio.Lock:
 
 def mac_app_ax_backend_status() -> str:
     """Return active macOS Accessibility backend label for /health diagnostics."""
-    if sys.platform != "darwin":
+    wta = sys.modules.get("gemini_web_core.services.web_task_approvals")
+    platform = getattr(getattr(wta, "sys", sys), "platform", sys.platform)
+    native_avail_fn = getattr(wta, "native_macos_ax_available", native_macos_ax_available) if wta is not None else native_macos_ax_available
+    cua_bin_fn = getattr(wta, "_cua_driver_bin", _cua_driver_bin) if wta is not None else _cua_driver_bin
+    if platform != "darwin":
         return "unsupported"
     pref = os.environ.get("GEMINI_MAC_APP_AX_BACKEND", "auto").strip().lower()
-    if pref != "cua-driver" and native_macos_ax_available():
+    if pref != "cua-driver" and native_avail_fn():
         return "native"
-    if pref != "native" and _cua_driver_bin():
+    if pref != "native" and cua_bin_fn():
         return "cua-driver"
     return "unavailable"
 
@@ -116,7 +120,7 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
         if pref == "native":
             return None
 
-    binary = _cua_driver_bin()
+    binary = cua_bin_fn()
     if not binary:
         return None
     proc = await asyncio.create_subprocess_exec(
