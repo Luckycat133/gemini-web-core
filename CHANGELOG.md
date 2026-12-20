@@ -2,7 +2,10 @@
 
 ## [Unreleased]
 
+- Resolve `fetch_recent_task_turns` dynamically in `WebTaskApprovalWatcher.scan()` (`fe02ad6`).
+- Sync module lists, changelog, and facade helpers (`cdbd75a`).
 - Fix dynamic facade lookup helper `_facade_attr` in `web_task_approval_actions.py` and resolve patched Mac approval hook dynamically in watcher (`b7db772`).
+- Honor patched `_cua_driver_bin` on fallback path in `_run_cua_tool`, log `fetch_recent_task_turns` lookup failures at debug level, and guard `_KNOWN_MAC_ATTACHED_CHATS` / `_LOGGED_MAC_REFUSALS` with dedicated locks.
 - Harden `browser_session_cache.py` with `0o700` directory modes, symlink rejection on cache/lock files, `0o600` temp file permissions via `os.fchmod`, and exception cleanup.
 - Add `'refactor/*'` to CI push branches.
 - Refuse cookie cache directory creation when mode verification fails (`8a8f590`).

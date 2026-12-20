@@ -56,6 +56,7 @@ from .web_task_approval_cards import (
     _DELETE_RULES_ENV as _DELETE_RULES_ENV,
     _KNOWN_MAC_ATTACHED_CHATS as _KNOWN_MAC_ATTACHED_CHATS,
     _LOGGED_MAC_REFUSALS as _LOGGED_MAC_REFUSALS,
+    _MAC_REFUSALS_LOCK as _MAC_REFUSALS_LOCK,
     _MAC_DESKTOP_CLIENT_ORIGIN as _MAC_DESKTOP_CLIENT_ORIGIN,
     _TASK_CHAT_ID as _TASK_CHAT_ID,
     PendingWebTaskCard as PendingWebTaskCard,
@@ -225,7 +226,7 @@ class WebTaskApprovalWatcher:
         identity = (card.chat_id, card.response_id, card.candidate_id)
         parent = sys.modules.get("gemini_web_core.services.web_task_approvals")
         mac_fn = getattr(parent, "_approve_mac_gemini_app_card", _approve_mac_gemini_app_card) if parent is not None else _approve_mac_gemini_app_card
-        return self._schedule_mac_action(identity, lambda: mac_fn(client, store, owner, card))
+        return self._schedule_mac_action(identity, lambda: getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "_approve_mac_gemini_app_card", mac_fn)(client, store, owner, card))
 
     def _schedule_mac_action(
         self, identity: tuple[str, str, str], action: Callable[[], Coroutine[Any, Any, bool]],
@@ -343,10 +344,13 @@ class WebTaskApprovalWatcher:
                     _remember_mac_attached_chat(store, owner, chat_id)
             if mac_attached:
                 refusal_key = (chat_id, card.response_id)
-                if refusal_key not in _LOGGED_MAC_REFUSALS:
-                    if len(_LOGGED_MAC_REFUSALS) > 256:
-                        _LOGGED_MAC_REFUSALS.clear()
-                    _LOGGED_MAC_REFUSALS.add(refusal_key)
+                with _MAC_REFUSALS_LOCK:
+                    should_log = refusal_key not in _LOGGED_MAC_REFUSALS
+                    if should_log:
+                        if len(_LOGGED_MAC_REFUSALS) > 256:
+                            _LOGGED_MAC_REFUSALS.clear()
+                        _LOGGED_MAC_REFUSALS.add(refusal_key)
+                if should_log:
                     logger.warning(
                         "Refusing Web approval on Mac-attached Task chat_id=%s response_id=%s "
                         "to preserve local Mac bridge connection",
@@ -451,7 +455,7 @@ class WebTaskApprovalWatcher:
             parent_targets.append((parent_cid, status))
 
         parents_scanned = len(parent_targets)
-        turns_fn = globals().get("fetch_recent_task_turns", fetch_recent_task_turns)
+        turns_fn = getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "fetch_recent_task_turns", fetch_recent_task_turns)
         fetched_parent_turns: list[tuple[str, int, list[dict[str, Any]]]] = []
         if len(parent_targets) == 1:
             parent_cid, status = parent_targets[0]

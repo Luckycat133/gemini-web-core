@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import json
 import os
 import re
+import threading
 from typing import Any
 from urllib.parse import quote
 
@@ -27,6 +28,8 @@ from .model_policy import model_policy_family
 _TASK_CHAT_ID = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
 _DELETE_RULES_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
 _MAC_DESKTOP_CLIENT_ORIGIN = 41
+_MAC_ATTACHED_CHATS_LOCK = threading.Lock()
+_MAC_REFUSALS_LOCK = threading.Lock()
 _KNOWN_MAC_ATTACHED_CHATS: set[tuple[str, str]] = set()
 _LOGGED_MAC_REFUSALS: set[tuple[str, str]] = set()
 
@@ -110,9 +113,10 @@ def _card_option(confirmation: dict[str, Any]) -> dict[str, str] | None:
 def _remember_mac_attached_chat(store: OperationStore | None, owner: str | None, chat_id: str | None) -> None:
     if not owner or not chat_id:
         return
-    if len(_KNOWN_MAC_ATTACHED_CHATS) > 1024:
-        _KNOWN_MAC_ATTACHED_CHATS.clear()
-    _KNOWN_MAC_ATTACHED_CHATS.add((owner, chat_id))
+    with _MAC_ATTACHED_CHATS_LOCK:
+        if len(_KNOWN_MAC_ATTACHED_CHATS) > 1024:
+            _KNOWN_MAC_ATTACHED_CHATS.clear()
+        _KNOWN_MAC_ATTACHED_CHATS.add((owner, chat_id))
     if store is not None:
         with suppress(Exception):
             store.mark_mac_attached_chat(owner, chat_id)
@@ -121,11 +125,15 @@ def _remember_mac_attached_chat(store: OperationStore | None, owner: str | None,
 def _is_known_mac_attached_chat(store: OperationStore | None, owner: str | None, chat_id: str | None) -> bool:
     if not owner or not chat_id:
         return False
-    if (owner, chat_id) in _KNOWN_MAC_ATTACHED_CHATS:
-        return True
+    with _MAC_ATTACHED_CHATS_LOCK:
+        if (owner, chat_id) in _KNOWN_MAC_ATTACHED_CHATS:
+            return True
     if store is not None:
         if store.is_mac_attached_chat(owner, chat_id) is True:
-            _KNOWN_MAC_ATTACHED_CHATS.add((owner, chat_id))
+            with _MAC_ATTACHED_CHATS_LOCK:
+                if len(_KNOWN_MAC_ATTACHED_CHATS) > 1024:
+                    _KNOWN_MAC_ATTACHED_CHATS.clear()
+                _KNOWN_MAC_ATTACHED_CHATS.add((owner, chat_id))
             return True
     return False
 

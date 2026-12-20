@@ -120,7 +120,7 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
         if pref == "native":
             return None
 
-    binary = _cua_driver_bin()
+    binary = cua_bin_fn()
     if not binary:
         return None
     proc = await asyncio.create_subprocess_exec(
@@ -235,8 +235,12 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
                 if isinstance(mid, str) and mid.strip():
                     effective_model_id = mid.strip()
                     break
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(
+                "Failed to fetch recent task turns for model_id lookup chat_id=%s error_type=%s",
+                chat_id,
+                type(exc).__name__,
+            )
     resolved_model = getattr(_parent(), "_resolve_approval_model", _resolve_approval_model)(client, effective_model_id)
     if resolved_model is None:
         logger.warning(
