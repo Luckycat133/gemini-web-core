@@ -100,6 +100,17 @@ def _cua_driver_bin() -> str | None:
     return str(candidate) if candidate.is_file() and os.access(candidate, os.X_OK) else None
 
 
+def _prune_retry_map(retry_map: dict[str, float], now: float, *, max_entries: int = 128) -> None:
+    expired = [key for key, deadline in retry_map.items() if deadline <= now]
+    for key in expired:
+        retry_map.pop(key, None)
+    if len(retry_map) <= max_entries:
+        return
+    ordered = sorted(retry_map.items(), key=lambda item: item[1])
+    for key, _ in ordered[: len(retry_map) - max_entries]:
+        retry_map.pop(key, None)
+
+
 async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any] | None:
     """Execute Mac Gemini.app Accessibility operation via built-in native macOS AX (or optional cua-driver)."""
     wta = sys.modules.get("gemini_web_core.services.web_task_approvals")
