@@ -65,6 +65,10 @@ def _parent():
     return parent
 
 
+def _facade_attr(name: str, fallback: Any) -> Any:
+    return getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), name, fallback)
+
+
 def _mac_app_ax_lock() -> asyncio.Lock:
     loop_id = id(asyncio.get_running_loop())
     lock = _MAC_APP_AX_LOCKS.get(loop_id)

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Fix dynamic facade lookup helper `_facade_attr` in `web_task_approval_actions.py` and resolve patched Mac approval hook dynamically in watcher (`b7db772`).
 - Harden `browser_session_cache.py` with `0o700` directory modes, symlink rejection on cache/lock files, `0o600` temp file permissions via `os.fchmod`, and exception cleanup.
 - Add `'refactor/*'` to CI push branches.
 - Refuse cookie cache directory creation when mode verification fails (`8a8f590`).
