@@ -62,6 +62,7 @@ _MAC_UNVERIFIED_RETRIES: dict[tuple[str, str, str], tuple[int, float]] = {}
 
 def _parent():
     from . import web_task_approvals as parent
+
     return parent
 
 
@@ -147,8 +148,14 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
         parsed = json.loads(stdout.decode("utf-8", errors="replace"))
     except ValueError:
         return None
-    if (not isinstance(parsed, dict) or parsed.get("error") or parsed.get("refused")
-            or parsed.get("success") is False or parsed.get("ok") is False or parsed.get("clicked") is False):
+    if (
+        not isinstance(parsed, dict)
+        or parsed.get("error")
+        or parsed.get("refused")
+        or parsed.get("success") is False
+        or parsed.get("ok") is False
+        or parsed.get("clicked") is False
+    ):
         return None
     return parsed
 
@@ -189,25 +196,40 @@ async def _query_mac_approval_button(
     )
     snapshot_id = state.get("snapshot_id") if isinstance(state, dict) else None
     tree = state.get("tree_markdown") if isinstance(state, dict) else None
-    if (not isinstance(state, dict) or state.get("truncated") or not isinstance(snapshot_id, str)
-            or not snapshot_id or not isinstance(tree, str)):
+    if (
+        not isinstance(state, dict)
+        or state.get("truncated")
+        or not isinstance(snapshot_id, str)
+        or not snapshot_id
+        or not isinstance(tree, str)
+    ):
         return None
     if chat_id is not None or parent.prefer_conversation_allow():
-        return getattr(_parent(), "_find_local_mac_app_approval_button", _find_local_mac_app_approval_button)(tree, snapshot_id, target_chat_id=chat_id)
+        return getattr(_parent(), "_find_local_mac_app_approval_button", _find_local_mac_app_approval_button)(
+            tree, snapshot_id, target_chat_id=chat_id
+        )
     return getattr(_parent(), "_find_mac_app_approval_button", _find_mac_app_approval_button)(tree, snapshot_id)
 
 
 def _unparsed_mac_task(payload: Any, chat_id: str) -> bool:
     """A waiting Task whose latest Web turn omits its native local approval card."""
-    if (not isinstance(payload, dict) or payload.get("chat_id") != chat_id
-            or payload.get("latest_verified") is not True or type(payload.get("upstream_status")) is not int
-            or payload["upstream_status"] != 5):
+    if (
+        not isinstance(payload, dict)
+        or payload.get("chat_id") != chat_id
+        or payload.get("latest_verified") is not True
+        or type(payload.get("upstream_status")) is not int
+        or payload["upstream_status"] != 5
+    ):
         return False
     candidate = payload.get("candidate")
-    return (isinstance(candidate, list) and len(candidate) > 12
-            and candidate[8] == [2] and native_confirmation_card(candidate) is None
-            and native_clarification_card(candidate) is None
-            and not parse_app_setup_card(candidate)["setup_card_present"])
+    return (
+        isinstance(candidate, list)
+        and len(candidate) > 12
+        and candidate[8] == [2]
+        and native_confirmation_card(candidate) is None
+        and native_clarification_card(candidate) is None
+        and not parse_app_setup_card(candidate)["setup_card_present"]
+    )
 
 
 async def _approve_web_task_browser(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> bool:
@@ -219,13 +241,21 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
     if option is None or getattr(_parent(), "current_account_key", current_account_key)() != owner:
         return False
     identity = (chat_id, card.response_id, card.candidate_id)
-    latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, chat_id))
-    if latest != card or not parent.web_task_approvals_enabled() or getattr(_parent(), "current_account_key", current_account_key)() != owner:
+    latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(
+        await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, chat_id)
+    )
+    if (
+        latest != card
+        or not parent.web_task_approvals_enabled()
+        or getattr(_parent(), "current_account_key", current_account_key)() != owner
+    ):
         return False
     effective_model_id = card.model_id
     if effective_model_id is None:
         try:
-            recent_turns = await getattr(parent, "fetch_recent_task_turns", fetch_recent_task_turns)(client, chat_id, limit=10)
+            recent_turns = await getattr(parent, "fetch_recent_task_turns", fetch_recent_task_turns)(
+                client, chat_id, limit=10
+            )
             for turn in recent_turns:
                 mid = turn.get("model_id") if isinstance(turn, dict) else None
                 if isinstance(mid, str) and mid.strip():
@@ -242,24 +272,39 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
             card.response_id,
             effective_model_id,
         )
-        return await getattr(_parent(), "_approve_web_task_dom_card", _approve_web_task_dom_card)(client, store, owner, card)
+        return await getattr(_parent(), "_approve_web_task_dom_card", _approve_web_task_dom_card)(
+            client, store, owner, card
+        )
     approval_model, policy_purpose = resolved_model
     if not store.claim_web_task_approval(owner, *identity, allow_owned=True):
         return False
-    reply = next(item for item in card.confirmation["input_card"]["replies"]
-                 if item["input_option_id"] == option["input_option_id"])
+    reply = next(
+        item
+        for item in card.confirmation["input_card"]["replies"]
+        if item["input_option_id"] == option["input_option_id"]
+    )
     verified = False
     try:
-        with (client.task_generation_scope(chat_id, action_choice_id=reply["action_choice_id"]),
-              mutation_scope(owner=owner), model_policy_scope_ctx(policy_purpose)):
+        with (
+            client.task_generation_scope(chat_id, action_choice_id=reply["action_choice_id"]),
+            mutation_scope(owner=owner),
+            model_policy_scope_ctx(policy_purpose),
+        ):
             if getattr(_parent(), "current_account_key", current_account_key)() != owner:
                 return False
             try:
                 await await_before_deadline(
                     client.generate_content(
-                        prompt=option["prompt"], model=approval_model, chat=client.start_chat(metadata=list(identity)), timeout=0,
+                        prompt=option["prompt"],
+                        model=approval_model,
+                        chat=client.start_chat(metadata=list(identity)),
+                        timeout=0,
                     ),
-                    timeout=getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "_APPROVAL_DISPATCH_TIMEOUT_SECONDS", _APPROVAL_DISPATCH_TIMEOUT_SECONDS),
+                    timeout=getattr(
+                        sys.modules.get("gemini_web_core.services.web_task_approvals"),
+                        "_APPROVAL_DISPATCH_TIMEOUT_SECONDS",
+                        _APPROVAL_DISPATCH_TIMEOUT_SECONDS,
+                    ),
                 )
             except (asyncio.TimeoutError, TimeoutError):
                 pass
@@ -269,12 +314,17 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
             if getattr(_parent(), "current_account_key", current_account_key)() != owner:
                 return False
             observed = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, chat_id)
-            if (getattr(_parent(), "current_account_key", current_account_key)() != owner or not isinstance(observed, dict)
-                    or observed.get("chat_id") != chat_id or observed.get("latest_verified") is not True):
+            if (
+                getattr(_parent(), "current_account_key", current_account_key)() != owner
+                or not isinstance(observed, dict)
+                or observed.get("chat_id") != chat_id
+                or observed.get("latest_verified") is not True
+            ):
                 return False
             rid = observed.get("response_id")
-            if ((isinstance(rid, str) and rid.startswith("r_") and rid != card.response_id)
-                    or observed.get("upstream_status") in {2, 3}):
+            if (isinstance(rid, str) and rid.startswith("r_") and rid != card.response_id) or observed.get(
+                "upstream_status"
+            ) in {2, 3}:
                 verified = True
                 break
     finally:
@@ -293,15 +343,22 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
 
 def model_policy_scope_ctx(policy_purpose: str):
     from .model_policy import model_policy_scope
+
     return model_policy_scope(policy_purpose, allow_fallback=False)
 
 
-async def _approve_google_tasks_delete(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> bool:
+async def _approve_google_tasks_delete(
+    client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
+) -> bool:
     from ..client_manager import get_extra_cookies
 
     parent = _parent()
     title = card.delete_title
-    if title is None or (card.chat_id, title) not in getattr(_parent(), "_delete_rules", _delete_rules)() or getattr(_parent(), "current_account_key", current_account_key)() != owner:
+    if (
+        title is None
+        or (card.chat_id, title) not in getattr(_parent(), "_delete_rules", _delete_rules)()
+        or getattr(_parent(), "current_account_key", current_account_key)() != owner
+    ):
         return False
     identity = (card.chat_id, card.response_id, card.candidate_id)
     digest = hashlib.sha256(title.encode()).hexdigest()
@@ -316,20 +373,31 @@ async def _approve_google_tasks_delete(client: Any, store: OperationStore, owner
 
     async def before_execute() -> bool:
         nonlocal claimed
-        latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id))
-        if (latest != card or getattr(_parent(), "current_account_key", current_account_key)() != owner or not parent.web_task_approvals_enabled()
-                or os.environ.get("GEMINI_PSID") != browser_psid
-                or (card.chat_id, title) not in getattr(_parent(), "_delete_rules", _delete_rules)()):
+        latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(
+            await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
+        )
+        if (
+            latest != card
+            or getattr(_parent(), "current_account_key", current_account_key)() != owner
+            or not parent.web_task_approvals_enabled()
+            or os.environ.get("GEMINI_PSID") != browser_psid
+            or (card.chat_id, title) not in getattr(_parent(), "_delete_rules", _delete_rules)()
+        ):
             return False
         claimed = store.claim_web_task_approval(owner, *identity, title_digest=digest)
         return claimed
 
     try:
-        browser_script = files("gemini_web_core").joinpath("data", "task_delete_approval.js").read_text(encoding="utf-8")
+        browser_script = (
+            files("gemini_web_core").joinpath("data", "task_delete_approval.js").read_text(encoding="utf-8")
+        )
         outcome = await getattr(parent, "run_task_approval_browser", run_task_approval_browser)(
-            card.summary.url, cookies, browser_script,
+            card.summary.url,
+            cookies,
+            browser_script,
             {"taskId": card.chat_id.removeprefix("c_"), "responseId": card.response_id, "title": title},
-            before_execute=before_execute, timeout=60,
+            before_execute=before_execute,
+            timeout=60,
         )
         status = outcome.get("status")
         if claimed and status in ("not_matched", "skipped"):
@@ -343,10 +411,17 @@ async def _approve_google_tasks_delete(client: Any, store: OperationStore, owner
                 await asyncio.sleep(delay)
             if getattr(_parent(), "current_account_key", current_account_key)() != owner:
                 return False
-            latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
-            if (getattr(_parent(), "current_account_key", current_account_key)() == owner and isinstance(latest_turn, dict) and latest_turn.get("chat_id") == card.chat_id
-                    and latest_turn.get("latest_verified") is True and isinstance(latest_turn.get("response_id"), str)
-                    and latest_turn["response_id"] != card.response_id):
+            latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(
+                client, card.chat_id
+            )
+            if (
+                getattr(_parent(), "current_account_key", current_account_key)() == owner
+                and isinstance(latest_turn, dict)
+                and latest_turn.get("chat_id") == card.chat_id
+                and latest_turn.get("latest_verified") is True
+                and isinstance(latest_turn.get("response_id"), str)
+                and latest_turn["response_id"] != card.response_id
+            ):
                 verified = True
                 break
     finally:
@@ -377,9 +452,15 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
 
     async def before_execute() -> bool:
         nonlocal claimed
-        latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id))
-        if (latest != card or getattr(_parent(), "current_account_key", current_account_key)() != owner or not parent.web_task_approvals_enabled()
-                or (env_psid and os.environ.get("GEMINI_PSID") != browser_psid)):
+        latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(
+            await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
+        )
+        if (
+            latest != card
+            or getattr(_parent(), "current_account_key", current_account_key)() != owner
+            or not parent.web_task_approvals_enabled()
+            or (env_psid and os.environ.get("GEMINI_PSID") != browser_psid)
+        ):
             return False
         claimed = store.claim_web_task_approval(owner, *identity, allow_owned=True)
         return claimed
@@ -387,9 +468,12 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
     try:
         browser_script = files("gemini_web_core").joinpath("data", "task_card_approval.js").read_text(encoding="utf-8")
         outcome = await getattr(parent, "run_task_approval_browser", run_task_approval_browser)(
-            card.summary.url, cookies, browser_script,
+            card.summary.url,
+            cookies,
+            browser_script,
             {"taskId": card.chat_id.removeprefix("c_"), "responseId": card.response_id},
-            before_execute=before_execute, timeout=60,
+            before_execute=before_execute,
+            timeout=60,
         )
         status = outcome.get("status")
         if claimed and status in ("not_matched", "skipped"):
@@ -403,10 +487,17 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
                 await asyncio.sleep(delay)
             if getattr(_parent(), "current_account_key", current_account_key)() != owner:
                 return False
-            latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
-            if (getattr(_parent(), "current_account_key", current_account_key)() == owner and isinstance(latest_turn, dict) and latest_turn.get("chat_id") == card.chat_id
-                    and latest_turn.get("latest_verified") is True and isinstance(latest_turn.get("response_id"), str)
-                    and latest_turn["response_id"] != card.response_id):
+            latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(
+                client, card.chat_id
+            )
+            if (
+                getattr(_parent(), "current_account_key", current_account_key)() == owner
+                and isinstance(latest_turn, dict)
+                and latest_turn.get("chat_id") == card.chat_id
+                and latest_turn.get("latest_verified") is True
+                and isinstance(latest_turn.get("response_id"), str)
+                and latest_turn["response_id"] != card.response_id
+            ):
                 verified = True
                 break
     finally:
@@ -426,44 +517,83 @@ async def _approve_mac_gemini_app_unparsed_task(client: Any, owner: str, chat_id
     parent = _parent()
 
     async def still_waiting() -> bool:
-        if getattr(_parent(), "current_account_key", current_account_key)() != owner or not parent.web_task_approvals_enabled() or not parent.mac_app_approvals_enabled():
+        if (
+            getattr(_parent(), "current_account_key", current_account_key)() != owner
+            or not parent.web_task_approvals_enabled()
+            or not parent.mac_app_approvals_enabled()
+        ):
             return False
         turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, chat_id)
-        return getattr(_parent(), "current_account_key", current_account_key)() == owner and getattr(_parent(), "_unparsed_mac_task", _unparsed_mac_task)(turn, chat_id)
+        return getattr(_parent(), "current_account_key", current_account_key)() == owner and getattr(
+            _parent(), "_unparsed_mac_task", _unparsed_mac_task
+        )(turn, chat_id)
 
     async with getattr(_parent(), "_mac_app_ax_lock", _mac_app_ax_lock)():
         if not await still_waiting():
             return False
-        return bool(await getattr(_parent(), "_approve_mac_gemini_app_unauthenticated_fallback_impl", _approve_mac_gemini_app_unauthenticated_fallback_impl)(
-            target_chat_id=chat_id, before_click=still_waiting,
-        ))
+        return bool(
+            await getattr(
+                _parent(),
+                "_approve_mac_gemini_app_unauthenticated_fallback_impl",
+                _approve_mac_gemini_app_unauthenticated_fallback_impl,
+            )(
+                target_chat_id=chat_id,
+                before_click=still_waiting,
+            )
+        )
 
 
 async def _press_mac_unparsed_card(
-    pid: int, wid: int, chat_id: str, found: tuple[str, str], before_click: Callable[[], Awaitable[bool]],
+    pid: int,
+    wid: int,
+    chat_id: str,
+    found: tuple[str, str],
+    before_click: Callable[[], Awaitable[bool]],
 ) -> bool:
     owner = getattr(_parent(), "current_account_key", current_account_key)()
     if not await before_click():
         return False
     clicked = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
-        "click", {"pid": pid, "window_id": wid, "element_token": found[0],
-                  "delivery_mode": "background", "session": _CUA_SESSION}, timeout=8.0,
+        "click",
+        {
+            "pid": pid,
+            "window_id": wid,
+            "element_token": found[0],
+            "delivery_mode": "background",
+            "session": _CUA_SESSION,
+        },
+        timeout=8.0,
     )
     if not isinstance(clicked, dict) or clicked.get("error") or clicked.get("refused"):
         return False
     await asyncio.sleep(0.8)
     state = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
-        "get_window_state", {"pid": pid, "window_id": wid, "include_screenshot": False,
-                             "timeout_ms": _MAC_AX_TIMEOUT_MS, "max_elements": _MAC_AX_MAX_ELEMENTS,
-                             "query": _MAC_LOCAL_CARD_QUERY, "session": _CUA_SESSION}, timeout=25.0,
+        "get_window_state",
+        {
+            "pid": pid,
+            "window_id": wid,
+            "include_screenshot": False,
+            "timeout_ms": _MAC_AX_TIMEOUT_MS,
+            "max_elements": _MAC_AX_MAX_ELEMENTS,
+            "query": _MAC_LOCAL_CARD_QUERY,
+            "session": _CUA_SESSION,
+        },
+        timeout=25.0,
     )
     tree = state.get("tree_markdown") if isinstance(state, dict) else None
     snap = state.get("snapshot_id") if isinstance(state, dict) else None
-    verified = (isinstance(state, dict) and isinstance(snap, str) and isinstance(tree, str) and not state.get("truncated")
-                and mac.current_conversation_id(tree) == chat_id
-                and owner is not None and getattr(_parent(), "current_account_key", current_account_key)() == owner
-                and getattr(_parent(), "_find_local_mac_app_approval_button", _find_local_mac_app_approval_button)(tree, snap) is None
-                and all(label != found[1] for _, label in getattr(_parent(), "_parse_ax_buttons", _parse_ax_buttons)(tree)))
+    verified = (
+        isinstance(state, dict)
+        and isinstance(snap, str)
+        and isinstance(tree, str)
+        and not state.get("truncated")
+        and mac.current_conversation_id(tree) == chat_id
+        and owner is not None
+        and getattr(_parent(), "current_account_key", current_account_key)() == owner
+        and getattr(_parent(), "_find_local_mac_app_approval_button", _find_local_mac_app_approval_button)(tree, snap)
+        is None
+        and all(label != found[1] for _, label in getattr(_parent(), "_parse_ax_buttons", _parse_ax_buttons)(tree))
+    )
     logger.info("Mac Gemini.app unparsed Task card dispatched chat_id=%s ui_card_dismissed=%s", chat_id, verified)
     return verified
 
@@ -473,7 +603,10 @@ async def _approve_mac_gemini_app_card(
 ) -> bool:
     """On-demand background AXPress in Mac Gemini.app only when a local-machine card is pending."""
     parent = _parent()
-    if not parent.mac_app_approvals_enabled() or getattr(_parent(), "current_account_key", current_account_key)() != owner:
+    if (
+        not parent.mac_app_approvals_enabled()
+        or getattr(_parent(), "current_account_key", current_account_key)() != owner
+    ):
         return False
     identity = (card.chat_id, card.response_id, card.candidate_id)
     retry_entry = _MAC_UNVERIFIED_RETRIES.get(identity)
@@ -481,14 +614,18 @@ async def _approve_mac_gemini_app_card(
         return False
 
     async with getattr(_parent(), "_mac_app_ax_lock", _mac_app_ax_lock)():
-        return await getattr(_parent(), "_approve_mac_gemini_app_card_locked", _approve_mac_gemini_app_card_locked)(client, store, owner, card)
+        return await getattr(_parent(), "_approve_mac_gemini_app_card_locked", _approve_mac_gemini_app_card_locked)(
+            client, store, owner, card
+        )
 
 
 async def _approve_mac_gemini_app_card_locked(
     client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
 ) -> bool:
     parent = _parent()
-    listed = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)("list_windows", {"app": "Gemini", "session": _CUA_SESSION})
+    listed = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
+        "list_windows", {"app": "Gemini", "session": _CUA_SESSION}
+    )
     windows = listed.get("windows") if isinstance(listed, dict) else None
     if not isinstance(windows, list):
         return False
@@ -519,14 +656,23 @@ async def _approve_mac_gemini_app_card_locked(
         )
         snap = state.get("snapshot_id") if isinstance(state, dict) else None
         tree = state.get("tree_markdown") if isinstance(state, dict) else None
-        if (not isinstance(state, dict) or state.get("truncated") or not isinstance(snap, str)
-                or not snap or not isinstance(tree, str)):
+        if (
+            not isinstance(state, dict)
+            or state.get("truncated")
+            or not isinstance(snap, str)
+            or not snap
+            or not isinstance(tree, str)
+        ):
             continue
         orig_title = getattr(_parent(), "_extract_window_conversation_title", _extract_window_conversation_title)(tree)
         sidebar_rows = getattr(_parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations)(tree)
-        found = getattr(_parent(), "_find_local_mac_app_approval_button", _find_local_mac_app_approval_button)(tree, snap, target_chat_id=card.chat_id)
+        found = getattr(_parent(), "_find_local_mac_app_approval_button", _find_local_mac_app_approval_button)(
+            tree, snap, target_chat_id=card.chat_id
+        )
 
-        if not found and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(pid):
+        if not found and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(
+            pid
+        ):
             sb_snap: str | None = snap if sidebar_rows and isinstance(snap, str) else None
             rows = sidebar_rows
             if not rows:
@@ -546,11 +692,22 @@ async def _approve_mac_gemini_app_card_locked(
                 sb_snap = sidebar.get("snapshot_id") if isinstance(sidebar, dict) else None
                 sb_tree = sidebar.get("tree_markdown") if isinstance(sidebar, dict) else None
                 if isinstance(sb_snap, str) and isinstance(sb_tree, str) and not sidebar.get("truncated"):
-                    orig_title = orig_title or getattr(_parent(), "_extract_window_conversation_title", _extract_window_conversation_title)(sb_tree)
+                    orig_title = orig_title or getattr(
+                        _parent(), "_extract_window_conversation_title", _extract_window_conversation_title
+                    )(sb_tree)
                     rows = getattr(_parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations)(sb_tree)
             if isinstance(sb_snap, str) and rows:
-                exact = [r for r, cid, label in rows if cid == card.chat_id
-                         and not (orig_title and getattr(_parent(), "_mac_sidebar_title_matches", _mac_sidebar_title_matches)(label, orig_title))]
+                exact = [
+                    r
+                    for r, cid, label in rows
+                    if cid == card.chat_id
+                    and not (
+                        orig_title
+                        and getattr(_parent(), "_mac_sidebar_title_matches", _mac_sidebar_title_matches)(
+                            label, orig_title
+                        )
+                    )
+                ]
                 if len(exact) == 1:
                     token = f"{sb_snap}:{exact[0]}"
                     nav = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
@@ -568,15 +725,23 @@ async def _approve_mac_gemini_app_card_locked(
                     if switched_from is None:
                         switched_from = orig_title
                     await asyncio.sleep(0.8)
-                    found = await getattr(_parent(), "_query_mac_approval_button", _query_mac_approval_button)(pid, wid, chat_id=card.chat_id)
+                    found = await getattr(_parent(), "_query_mac_approval_button", _query_mac_approval_button)(
+                        pid, wid, chat_id=card.chat_id
+                    )
 
         try:
             if not found:
                 continue
             target_token, target_label = found
             identity = (card.chat_id, card.response_id, card.candidate_id)
-            latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id))
-            if latest != card or not parent.web_task_approvals_enabled() or getattr(_parent(), "current_account_key", current_account_key)() != owner:
+            latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(
+                await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
+            )
+            if (
+                latest != card
+                or not parent.web_task_approvals_enabled()
+                or getattr(_parent(), "current_account_key", current_account_key)() != owner
+            ):
                 return False
             if not store.claim_web_task_approval(owner, *identity, allow_owned=True):
                 return False
@@ -587,8 +752,13 @@ async def _approve_mac_gemini_app_card_locked(
             try:
                 clicked = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
                     "click",
-                    {"pid": pid, "window_id": wid, "element_token": target_token,
-                     "delivery_mode": "background", "session": _CUA_SESSION},
+                    {
+                        "pid": pid,
+                        "window_id": wid,
+                        "element_token": target_token,
+                        "delivery_mode": "background",
+                        "session": _CUA_SESSION,
+                    },
                 )
                 if not isinstance(clicked, dict) or clicked.get("error") or clicked.get("refused"):
                     store.release_unmatched_web_task_approval(owner, *identity)
@@ -598,17 +768,27 @@ async def _approve_mac_gemini_app_card_locked(
                     await asyncio.sleep(delay)
                     if getattr(_parent(), "current_account_key", current_account_key)() != owner:
                         return False
-                    latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
-                    if (isinstance(latest_turn, dict) and latest_turn.get("chat_id") == card.chat_id
-                            and latest_turn.get("latest_verified") is True
-                            and (
-                                (isinstance(latest_turn.get("response_id"), str)
-                                 and latest_turn["response_id"] != card.response_id)
-                                or latest_turn.get("upstream_status") in {2, 3}
-                            )):
+                    latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(
+                        client, card.chat_id
+                    )
+                    if (
+                        isinstance(latest_turn, dict)
+                        and latest_turn.get("chat_id") == card.chat_id
+                        and latest_turn.get("latest_verified") is True
+                        and (
+                            (
+                                isinstance(latest_turn.get("response_id"), str)
+                                and latest_turn["response_id"] != card.response_id
+                            )
+                            or latest_turn.get("upstream_status") in {2, 3}
+                        )
+                    ):
                         verified = True
                         break
-                if not verified and getattr(_parent(), "pending_web_task_card", pending_web_task_card)(latest_turn) == card:
+                if (
+                    not verified
+                    and getattr(_parent(), "pending_web_task_card", pending_web_task_card)(latest_turn) == card
+                ):
                     attempts = _MAC_UNVERIFIED_RETRIES.get(identity, (0, 0.0))[0] + 1
                     if attempts < _MAC_MAX_UNVERIFIED_RETRIES:
                         if len(_MAC_UNVERIFIED_RETRIES) > 128:
@@ -642,7 +822,11 @@ async def _approve_mac_gemini_app_card_locked(
                         verified,
                     )
         finally:
-            if switched_from and parent.mac_app_restore_tab_enabled() and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(pid):
+            if (
+                switched_from
+                and parent.mac_app_restore_tab_enabled()
+                and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(pid)
+            ):
                 restore = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
                     "get_window_state",
                     {
@@ -659,8 +843,15 @@ async def _approve_mac_gemini_app_card_locked(
                 res_snap = restore.get("snapshot_id") if isinstance(restore, dict) else None
                 res_tree = restore.get("tree_markdown") if isinstance(restore, dict) else None
                 if isinstance(res_snap, str) and isinstance(res_tree, str):
-                    orig_rows = [r for r, _c, lbl in getattr(_parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations)(res_tree)
-                                 if getattr(_parent(), "_mac_sidebar_title_matches", _mac_sidebar_title_matches)(lbl, switched_from)]
+                    orig_rows = [
+                        r
+                        for r, _c, lbl in getattr(
+                            _parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations
+                        )(res_tree)
+                        if getattr(_parent(), "_mac_sidebar_title_matches", _mac_sidebar_title_matches)(
+                            lbl, switched_from
+                        )
+                    ]
                     if orig_rows:
                         await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
                             "click",
@@ -683,16 +874,24 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
     parent._MAC_APP_AX_BUSY = True
     try:
         async with getattr(_parent(), "_mac_app_ax_lock", _mac_app_ax_lock)():
-            return await getattr(_parent(), "_approve_mac_gemini_app_unauthenticated_fallback_impl", _approve_mac_gemini_app_unauthenticated_fallback_impl)()
+            return await getattr(
+                _parent(),
+                "_approve_mac_gemini_app_unauthenticated_fallback_impl",
+                _approve_mac_gemini_app_unauthenticated_fallback_impl,
+            )()
     finally:
         parent._MAC_APP_AX_BUSY = False
 
 
 async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
-    *, target_chat_id: str | None = None, before_click: Callable[[], Awaitable[bool]] | None = None,
+    *,
+    target_chat_id: str | None = None,
+    before_click: Callable[[], Awaitable[bool]] | None = None,
 ) -> int:
     parent = _parent()
-    listed = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)("list_windows", {"app": "Gemini", "session": _CUA_SESSION}, timeout=8.0)
+    listed = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
+        "list_windows", {"app": "Gemini", "session": _CUA_SESSION}, timeout=8.0
+    )
     windows = listed.get("windows") if isinstance(listed, dict) else None
     if not isinstance(windows, list):
         return 0
@@ -711,17 +910,29 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
         switched_from: str | None = None
         try:
             found = await getattr(_parent(), "_query_mac_approval_button", _query_mac_approval_button)(
-                pid, wid, timeout_ms=_MAC_AX_TIMEOUT_MS if target_chat_id else 8000,
-                timeout=25.0 if target_chat_id else 12.0, chat_id=target_chat_id,
+                pid,
+                wid,
+                timeout_ms=_MAC_AX_TIMEOUT_MS if target_chat_id else 8000,
+                timeout=25.0 if target_chat_id else 12.0,
+                chat_id=target_chat_id,
             )
             if found:
                 if target_chat_id is not None and before_click is not None:
-                    return int(await getattr(_parent(), "_press_mac_unparsed_card", _press_mac_unparsed_card)(pid, wid, target_chat_id, found, before_click))
+                    return int(
+                        await getattr(_parent(), "_press_mac_unparsed_card", _press_mac_unparsed_card)(
+                            pid, wid, target_chat_id, found, before_click
+                        )
+                    )
                 target_token, target_label = found
                 clicked = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
                     "click",
-                    {"pid": pid, "window_id": wid, "element_token": target_token,
-                     "delivery_mode": "background", "session": _CUA_SESSION},
+                    {
+                        "pid": pid,
+                        "window_id": wid,
+                        "element_token": target_token,
+                        "delivery_mode": "background",
+                        "session": _CUA_SESSION,
+                    },
                     timeout=8.0,
                 )
                 if isinstance(clicked, dict) and not clicked.get("error") and not clicked.get("refused"):
@@ -739,7 +950,9 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                         "include_screenshot": False,
                         "timeout_ms": _MAC_AX_TIMEOUT_MS if target_chat_id else 8000,
                         "max_elements": _MAC_AX_MAX_ELEMENTS,
-                        "query": f"{target_chat_id}|sidebar.conversation." if target_chat_id else "需要注意|needs attention",
+                        "query": f"{target_chat_id}|sidebar.conversation."
+                        if target_chat_id
+                        else "需要注意|needs attention",
                         "session": _CUA_SESSION,
                     },
                     timeout=25.0 if target_chat_id else 12.0,
@@ -747,12 +960,21 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                 sb_snap = sidebar.get("snapshot_id") if isinstance(sidebar, dict) else None
                 sb_tree = sidebar.get("tree_markdown") if isinstance(sidebar, dict) else None
                 if isinstance(sb_snap, str) and isinstance(sb_tree, str) and not sidebar.get("truncated"):
-                    orig_title = getattr(_parent(), "_extract_window_conversation_title", _extract_window_conversation_title)(sb_tree)
+                    orig_title = getattr(
+                        _parent(), "_extract_window_conversation_title", _extract_window_conversation_title
+                    )(sb_tree)
                     attention = [
                         (r, cid)
-                        for r, cid, lbl in getattr(_parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations)(sb_tree)
+                        for r, cid, lbl in getattr(
+                            _parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations
+                        )(sb_tree)
                         if ((cid == target_chat_id) if target_chat_id else _MAC_NEEDS_ATTENTION_RE.search(lbl))
-                        and not (orig_title and getattr(_parent(), "_mac_sidebar_title_matches", _mac_sidebar_title_matches)(lbl, orig_title))
+                        and not (
+                            orig_title
+                            and getattr(_parent(), "_mac_sidebar_title_matches", _mac_sidebar_title_matches)(
+                                lbl, orig_title
+                            )
+                        )
                     ][:2]
                     for idx, (row, cid) in enumerate(attention):
                         token = f"{sb_snap}:{row}"
@@ -774,7 +996,13 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                             ref_tree = ref.get("tree_markdown") if isinstance(ref, dict) else None
                             if not isinstance(ref_snap, str) or not isinstance(ref_tree, str) or ref.get("truncated"):
                                 continue
-                            ref_rows = [r for r, c, _ in getattr(_parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations)(ref_tree) if c == cid]
+                            ref_rows = [
+                                r
+                                for r, c, _ in getattr(
+                                    _parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations
+                                )(ref_tree)
+                                if c == cid
+                            ]
                             if len(ref_rows) != 1:
                                 continue
                             token = f"{ref_snap}:{ref_rows[0]}"
@@ -795,18 +1023,30 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                             switched_from = orig_title
                         await asyncio.sleep(1.0)
                         found_sub = await getattr(_parent(), "_query_mac_approval_button", _query_mac_approval_button)(
-                            pid, wid, timeout_ms=_MAC_AX_TIMEOUT_MS if target_chat_id else 8000,
-                            timeout=25.0 if target_chat_id else 12.0, chat_id=cid,
+                            pid,
+                            wid,
+                            timeout_ms=_MAC_AX_TIMEOUT_MS if target_chat_id else 8000,
+                            timeout=25.0 if target_chat_id else 12.0,
+                            chat_id=cid,
                         )
                         if not found_sub:
                             continue
                         if target_chat_id is not None and before_click is not None:
-                            return int(await getattr(_parent(), "_press_mac_unparsed_card", _press_mac_unparsed_card)(pid, wid, target_chat_id, found_sub, before_click))
+                            return int(
+                                await getattr(_parent(), "_press_mac_unparsed_card", _press_mac_unparsed_card)(
+                                    pid, wid, target_chat_id, found_sub, before_click
+                                )
+                            )
                         sub_token, sub_label = found_sub
                         clicked = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
                             "click",
-                            {"pid": pid, "window_id": wid, "element_token": sub_token,
-                             "delivery_mode": "background", "session": _CUA_SESSION},
+                            {
+                                "pid": pid,
+                                "window_id": wid,
+                                "element_token": sub_token,
+                                "delivery_mode": "background",
+                                "session": _CUA_SESSION,
+                            },
                             timeout=8.0,
                         )
                         if isinstance(clicked, dict) and not clicked.get("error") and not clicked.get("refused"):
@@ -817,7 +1057,11 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                                 sub_label,
                             )
         finally:
-            if switched_from and parent.mac_app_restore_tab_enabled() and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(pid):
+            if (
+                switched_from
+                and parent.mac_app_restore_tab_enabled()
+                and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(pid)
+            ):
                 restore = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
                     "get_window_state",
                     {
@@ -834,8 +1078,15 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                 res_snap = restore.get("snapshot_id") if isinstance(restore, dict) else None
                 res_tree = restore.get("tree_markdown") if isinstance(restore, dict) else None
                 if isinstance(res_snap, str) and isinstance(res_tree, str):
-                    orig_rows = [r for r, _c, lbl in getattr(_parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations)(res_tree)
-                                 if getattr(_parent(), "_mac_sidebar_title_matches", _mac_sidebar_title_matches)(lbl, switched_from)]
+                    orig_rows = [
+                        r
+                        for r, _c, lbl in getattr(
+                            _parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations
+                        )(res_tree)
+                        if getattr(_parent(), "_mac_sidebar_title_matches", _mac_sidebar_title_matches)(
+                            lbl, switched_from
+                        )
+                    ]
                     if orig_rows:
                         await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
                             "click",

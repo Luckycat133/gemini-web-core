@@ -182,8 +182,11 @@ class ConversationLifecycleService:
             operation_state=(OperationState.PARTIAL if failures or pending else OperationState.COMPLETED),
             warnings=tuple(warnings),
             verification_status=(
-                "local_state_removed_cleanup_failed" if failures else
-                "local_state_removed_cleanup_pending" if pending else "local_state_removed_cleanup_observed"
+                "local_state_removed_cleanup_failed"
+                if failures
+                else "local_state_removed_cleanup_pending"
+                if pending
+                else "local_state_removed_cleanup_observed"
             ),
             details={
                 "lifecycle": {
@@ -308,7 +311,10 @@ class ConversationLifecycleService:
         cleanup = self._cleanup()
         if isinstance(cleanup, RemoteChatCleanupManager):
             return await cleanup.delete_chat_result(
-                cid, client=client, _expected_account=expected_account, _force=True,
+                cid,
+                client=client,
+                _expected_account=expected_account,
+                _force=True,
             )
         deleted = await cleanup.delete_chat(cid, client=client)
         return CleanupObservation(
@@ -363,8 +369,11 @@ class ConversationLifecycleService:
         if current != state.account_key:
             if isinstance(cleanup, RemoteChatCleanupManager):
                 return cleanup.schedule_cleanup_result(
-                    cid, retain_chat=state.retain_chat, delete_after_seconds=state.delete_after_seconds,
-                    source=source, _owner_account=state.account_key,
+                    cid,
+                    retain_chat=state.retain_chat,
+                    delete_after_seconds=state.delete_after_seconds,
+                    source=source,
+                    _owner_account=state.account_key,
                 )
             return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid, source=source)
         if state.retain_chat:
@@ -455,8 +464,11 @@ class ConversationLifecycleService:
         cleanup = self._cleanup()
         if isinstance(cleanup, RemoteChatCleanupManager):
             return cleanup.schedule_cleanup_result(
-                cid, retain_chat=state.retain_chat, delete_after_seconds=state.delete_after_seconds,
-                source=source, _owner_account=state.account_key,
+                cid,
+                retain_chat=state.retain_chat,
+                delete_after_seconds=state.delete_after_seconds,
+                source=source,
+                _owner_account=state.account_key,
             )
         if current_account_key() != state.account_key:
             return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid, source=source)
@@ -478,17 +490,31 @@ class ConversationLifecycleService:
                 results.append(CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid, source=source))
                 continue
             cleanup = self._cleanup()
-            delay = state.delete_after_seconds if state.retain_chat else max(
-                DEFAULT_SESSION_MAX_AGE_SECONDS, state.delete_after_seconds or 0,
+            delay = (
+                state.delete_after_seconds
+                if state.retain_chat
+                else max(
+                    DEFAULT_SESSION_MAX_AGE_SECONDS,
+                    state.delete_after_seconds or 0,
+                )
             )
             if isinstance(cleanup, RemoteChatCleanupManager):
                 result = cleanup.schedule_cleanup_result(
-                    cid, retain_chat=state.retain_chat, delete_after_seconds=delay,
-                    source=source, _owner_account=state.account_key, reschedule_pending=True,
+                    cid,
+                    retain_chat=state.retain_chat,
+                    delete_after_seconds=delay,
+                    source=source,
+                    _owner_account=state.account_key,
+                    reschedule_pending=True,
                 )
             elif current_account_key() == state.account_key:
-                result = self.schedule_cleanup(cid, retain_chat=state.retain_chat,
-                                               delete_after_seconds=delay, source=source, reschedule_pending=True)
+                result = self.schedule_cleanup(
+                    cid,
+                    retain_chat=state.retain_chat,
+                    delete_after_seconds=delay,
+                    source=source,
+                    reschedule_pending=True,
+                )
             else:
                 result = CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid, source=source)
             results.append(result)
@@ -509,7 +535,9 @@ class ConversationLifecycleService:
         return (
             OperationState.PARTIAL,
             (ConversationLifecycleService._cleanup_warning(cleanup),),
-            "local_state_removed_cleanup_pending" if cleanup.state is CleanupState.PENDING else "local_state_removed_cleanup_failed",
+            "local_state_removed_cleanup_pending"
+            if cleanup.state is CleanupState.PENDING
+            else "local_state_removed_cleanup_failed",
         )
 
     @staticmethod

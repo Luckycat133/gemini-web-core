@@ -48,7 +48,9 @@ class SessionState:
     updated_at: float = field(default_factory=time.time)
     upstream_chat_id: str | None = None
     unverified_chat_ids: set[str] = field(default_factory=set, repr=False, metadata={"domain_exclude": True})
-    pending_turn: tuple[str, str, str | None] | None = field(default=None, repr=False, metadata={"domain_exclude": True})
+    pending_turn: tuple[str, str, str | None] | None = field(
+        default=None, repr=False, metadata={"domain_exclude": True}
+    )
     account_key: str | None = field(default_factory=current_account_key, repr=False, metadata={"domain_exclude": True})
     retain_chat: bool = False
     delete_after_seconds: int | None = None
@@ -85,15 +87,20 @@ def session_cleanup_protected(cid: str, *, account_key: str | None = None) -> bo
         if state.account_key != owner:
             continue
         pending = state.pending_turn
-        identities = {value for value in (state.upstream_chat_id, getattr(state.session, "cid", None))
-                      if isinstance(value, str)}
+        identities = {
+            value for value in (state.upstream_chat_id, getattr(state.session, "cid", None)) if isinstance(value, str)
+        }
         if pending:
             identities.add(pending[0])
         identities.update(state.unverified_chat_ids)
         if cid not in identities:
             continue
-        if (state._policy_lock.locked() or state._send_lock.locked()
-                or cid in state.unverified_chat_ids or (pending and pending[0] == cid)):
+        if (
+            state._policy_lock.locked()
+            or state._send_lock.locked()
+            or cid in state.unverified_chat_ids
+            or (pending and pending[0] == cid)
+        ):
             return True
     return False
 
@@ -139,7 +146,8 @@ class SessionOperationResult(DomainResult[SessionOperationData]):
             session_id=session.session_id if session is not None else None,
             upstream_chat_id=(
                 (getattr(session.session, "cid", None) or session.upstream_chat_id or None)
-                if session is not None else None
+                if session is not None
+                else None
             ),
             session_state=observed_state,
             retain_chat=session.retain_chat if session is not None else False,
@@ -441,7 +449,8 @@ class SessionService:
         """清理过期会话（内部函数，需在锁内调用）"""
         now = time.time()
         expired = [
-            sid for sid, data in self._sessions.items()
+            sid
+            for sid, data in self._sessions.items()
             if now - data.updated_at > self._max_age and not data._policy_lock.locked() and not data._send_lock.locked()
         ]
         for sid in expired:

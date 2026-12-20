@@ -51,7 +51,11 @@ def _music_request() -> list:
 def _live_catalog() -> MediaCompanionCatalog:
     mode_14 = (
         MediaCompanion(
-            id=19, mode=14, title="宽高比", selection_mode=1, available=True,
+            id=19,
+            mode=14,
+            title="宽高比",
+            selection_mode=1,
+            available=True,
             options=(
                 MediaCompanionOption(61, "1:1", False, True, 248),
                 MediaCompanionOption(59, "9:16", False, True, 248),
@@ -62,7 +66,11 @@ def _live_catalog() -> MediaCompanionCatalog:
             required_capability=248,
         ),
         MediaCompanion(
-            id=20, mode=14, title="格式", selection_mode=1, available=True,
+            id=20,
+            mode=14,
+            title="格式",
+            selection_mode=1,
+            available=True,
             options=(
                 MediaCompanionOption(65, "图片", False, True, 247),
                 MediaCompanionOption(64, "GIF", False, True, 247),
@@ -70,7 +78,11 @@ def _live_catalog() -> MediaCompanionCatalog:
             required_capability=247,
         ),
         MediaCompanion(
-            id=23, mode=14, title="分辨率", selection_mode=1, available=True,
+            id=23,
+            mode=14,
+            title="分辨率",
+            selection_mode=1,
+            available=True,
             options=(
                 MediaCompanionOption(80, "1K", False, True, 248),
                 MediaCompanionOption(81, "2K", False, True, 248),
@@ -80,7 +92,11 @@ def _live_catalog() -> MediaCompanionCatalog:
     )
     mode_11 = (
         MediaCompanion(
-            id=11, mode=11, title="时长", selection_mode=1, available=True,
+            id=11,
+            mode=11,
+            title="时长",
+            selection_mode=1,
+            available=True,
             options=(
                 MediaCompanionOption(13, "10 秒", True, True, 185),
                 MediaCompanionOption(14, "15 秒", False, True, 185),
@@ -88,7 +104,11 @@ def _live_catalog() -> MediaCompanionCatalog:
             required_capability=185,
         ),
         MediaCompanion(
-            id=12, mode=11, title="宽高比", selection_mode=1, available=True,
+            id=12,
+            mode=11,
+            title="宽高比",
+            selection_mode=1,
+            available=True,
             options=(
                 MediaCompanionOption(16, "横向 (16:9)", True, True, 185),
                 MediaCompanionOption(17, "纵向 (9:16)", False, True, 185),
@@ -96,7 +116,11 @@ def _live_catalog() -> MediaCompanionCatalog:
             required_capability=185,
         ),
         MediaCompanion(
-            id=21, mode=11, title="格式", selection_mode=1, available=True,
+            id=21,
+            mode=11,
+            title="格式",
+            selection_mode=1,
+            available=True,
             options=(
                 MediaCompanionOption(67, "视频", False, True, 246),
                 MediaCompanionOption(66, "GIF", False, True, 246),
@@ -189,9 +213,7 @@ def test_thinking_client_video_gif_strips_default_duration():
     # Default video keeps duration 13 + aspect 16 + format 67.
     assert client._media_companion_options(WebRequestOptions(video_generation=True)) == (13, 16, 67)
     # Video GIF strips default duration 13 and selects aspect 16 + format 66.
-    assert client._media_companion_options(
-        WebRequestOptions(video_generation=True, video_format="gif")
-    ) == (16, 66)
+    assert client._media_companion_options(WebRequestOptions(video_generation=True, video_format="gif")) == (16, 66)
     with pytest.raises(ModelPolicyError, match="duration_seconds"):
         client._media_companion_options(
             WebRequestOptions(video_generation=True, video_format="gif", video_duration_seconds=10)
@@ -213,7 +235,21 @@ def test_extract_animated_gif_artifacts_from_live_turn_shape():
         ["c_0123456789abcdef", "r_0123456789abcdef"],
         None,
         None,
-        [None, None, None, None, None, None, None, None, None, None, None, None, [[[[None, [gif_entry]]]]],],
+        [
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            [[[[None, [gif_entry]]]]],
+        ],
     ]
     extracted = extract_animated_gif_artifacts(turn_payload[3])
     assert len(extracted) == 1
@@ -241,5 +277,3 @@ def test_video_transport_with_uploaded_video_strips_options():
 
     assert ThinkingLevelGeminiClient._has_video_file_attachment({"files": ["/tmp/clip.mp4"]}) is True
     assert ThinkingLevelGeminiClient._has_video_file_attachment({"files": ["/tmp/frame.png"]}) is False
-
-

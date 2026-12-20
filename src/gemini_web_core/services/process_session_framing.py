@@ -56,7 +56,7 @@ def extract_process_session_continuation(
     if not is_process_session_metadata(metadata) or metadata is None:
         return None
     cid = str(metadata[0] or "")
-    token = str(metadata[3])[len(PS_CONTINUATION_PREFIX):]
+    token = str(metadata[3])[len(PS_CONTINUATION_PREFIX) :]
     if not cid or not token:
         return None
     return (cid, token)

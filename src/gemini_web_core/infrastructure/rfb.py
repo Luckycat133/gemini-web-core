@@ -142,8 +142,8 @@ class RFBClient:
             raise RFBError("unparseable server version") from exc
         if (s_major, s_minor) < (3, 8):
             raise RFBError(f"RFB version {s_major}.{s_minor} < 3.8")
-        if server_version[7:8] != b'.' or server_version[-1:] != b'\n':
-            raise RFBError('invalid server version greeting')
+        if server_version[7:8] != b"." or server_version[-1:] != b"\n":
+            raise RFBError("invalid server version greeting")
         self._send(_RFB_VERSION)
 
         # Security types
@@ -195,21 +195,22 @@ class RFBClient:
 
         # SetPixelFormat: 32 bpp, 24 depth, little-endian, truecolor
         #   R: shift 16, G: shift 8, B: shift 0  (wire order: BGRX)
-        pix_fmt = bytes(
-            [32, 24, 0, 1]  # bpp, depth, big-endian=0, truecolor=1
-        ) + (255).to_bytes(2, "big") + (255).to_bytes(2, "big") + (255).to_bytes(2, "big") + bytes([16, 8, 0, 0, 0, 0])
+        pix_fmt = (
+            bytes(
+                [32, 24, 0, 1]  # bpp, depth, big-endian=0, truecolor=1
+            )
+            + (255).to_bytes(2, "big")
+            + (255).to_bytes(2, "big")
+            + (255).to_bytes(2, "big")
+            + bytes([16, 8, 0, 0, 0, 0])
+        )
         self._send(bytes([_CLIENT_SET_PIXEL_FORMAT, 0, 0, 0]) + pix_fmt)
 
         # SetEncodings: Raw, DesktopSize, LastRect
         enc_parts = b"".join(
-            e.to_bytes(4, "big", signed=True)
-            for e in (_ENCODING_RAW, _ENCODING_DESKTOP_SIZE, _ENCODING_LAST_RECT)
+            e.to_bytes(4, "big", signed=True) for e in (_ENCODING_RAW, _ENCODING_DESKTOP_SIZE, _ENCODING_LAST_RECT)
         )
-        self._send(
-            bytes([_CLIENT_SET_ENCODINGS, 0])
-            + (3).to_bytes(2, "big")
-            + enc_parts
-        )
+        self._send(bytes([_CLIENT_SET_ENCODINGS, 0]) + (3).to_bytes(2, "big") + enc_parts)
 
         return self.width, self.height
 
@@ -225,17 +226,18 @@ class RFBClient:
         async def _capture() -> bytes:
             deadline = time.monotonic() + _SCREENSHOT_TIMEOUT
             fw, fh = self.width, self.height
-            image = Image.new('RGB', (fw, fh))
+            image = Image.new("RGB", (fw, fh))
             uncovered: list[tuple[int, int, int, int]] = [(0, 0, fw, fh)]
             rect_count = 0
             msg_count = 0
             received_bytes = 0
-            self._send(bytes([_CLIENT_FB_UPDATE_REQUEST, 0]) + b'\x00' * 4
-                       + fw.to_bytes(2, 'big') + fh.to_bytes(2, 'big'))
+            self._send(
+                bytes([_CLIENT_FB_UPDATE_REQUEST, 0]) + b"\x00" * 4 + fw.to_bytes(2, "big") + fh.to_bytes(2, "big")
+            )
 
             while uncovered:
                 if time.monotonic() >= deadline:
-                    raise RFBError('screenshot deadline exceeded')
+                    raise RFBError("screenshot deadline exceeded")
                 if msg_count >= _MAX_SERVER_MESSAGES:
                     raise RFBError("too many server messages in screenshot")
                 msg_count += 1
@@ -286,14 +288,14 @@ class RFBClient:
                             raw = await self._read_exact(expected)
                             if len(raw) != expected:
                                 raise RFBError("short raw rectangle data")
-                            tile = Image.frombytes('RGB', (rw, rh), raw, 'raw', 'BGRX')
+                            tile = Image.frombytes("RGB", (rw, rh), raw, "raw", "BGRX")
                             image.paste(tile, (rx, ry))
                             tile.close()
                             uncovered = _subtract_rect(uncovered, (rx, ry, rw, rh))
                             if len(uncovered) > _MAX_COVERAGE_REGIONS:
-                                raise RFBError('frame coverage budget exceeded')
+                                raise RFBError("frame coverage budget exceeded")
                             if time.monotonic() >= deadline:
-                                raise RFBError('screenshot deadline exceeded')
+                                raise RFBError("screenshot deadline exceeded")
 
                         elif encoding == _ENCODING_DESKTOP_SIZE:
                             # Desktop resize: dimensions are in the rect header
@@ -306,7 +308,7 @@ class RFBClient:
                             fw, fh = rw, rh
                             self.width, self.height = fw, fh
                             image.close()
-                            image = Image.new('RGB', (fw, fh))
+                            image = Image.new("RGB", (fw, fh))
                             uncovered = [(0, 0, fw, fh)]
                             # Re-request full frame for new size
                             self._send(
@@ -362,7 +364,7 @@ class RFBClient:
                 if verify.size != (fw, fh):
                     raise RFBError("decoded PNG size mismatch")
             if time.monotonic() >= deadline:
-                raise RFBError('screenshot deadline exceeded')
+                raise RFBError("screenshot deadline exceeded")
             return png_bytes
 
         try:
@@ -423,11 +425,11 @@ class RFBClient:
             raise RFBError("type_text expects a string")
         if len(text) > _MAX_TEXT_CHARS:
             raise RFBError(f"type_text exceeds {_MAX_TEXT_CHARS} characters")
-        if any(ord(ch) < 32 and ch not in '\n\t' or 0xD800 <= ord(ch) <= 0xDFFF for ch in text):
-            raise RFBError('type_text contains an unsupported character')
+        if any(ord(ch) < 32 and ch not in "\n\t" or 0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+            raise RFBError("type_text contains an unsupported character")
         for ch in text:
             cp = ord(ch)
-            keysym = _XK_RETURN if ch == '\n' else _XK_TAB if ch == '\t' else cp if cp < 0x100 else 0x01000000 | cp
+            keysym = _XK_RETURN if ch == "\n" else _XK_TAB if ch == "\t" else cp if cp < 0x100 else 0x01000000 | cp
             try:
                 self._send_key_event(keysym, True)
             finally:
@@ -498,9 +500,7 @@ class RFBClient:
         raise RFBError(f"unknown key: {key!r}")
 
     def _send_key_event(self, keysym: int, down: bool) -> None:
-        payload = bytes(
-            [_CLIENT_KEY_EVENT, 1 if down else 0, 0, 0]
-        ) + keysym.to_bytes(4, "big")
+        payload = bytes([_CLIENT_KEY_EVENT, 1 if down else 0, 0, 0]) + keysym.to_bytes(4, "big")
         self._send(payload)
 
     def _send_pointer_event(self, mask: int, x: int, y: int) -> None:
@@ -509,6 +509,7 @@ class RFBClient:
 
 
 # ------------------------------------------------------------------ helpers
+
 
 def _subtract_rect(
     uncovered: list[tuple[int, int, int, int]],
