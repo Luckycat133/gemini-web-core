@@ -13,7 +13,7 @@ Extracted from `gemini-web-mcp` so `gemini-web-gateway` (Anthropic/OpenAI HTTP p
 
 ## Installation
 
-`gemini-web-core` depends on `gemini-auto-approver>=0.1.1,<0.2`, so install the matching `gemini-auto-approver` `0.1.1` source tree or wheel alongside this package:
+`gemini-web-core` depends on `gemini-auto-approver>=0.1.2,<0.2`, so install the matching `gemini-auto-approver` `0.1.2` source tree or wheel alongside this package:
 
 ```bash
 uv pip install -e ../gemini-auto-approver -e '.[dev]'
@@ -23,11 +23,11 @@ Because `gemini-web-core` and `gemini-auto-approver` are packaged independently,
 
 ## Key Modules
 
-- `gemini_web_core.cookie_manager` / `client_manager` / `client_wrapper` — cookie auth, refresh & client lifecycle
-- `gemini_web_core.thinking_client` — Thinking/Learning & Web RPC transport
-- `gemini_web_core.infrastructure.rpc_contracts` / `rpc_parsers` / `webchannel` / `rfb` — reverse-engineered wire codecs
-- `gemini_web_core.services.process_session_transport` / `quota` / `resilience` / `streams` / `web_task_approvals` — shared runtime services
-- `gemini_web_core.remote_chat_cleanup_manager` / `infrastructure.operation_store` — SQLite ledgers & owned-chat cleanup
+- `gemini_web_core.cookie_manager` / `cookie_browser_discovery` / `cookie_types` / `browser_session_cache` / `client_manager` / `client_wrapper` — cookie auth, discovery, session cache, refresh & client lifecycle
+- `gemini_web_core.thinking_client` / `thinking_request_options` — Thinking/Learning, request option injection & Web RPC transport
+- `gemini_web_core.infrastructure.rpc_contracts` / `rpc_parsers` / `media_companions` / `account_identity` / `model_policy_store` / `webchannel` / `rfb` — reverse-engineered wire codecs & account/policy stores
+- `gemini_web_core.services.process_session_transport` / `cleanup_scope` / `model_policy` / `quota` / `resilience` / `streams` / `web_task_approvals` — shared runtime services
+- `gemini_web_core.remote_chat_cleanup_manager` / `infrastructure.operation_store` / `domain.results` — SQLite ledgers, domain result types & owned-chat cleanup
 
 ## Task Approval Behavior
 
