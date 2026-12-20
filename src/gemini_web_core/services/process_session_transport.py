@@ -31,6 +31,11 @@ from ..constants import (
 )
 from ..infrastructure.rpc_contracts import process_session_file_attachment
 from .cleanup_scope import observe_upstream_identity
+from .process_session_http_pool import (
+    borrow_process_session_http,
+    close_process_session_http_pool,
+    invalidate_process_session_http_pool,
+)
 from .process_session_protocol import (
     GEMINI_ORIGIN,
     _DEFAULT_BUILD_LABEL,
@@ -95,6 +100,8 @@ __all__ = [
     'pb_str',
     'pb_varint',
     'invalidate_shell_config_cache',
+    'close_process_session_http_pool',
+    'invalidate_process_session_http_pool',
     'supports_process_session_files',
     'process_session_enabled',
     'process_session_models',
@@ -142,10 +149,12 @@ def invalidate_shell_config_cache(account_key: str | None = None) -> None:
     """Drop cached shell config (API key + X-Server-Token) for one or all accounts."""
     if account_key is None:
         _SHELL_CONFIG_CACHE.clear()
+        invalidate_process_session_http_pool()
         return
     prefix = f"{account_key}:"
     for key in [k for k in _SHELL_CONFIG_CACHE if k == account_key or k.startswith(prefix)]:
         _SHELL_CONFIG_CACHE.pop(key, None)
+    invalidate_process_session_http_pool(prefix)
 
 
 def _session_kwargs(cookies: Mapping[str, str]) -> dict[str, Any]:
@@ -342,14 +351,23 @@ async def _ensure_shell_config(
             if cached and (now - cached[2]) < _SHELL_CONFIG_TTL_SECONDS:
                 return cached[0], cached[1]
         from curl_cffi.requests import AsyncSession
+        from ..client_manager import get_configured_proxy
 
-        async with AsyncSession(**_session_kwargs(cookies)) as session:
-            resp = await session.get(
-                f"{GEMINI_ORIGIN}/app",
-                headers={"Accept-Language": _accept_language_header(language)},
-                timeout=20,
-            )
+        pool_key = f"{account_key}:{_cookie_fingerprint(cookies)}:{get_configured_proxy() or ''}"
+        async with borrow_process_session_http(
+            AsyncSession, lambda: _session_kwargs(cookies), pool_key=pool_key
+        ) as (session, mark_unhealthy):
+            try:
+                resp = await session.get(
+                    f"{GEMINI_ORIGIN}/app",
+                    headers={"Accept-Language": _accept_language_header(language)},
+                    timeout=20,
+                )
+            except Exception:
+                mark_unhealthy()
+                raise
             if resp.status_code in {401, 403}:
+                mark_unhealthy()
                 invalidate_shell_config_cache(account_key)
                 raise ProcessSessionAuthError(
                     f"Gemini web app shell rejected authentication (HTTP {resp.status_code})",
@@ -492,14 +510,26 @@ async def stream_process_session(
     recovered_rcid: str | None = None
     recovery_identity_confirmed = False
 
-    async with AsyncSession(**_session_kwargs(cookies)) as session:
+    from ..client_manager import get_configured_proxy
+
+    http_pool_key = f"{account_key}:{_cookie_fingerprint(cookies)}:{get_configured_proxy() or ''}"
+    async with borrow_process_session_http(
+        AsyncSession, lambda: _session_kwargs(cookies), pool_key=http_pool_key
+    ) as (session, mark_http_unhealthy):
         async def post_checked(*args: Any, **kwargs: Any) -> Any:
             verify_attachment_account()
             try:
                 response = await session.post(*args, **kwargs)
+            except RequestException as err:
+                if int(err.code) in {5, 6, 7, 18, 28, 35, 52, 55, 56, 92}:
+                    mark_http_unhealthy()
+                verify_attachment_account()
+                raise
             except Exception:
                 verify_attachment_account()
                 raise
+            if response.status_code in {401, 403}:
+                mark_http_unhealthy()
             verify_attachment_account()
             return response
 
@@ -851,6 +881,7 @@ async def stream_process_session(
                                 verify_recovery_owner()
                                 if resp.status_code in {401, 403}:
                                     channel_valid = False
+                                    mark_http_unhealthy()
                                     invalidate_shell_config_cache(account_key)
                                     auth_err = ProcessSessionAuthError(
                                         f"processSession GET stream rejected authentication (HTTP {resp.status_code})",
@@ -861,6 +892,7 @@ async def stream_process_session(
                                     return
                                 if resp.status_code == 400:
                                     channel_valid = False
+                                    mark_http_unhealthy()
                                     invalidate_shell_config_cache(account_key)
                                     if sid_failure is None:
                                         sid_failure = RuntimeError("processSession GET stream failed (HTTP 400)")
@@ -1064,6 +1096,7 @@ async def stream_process_session(
                             verify_attachment_account()
                             verify_recovery_owner()
                         except RequestException as error:
+                            mark_http_unhealthy()
                             verify_attachment_account()
                             # GET observes the accepted turn. Reconnect the same SID/AID;
                             # neither a poll timeout nor a reset justifies a new Prompt.
