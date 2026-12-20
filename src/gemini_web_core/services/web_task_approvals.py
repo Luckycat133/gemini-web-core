@@ -136,6 +136,7 @@ def local_gateway_running() -> bool:
 
 _REAL_WALL_TIME = time.time
 _WEB_TASK_APPROVALS_OVERRIDE: bool | None = None
+_PREFER_CONVERSATION_ALLOW_OVERRIDE: bool | None = None
 _WEB_APPROVAL_TELEMETRY_LOCK = threading.Lock()
 _WEB_APPROVAL_TELEMETRY: dict[str, Any] = {
     "last_scan_at": None,
@@ -156,8 +157,9 @@ def set_web_task_approvals_enabled(enabled: bool | None) -> bool:
 
 def set_task_prefer_conversation_allow(enabled: bool) -> bool:
     """Toggle conversation-scoped Web Task approval ('Allow in this conversation') at runtime."""
-    os.environ["GEMINI_TASK_PREFER_CONVERSATION_ALLOW"] = "true" if enabled else "false"
-    return prefer_conversation_allow()
+    global _PREFER_CONVERSATION_ALLOW_OVERRIDE
+    _PREFER_CONVERSATION_ALLOW_OVERRIDE = bool(enabled)
+    return _PREFER_CONVERSATION_ALLOW_OVERRIDE
 
 
 def web_task_approval_status_snapshot() -> dict[str, Any]:
@@ -165,7 +167,11 @@ def web_task_approval_status_snapshot() -> dict[str, Any]:
     with _WEB_APPROVAL_TELEMETRY_LOCK:
         return {
             "enabled": web_task_approvals_enabled(),
-            "prefer_conversation_allow": prefer_conversation_allow(),
+            "prefer_conversation_allow": (
+                _PREFER_CONVERSATION_ALLOW_OVERRIDE
+                if _PREFER_CONVERSATION_ALLOW_OVERRIDE is not None
+                else prefer_conversation_allow()
+            ),
             "last_scan_at": _WEB_APPROVAL_TELEMETRY["last_scan_at"],
             "active_tasks": int(_WEB_APPROVAL_TELEMETRY["active_tasks"]),
             "approved_total": int(_WEB_APPROVAL_TELEMETRY["approved_total"]),

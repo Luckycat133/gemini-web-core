@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import threading
 import time
 from typing import Any
 
@@ -57,6 +58,7 @@ _MAC_APP_AX_BUSY = False
 _MAC_APP_AX_LOCKS: dict[int, asyncio.Lock] = {}
 _MAC_MAX_UNVERIFIED_RETRIES = 5
 _MAC_RETRY_COOLDOWN_SECONDS = 8.0
+_MAC_STATE_LOCK = threading.Lock()
 _MAC_UNVERIFIED_RETRIES: dict[tuple[str, str, str], tuple[int, float]] = {}
 
 
@@ -269,8 +271,16 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
     approval_model, policy_purpose = resolved_model
     if not store.claim_web_task_approval(owner, *identity, allow_owned=True):
         return False
-    reply = next(item for item in card.confirmation["input_card"]["replies"]
-                 if item["input_option_id"] == option["input_option_id"])
+    reply = next(
+        (
+            item
+            for item in card.confirmation["input_card"]["replies"]
+            if item["input_option_id"] == option["input_option_id"]
+        ),
+        None,
+    )
+    if reply is None:
+        return False
     verified = False
     try:
         with (client.task_generation_scope(chat_id, action_choice_id=reply["action_choice_id"]),
@@ -499,7 +509,8 @@ async def _approve_mac_gemini_app_card(
     if not parent.mac_app_approvals_enabled() or getattr(_parent(), "current_account_key", current_account_key)() != owner:
         return False
     identity = (card.chat_id, card.response_id, card.candidate_id)
-    retry_entry = _MAC_UNVERIFIED_RETRIES.get(identity)
+    with _MAC_STATE_LOCK:
+        retry_entry = _MAC_UNVERIFIED_RETRIES.get(identity)
     if retry_entry is not None and time.monotonic() < retry_entry[1]:
         return False
 
@@ -632,14 +643,19 @@ async def _approve_mac_gemini_app_card_locked(
                         verified = True
                         break
                 if not verified and getattr(_parent(), "pending_web_task_card", pending_web_task_card)(latest_turn) == card:
-                    attempts = _MAC_UNVERIFIED_RETRIES.get(identity, (0, 0.0))[0] + 1
-                    if attempts < _MAC_MAX_UNVERIFIED_RETRIES:
-                        if len(_MAC_UNVERIFIED_RETRIES) > 128:
-                            _MAC_UNVERIFIED_RETRIES.clear()
-                        _MAC_UNVERIFIED_RETRIES[identity] = (
-                            attempts,
-                            time.monotonic() + _MAC_RETRY_COOLDOWN_SECONDS,
-                        )
+                    with _MAC_STATE_LOCK:
+                        attempts = _MAC_UNVERIFIED_RETRIES.get(identity, (0, 0.0))[0] + 1
+                        if attempts < _MAC_MAX_UNVERIFIED_RETRIES:
+                            if len(_MAC_UNVERIFIED_RETRIES) > 128:
+                                _MAC_UNVERIFIED_RETRIES.clear()
+                            _MAC_UNVERIFIED_RETRIES[identity] = (
+                                attempts,
+                                time.monotonic() + _MAC_RETRY_COOLDOWN_SECONDS,
+                            )
+                            should_retry = True
+                        else:
+                            should_retry = False
+                    if should_retry:
                         store.release_unmatched_web_task_approval(owner, *identity)
                         claimed = False
                         logger.warning(
@@ -651,11 +667,13 @@ async def _approve_mac_gemini_app_card_locked(
                             card.response_id,
                         )
                         return False
-                _MAC_UNVERIFIED_RETRIES.pop(identity, None)
+                with _MAC_STATE_LOCK:
+                    _MAC_UNVERIFIED_RETRIES.pop(identity, None)
                 return verified
             finally:
                 if claimed:
-                    _MAC_UNVERIFIED_RETRIES.pop(identity, None)
+                    with _MAC_STATE_LOCK:
+                        _MAC_UNVERIFIED_RETRIES.pop(identity, None)
                     store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
                     logger.info(
                         "Mac Gemini.app local card dispatched chat_id=%s response_id=%s button=%s verified=%s",
@@ -701,14 +719,18 @@ async def _approve_mac_gemini_app_card_locked(
 async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
     """When Web RPC auth is temporarily unavailable, keep Mac Gemini.app approvals working via AX."""
     parent = _parent()
-    if not parent.mac_app_approvals_enabled() or parent._MAC_APP_AX_BUSY:
+    if not parent.mac_app_approvals_enabled():
         return 0
-    parent._MAC_APP_AX_BUSY = True
+    with _MAC_STATE_LOCK:
+        if parent._MAC_APP_AX_BUSY:
+            return 0
+        parent._MAC_APP_AX_BUSY = True
     try:
         async with getattr(_parent(), "_mac_app_ax_lock", _mac_app_ax_lock)():
             return await getattr(_parent(), "_approve_mac_gemini_app_unauthenticated_fallback_impl", _approve_mac_gemini_app_unauthenticated_fallback_impl)()
     finally:
-        parent._MAC_APP_AX_BUSY = False
+        with _MAC_STATE_LOCK:
+            parent._MAC_APP_AX_BUSY = False
 
 
 async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
