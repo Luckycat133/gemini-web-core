@@ -239,9 +239,8 @@ def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_sessi
         return
 
     if not _enforce_dir_mode(cache_dir, 0o700):
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        with suppress(OSError):
-            cache_dir.chmod(0o700)
+        logger.warning("Refusing to create or modify cookie cache directory due to mode/symlink check: %s", cache_dir)
+        return
 
     for cache_file in cache_dir.glob(".cached_cookies_*.json"):
         try:
