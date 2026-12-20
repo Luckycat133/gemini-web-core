@@ -9,7 +9,6 @@ import json
 import math
 import os
 import socket  # noqa: F401 (monkeypatched by tests via client_manager.socket)
-import tempfile as tempfile
 import threading
 import logging
 import time
