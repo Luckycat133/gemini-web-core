@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 import time
 import uuid
 from collections.abc import Iterator
@@ -11,6 +12,29 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .account_identity import account_key_scope, canonical_account_key
+
+_SYSTEM_ROOTS = frozenset(
+    {
+        Path("/"),
+        Path("/tmp"),
+        Path("/var"),
+        Path("/private"),
+        Path("/private/tmp"),
+        Path("/private/var"),
+    }
+)
+
+
+def _has_symlink_ancestor(path: Path) -> bool:
+    for parent in (path, *path.parents):
+        if parent in _SYSTEM_ROOTS:
+            break
+        try:
+            if parent.is_symlink():
+                return True
+        except OSError:
+            return True
+    return False
 
 
 def _retry_delay(attempts: int) -> int:
@@ -75,18 +99,31 @@ class CleanupStore:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
+        if _has_symlink_ancestor(self.path.parent):
+            raise OSError(f"Refusing symlink ancestor directory: {self.path.parent.name}")
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
-        os.fchmod(fd, 0o600)
-        os.close(fd)
+        if _has_symlink_ancestor(self.path.parent):
+            raise OSError(f"Refusing symlink ancestor directory: {self.path.parent.name}")
+        if self.path.is_symlink():
+            raise OSError(f"Refusing symlink target: {self.path.name}")
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(self.path, flags, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(f"Not a regular file: {self.path.name}")
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        if self.path.is_symlink() or _has_symlink_ancestor(self.path.parent):
+            raise OSError(f"Refusing symlink target: {self.path.name}")
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
-        db.execute("""CREATE TABLE IF NOT EXISTS cleanup (
-            account_key TEXT NOT NULL, chat_id TEXT NOT NULL, state TEXT NOT NULL,
-            delete_at REAL NOT NULL, source TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-            diagnostic_id TEXT, lease_token TEXT, lease_until REAL,
-            PRIMARY KEY (account_key, chat_id))""")
         try:
+            db.execute("""CREATE TABLE IF NOT EXISTS cleanup (
+                account_key TEXT NOT NULL, chat_id TEXT NOT NULL, state TEXT NOT NULL,
+                delete_at REAL NOT NULL, source TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                diagnostic_id TEXT, lease_token TEXT, lease_until REAL,
+                PRIMARY KEY (account_key, chat_id))""")
             with db:
                 yield db
         finally:

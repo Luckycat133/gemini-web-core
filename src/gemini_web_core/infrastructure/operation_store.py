@@ -6,6 +6,7 @@ import os
 import hashlib
 import re
 import sqlite3
+import stat
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -40,6 +41,30 @@ from .operation_schema import (
 
 
 
+_SYSTEM_ROOTS = frozenset(
+    {
+        Path("/"),
+        Path("/tmp"),
+        Path("/var"),
+        Path("/private"),
+        Path("/private/tmp"),
+        Path("/private/var"),
+    }
+)
+
+
+def _has_symlink_ancestor(path: Path) -> bool:
+    for parent in (path, *path.parents):
+        if parent in _SYSTEM_ROOTS:
+            break
+        try:
+            if parent.is_symlink():
+                return True
+        except OSError:
+            return True
+    return False
+
+
 class OperationStore:
     """Store identifiers and state only, never prompts, reports or credentials."""
 
@@ -49,11 +74,24 @@ class OperationStore:
 
     @contextmanager
     def _connect(self, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
+        if _has_symlink_ancestor(self.path.parent):
+            raise OSError(f"Refusing symlink ancestor directory: {self.path.parent.name}")
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if _has_symlink_ancestor(self.path.parent):
+            raise OSError(f"Refusing symlink ancestor directory: {self.path.parent.name}")
+        if self.path.is_symlink():
+            raise OSError(f"Refusing symlink target: {self.path.name}")
         # Creation mode is restrictive even when the process umask is permissive.
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
-        os.fchmod(fd, 0o600)
-        os.close(fd)
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(self.path, flags, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(f"Not a regular file: {self.path.name}")
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        if self.path.is_symlink() or _has_symlink_ancestor(self.path.parent):
+            raise OSError(f"Refusing symlink target: {self.path.name}")
         connection = sqlite3.connect(self.path, timeout=30.0)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 30000")

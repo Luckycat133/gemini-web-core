@@ -6,7 +6,9 @@ import asyncio
 import json
 import logging
 import os
+import stat
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -40,6 +42,59 @@ logger = logging.getLogger(__name__)
 
 
 
+
+
+_MAX_COOKIE_FILE_BYTES = 4 * 1024 * 1024
+_SYSTEM_ROOTS = frozenset(
+    {
+        Path("/"),
+        Path("/tmp"),
+        Path("/var"),
+        Path("/private"),
+        Path("/private/tmp"),
+        Path("/private/var"),
+    }
+)
+
+
+def _has_symlink_ancestor(path: Path) -> bool:
+    for parent in (path, *path.parents):
+        if parent in _SYSTEM_ROOTS:
+            break
+        try:
+            if parent.is_symlink():
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _read_regular_file_bounded(path: Path, *, max_bytes: int = _MAX_COOKIE_FILE_BYTES) -> bytes:
+    if path.is_symlink():
+        raise OSError(f"Refusing symlink target: {path.name}")
+    if _has_symlink_ancestor(path.parent):
+        raise OSError(f"Refusing symlink ancestor directory: {path.parent.name}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"Not a regular file: {path.name}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"File exceeds maximum allowed size: {path.name}")
+        stream = os.fdopen(fd, "rb")
+        fd = -1
+        with stream:
+            data = stream.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f"File exceeds maximum allowed size: {path.name}")
+        return data
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 class CookieManager:
@@ -458,8 +513,10 @@ class CookieManager:
                         try:
                             # browser-cookie3 may translate an OS-denied read
                             # into a generic BrowserCookieError via SQLite.
-                            with path.open("rb"):
-                                pass
+                            if path.is_symlink():
+                                continue
+                            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                            os.close(fd)
                             profile_cookies = CookieManager._read_cookie_jar(
                                 (browser_cookie3.chrome if browser in {"chrome", "chrome-beta"} else cookie_function)(
                                     cookie_file=str(path), domain_name="google.com",
@@ -528,14 +585,98 @@ class CookieManager:
         return candidates
 
     @staticmethod
+    def _redact_log_text(text: str) -> str:
+        """Redact raw cookie values before logging."""
+        if not text:
+            return text
+        redacted = text
+        for cookie_name in ("__Secure-1PSID", "__Secure-1PSIDTS", "__Secure-1PSIDCC"):
+            marker = f"{cookie_name}="
+            if marker in redacted:
+                parts = []
+                for segment in redacted.split(marker):
+                    if not parts:
+                        parts.append(segment)
+                        continue
+                    sep_idx = next(
+                        (i for i, ch in enumerate(segment) if ch in ';& \t\r\n\'"'),
+                        len(segment),
+                    )
+                    parts.append("<redacted>" + segment[sep_idx:])
+                redacted = marker.join(parts)
+        return redacted
+
+    @staticmethod
+    def write_cookies_file(path: Path | str, payload: Dict[str, Any]) -> Path:
+        """Atomically persist cookie data with 0o700 dir and 0o600 file permissions."""
+        target = Path(path).expanduser()
+        if target.is_symlink():
+            raise OSError(f"Refusing symlink target: {target.name}")
+        parent = target.parent
+        if _has_symlink_ancestor(parent):
+            raise OSError(f"Refusing symlink ancestor directory: {parent.name}")
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if _has_symlink_ancestor(parent):
+            raise OSError(f"Refusing symlink ancestor directory: {parent.name}")
+        try:
+            os.chmod(parent, 0o700)
+        except OSError:
+            pass
+        if parent.is_symlink():
+            raise OSError(f"Refusing symlink parent directory: {parent.name}")
+
+        fd, tmp_name = tempfile.mkstemp(prefix=".cookies-", suffix=".tmp", dir=str(parent))
+        tmp_path = Path(tmp_name)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
+            serialized = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            view = memoryview(serialized)
+            written = 0
+            while written < len(serialized):
+                written += os.write(fd, view[written:])
+            os.fsync(fd)
+            os.close(fd)
+            fd = -1
+            if target.is_symlink() or _has_symlink_ancestor(parent):
+                raise OSError(f"Refusing symlink target: {target.name}")
+            os.replace(tmp_path, target)
+            return target
+        except Exception:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    @staticmethod
+    def load_cookies_file(path: Path | str) -> Dict[str, Any]:
+        """Load cookie data from a regular file, rejecting symlinks."""
+        target = Path(path).expanduser()
+        raw = _read_regular_file_bounded(target)
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid cookie payload")
+        return data
+
+    @staticmethod
     def _chrome_selected_profile_directory() -> str:
         base = CookieManager._chrome_base_path()
         if base is None:
             return ""
         local_state = base / "Local State"
+        if local_state.is_symlink():
+            logger.debug("跳过符号链接 Chrome Local State")
+            return ""
         try:
-            data = json.loads(local_state.read_text())
-        except (OSError, json.JSONDecodeError) as e:
+            raw = _read_regular_file_bounded(local_state)
+            data = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as e:
             logger.debug("无法读取 Chrome Local State error_type=%s", type(e).__name__)
             return ""
         profile_info = data.get("profile") if isinstance(data, dict) else {}
