@@ -231,15 +231,9 @@ class WebTaskApprovalWatcher:
     def _schedule_mac_action(
         self, identity: tuple[str, str, str], action: Callable[[], Coroutine[Any, Any, bool]],
     ) -> str:
-        chat_key = identity[0]
         with self._mac_lock:
             existing = self._inflight_mac_cards.get(identity)
             if existing is not None and not existing.done():
-                return "skipped"
-            if chat_key and any(
-                key[0] == chat_key and not task.done()
-                for key, task in self._inflight_mac_cards.items()
-            ):
                 return "skipped"
 
             task = asyncio.create_task(action())
