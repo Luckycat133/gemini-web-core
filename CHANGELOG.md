@@ -2,20 +2,9 @@
 
 ## [Unreleased]
 
-- Roll back `GEMINI_PSID` / `GEMINI_PSIDTS` environment updates on ownership race in `_refresh_verified_browser_cookies`.
-- Evict oldest entry instead of clearing the entire proxy health cache when capacity is reached.
-- Align CI dependency installation with `pyproject.toml` (`gemini-auto-approver>=0.1.2,<0.2`) and include `browser_session_cache.py` and `web_task_approval_actions.py` in mypy checks.
-- Document `GEMINI_TASK_APPROVAL_POLL_SECONDS` default in `README.md` and `README.zh-CN.md`.
-
-- Resolve `fetch_recent_task_turns` dynamically in `WebTaskApprovalWatcher.scan()` (`fe02ad6`).
-- Sync module lists, changelog, and facade helpers (`cdbd75a`).
-- Fix dynamic facade lookup helper `_facade_attr` in `web_task_approval_actions.py` and resolve patched Mac approval hook dynamically in watcher (`b7db772`).
-- Honor patched `_cua_driver_bin` on fallback path in `_run_cua_tool`, log `fetch_recent_task_turns` lookup failures at debug level, and guard `_KNOWN_MAC_ATTACHED_CHATS` / `_LOGGED_MAC_REFUSALS` with dedicated locks.
-- Harden `browser_session_cache.py` with `0o700` directory modes, symlink rejection on cache/lock files, `0o600` temp file permissions via `os.fchmod`, and exception cleanup.
+- Harden browser cookie refresh rollback, proxy probe cache concurrency/eviction, and `README.md` / `README.zh-CN.md` / `AGENTS.md` / CI parity.
+- Harden `browser_session_cache.py` (`0o700` dirs, symlink rejection, `0o600` temp files via `os.fchmod`) and `web_task_approval_actions.py` / `web_task_approvals.py` locking, dynamic hook lookups, and telemetry synchronization (`8a8f590`, `68c5e06`, `b6050a3`, `b7db772`, `cdbd75a`, `fe02ad6`, `87176e6`, `f6abb25`).
 - Add `'refactor/*'` to CI push branches.
-- Refuse cookie cache directory creation when mode verification fails (`8a8f590`).
-- Harden filesystem atomicity, cache locking, cleanup lease time, and probe timeout (`68c5e06`).
-- Guard `_WEB_APPROVAL_TELEMETRY` updates and snapshots with `_WEB_APPROVAL_TELEMETRY_LOCK`.
 
 ## 0.1.24 (2026-12-19)
 

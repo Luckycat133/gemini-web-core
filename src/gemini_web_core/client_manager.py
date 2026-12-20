@@ -57,12 +57,14 @@ def validate_config() -> None:
 
 
 _PROXY_PROBE_CACHE: Dict[tuple[str, int], tuple[bool, float]] = {}
+_PROXY_PROBE_CACHE_LOCK = threading.Lock()
 _PROXY_PROBE_TTL_SECONDS = 10.0
 
 
 def get_configured_proxy() -> Optional[str]:
     """Return a usable proxy, ignoring stale local proxy endpoints."""
-    return get_configured_proxy_with_cache(_PROXY_PROBE_CACHE, _PROXY_PROBE_TTL_SECONDS, logger)
+    with _PROXY_PROBE_CACHE_LOCK:
+        return get_configured_proxy_with_cache(_PROXY_PROBE_CACHE, _PROXY_PROBE_TTL_SECONDS, logger)
 
 
 def get_default_chat_retention_seconds() -> int:
