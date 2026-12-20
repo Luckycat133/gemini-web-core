@@ -854,3 +854,30 @@ def test_init_and_prompt_retry_on_pre_dispatch_ssl_connect_error(monkeypatch, ca
     assert any("init_retry" in r.message for r in caplog.records)
     assert any("prompt_connect_retry" in r.message for r in caplog.records)
     assert len(slept) == 2
+
+
+
+def test_cleanup_store_schedule_deterministic_now_and_framing_exports(tmp_path, monkeypatch):
+    from gemini_web_core.infrastructure.cleanup_store import CleanupStore
+    from gemini_web_core.services import process_session_dispatch, process_session_framing
+
+    store = CleanupStore(tmp_path / "cleanup.sqlite3")
+    t0 = 1_700_000_000.0
+    store.schedule("acct_a", "chat_1", t0 + 120.0, "test", retain=False, now=t0)
+    rec = store.get("acct_a", "chat_1")
+    assert rec is not None and rec["state"] == "pending" and rec["delete_at"] == t0 + 120.0
+
+    # Active lease at t0 + 50 blocks retain override; expired lease at t0 + 200 allows retain.
+    from gemini_web_core.infrastructure import cleanup_store as cs_mod
+
+    monkeypatch.setattr(cs_mod.time, "time", lambda: t0)
+    store.claim("acct_a", "chat_1", force=True, lease_seconds=100)
+    monkeypatch.setattr(cs_mod.time, "time", lambda: t0 + 50.0)
+    store.schedule("acct_a", "chat_1", t0 + 500.0, "test", retain=True, now=t0 + 50.0)
+    assert store.get("acct_a", "chat_1")["state"] == "pending"
+
+    store.schedule("acct_a", "chat_1", t0 + 500.0, "test", retain=True, now=t0 + 200.0)
+    assert store.get("acct_a", "chat_1")["state"] == "retained"
+
+    assert process_session_framing.extract_process_session_continuation(["c_1", "", "", f"{ps.PS_CONTINUATION_PREFIX}tok_1"]) == ("c_1", "tok_1")
+    assert process_session_dispatch.supports_process_session_files(SimpleNamespace(cookies={"__Secure-1PSID": "x"}))

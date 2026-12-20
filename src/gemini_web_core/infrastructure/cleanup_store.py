@@ -97,7 +97,9 @@ class CleanupStore:
         self, account: str, cid: str, delete_at: float, source: str, *, retain: bool,
         override_retained: bool = False,
         reschedule_pending: bool = False,
+        now: float | None = None,
     ) -> None:
+        current_time = time.time() if now is None else now
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid)
             if resolved is None:
@@ -109,7 +111,7 @@ class CleanupStore:
                     state='retained', lease_token=NULL, lease_until=NULL
                     WHERE cleanup.state != 'completed'
                     AND (cleanup.lease_token IS NULL OR cleanup.lease_until <= ?)""",
-                    (account, cid, delete_at, source, time.time()))
+                    (account, cid, delete_at, source, current_time))
             elif override_retained and reschedule_pending:
                 db.execute("""INSERT INTO cleanup
                     (account_key,chat_id,state,delete_at,source) VALUES (?,?,'pending',?,?)
@@ -136,7 +138,7 @@ class CleanupStore:
                     WHERE cleanup.state='pending'
                     AND (cleanup.lease_token IS NULL OR cleanup.lease_until <= ?)
                     AND cleanup.delete_at > excluded.delete_at""",
-                    (account, cid, delete_at, source, time.time()))
+                    (account, cid, delete_at, source, current_time))
 
     def get(self, account: str, cid: str) -> dict | None:
         with self._connect() as db:
