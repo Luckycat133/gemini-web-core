@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.25 (2026-12-20)
+
+- **Persistent HTTP/2 + TLS Connection Pool for `/v1/processSession` (`process_session_http_pool.py`, `process_session_transport.py`):**
+  - Add an event-loop-scoped, exclusive-checkout `curl_cffi.requests.AsyncSession` pool keyed by `(account, cookie_fingerprint, proxy)` with explicit `__aenter__`/`__aexit__` lifecycle, 300s idle TTL, bounded idle capacity, and tracked close-task teardown.
+  - Reuse warm TLS/HTTP2 sockets across sequential turns while guaranteeing zero cross-request cookie-jar sharing under concurrency, and retire sessions immediately on 400/401/403 or GET/POST transport errors.
+- **Modular RPC & Approval Cleanup:**
+  - Extract `rpc_parsers_base.py`, `rpc_parsers_media_remy.py`, and `rpc_contracts_payloads.py` with zero circular imports and full facade parity, and fix Linux AX monkeypatch parity in `web_task_approvals.py`.
+
 ## 0.1.24 (2026-12-19)
 
 - Prevent cumulative `/v1/processSession` streams from flipping `StreamTextAccumulator` into `DELTA` mode on full-buffer upstream error replacements (`ProcessSessionChunk.is_cumulative=True`), deduplicate unchanged non-final frames in `stream_process_session()` and repeated failure parts in `_extract_candidate()`, and recognize repeated upstream failure phrases (including `"I seem to be encountering an error. Can I try something else for you?"` × N) in `constants.is_generation_failure_reply()`.
