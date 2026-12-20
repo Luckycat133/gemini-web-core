@@ -128,8 +128,11 @@ def open_sqlite_regular_nofollow(path: Path, *, timeout: float = 10.0) -> Iterat
             yield conn
         finally:
             conn.close()
-    finally:
-        os.close(fd)
+            os.close(fd)
+    except BaseException:
+        with suppress(OSError):
+            os.close(fd)
+        raise
 
 
 def write_atomic_private_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> bool:
@@ -157,9 +160,22 @@ def write_atomic_private_bytes(path: Path, data: bytes, *, mode: int = 0o600) ->
                 os.fsync(fd)
         finally:
             os.close(fd)
-        if reject_symlink(path) or has_symlink_ancestor(parent):
+        lock_path = path.with_name(f".{path.name}.lock")
+        if reject_symlink(lock_path) or has_symlink_ancestor(parent):
             return False
-        os.replace(tmp_path, path)
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+                return False
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            try:
+                if reject_symlink(path) or has_symlink_ancestor(parent):
+                    return False
+                os.replace(tmp_path, path)
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
         tmp_path = None
         return True
     except OSError:

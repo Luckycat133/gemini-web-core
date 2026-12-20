@@ -204,16 +204,17 @@ class CleanupStore:
             if resolved is None:
                 return
             account = resolved
+            now = time.time()
             row = db.execute("""SELECT attempts FROM cleanup WHERE account_key=? AND chat_id=?
                 AND state='pending' AND (lease_token IS NULL OR lease_until <= ?)""",
-                (account, cid, time.time())).fetchone()
+                (account, cid, now)).fetchone()
             if row is None:
                 return
-            retry_at = time.time() + _retry_delay(row["attempts"] + 1)
+            retry_at = now + _retry_delay(row["attempts"] + 1)
             db.execute("""UPDATE cleanup SET diagnostic_id=?
                 , delete_at=MAX(delete_at, ?) WHERE account_key=? AND chat_id=?
                 AND state='pending' AND (lease_token IS NULL OR lease_until <= ?)""",
-                (diagnostic_id, retry_at, account, cid, time.time()))
+                (diagnostic_id, retry_at, account, cid, now))
 
     def claim(self, account: str, cid: str, *, force: bool = False, lease_seconds: int = 600) -> str | None:
         now = time.time()

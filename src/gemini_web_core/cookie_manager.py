@@ -303,6 +303,7 @@ class CookieManager:
         candidates: list[tuple[str, dict[str, str]]],
     ) -> BrowserCookieDiscovery:
         result = BrowserCookieDiscovery(reason="BROWSER_COOKIE_AUTH_UNVERIFIED")
+        timed_out = False
 
         def validate_worker() -> None:
             nonlocal result
@@ -314,6 +315,12 @@ class CookieManager:
         thread = threading.Thread(target=validate_worker, daemon=True)
         thread.start()
         thread.join(timeout=45)
+        if thread.is_alive():
+            timed_out = True
+            logger.warning("Browser Cookie verification timed out after 45s")
+            return BrowserCookieDiscovery(reason="BROWSER_COOKIE_AUTH_TIMEOUT")
+        if timed_out:
+            return BrowserCookieDiscovery(reason="BROWSER_COOKIE_AUTH_TIMEOUT")
         return result
 
     @staticmethod

@@ -207,9 +207,31 @@ def _save_verified_browser_session_cache(
 def invalidate_verified_browser_session_cache() -> None:
     """Remove any cached verified browser session when cookies become unauthenticated."""
     cache_path = _resolve_verified_browser_session_cache_path()
-    if cache_path is not None and not _reject_symlink(cache_path):
+    if cache_path is None:
+        return
+    if _reject_symlink(cache_path) or _has_symlink_ancestor(cache_path.parent):
+        return
+    lock_path = cache_path.with_suffix(".lock")
+    if _reject_symlink(lock_path) or _has_symlink_ancestor(lock_path.parent):
+        return
+    try:
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError:
+        return
+    try:
+        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+            return
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        try:
+            if _reject_symlink(cache_path) or _has_symlink_ancestor(cache_path.parent):
+                return
+            with suppress(OSError):
+                cache_path.unlink()
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    finally:
         with suppress(OSError):
-            cache_path.unlink()
+            os.close(lock_fd)
 
 def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_session_cache: bool = False) -> None:
     """Avoid stale gemini_webapi cache when cookies were refreshed from a browser."""
