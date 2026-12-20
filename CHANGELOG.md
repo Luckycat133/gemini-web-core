@@ -4,6 +4,9 @@
 
 - Harden `browser_session_cache.py` with `0o700` directory modes, symlink rejection on cache/lock files, `0o600` temp file permissions via `os.fchmod`, and exception cleanup.
 - Add `'refactor/*'` to CI push branches.
+- Refuse cookie cache directory creation when mode verification fails (`8a8f590`).
+- Harden filesystem atomicity, cache locking, cleanup lease time, and probe timeout (`68c5e06`).
+- Guard `_WEB_APPROVAL_TELEMETRY` updates and snapshots with `_WEB_APPROVAL_TELEMETRY_LOCK`.
 
 ## 0.1.24 (2026-12-19)
 
