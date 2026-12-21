@@ -47,9 +47,14 @@ def _assert_attachment_scope(
     *,
     expected_account: str | None = None,
     expected_session: Any = None,
+    expected_push_id: Any = None,
 ) -> None:
+    if getattr(client, "_running", True) is False:
+        raise ProcessSessionAttachmentScopeChanged("Chat session closed before dispatch.")
     if expected_session is not None and getattr(client, "_live_client", None) is not expected_session:
         raise ProcessSessionAttachmentScopeChanged("Chat session changed before dispatch.")
+    if expected_push_id is not None and getattr(client, "push_id", None) != expected_push_id:
+        raise ProcessSessionAttachmentScopeChanged("Chat push_id changed before dispatch.")
     actual_hash = _client_psid_hash(client)
     if expected_account:
         if not actual_hash or actual_hash != expected_account:
@@ -88,6 +93,7 @@ async def _upload_process_session_files(
     upload_fn = getattr(client, "_upload_file", None) or _sdk_upload_file
     live_client = getattr(client, "_live_client", None)
     push_id = getattr(client, "push_id", None)
+    expected_push_id = push_id
     use_live_upload = upload_fn is not _sdk_upload_file and live_client is not None and push_id is not None
     proxy = getattr(client, "proxy", None)
     cookies = getattr(client, "cookies", None)
@@ -98,6 +104,7 @@ async def _upload_process_session_files(
             client,
             expected_account=expected_account,
             expected_session=expected_session,
+            expected_push_id=expected_push_id,
         )
         try:
             if use_live_upload:
@@ -112,6 +119,12 @@ async def _upload_process_session_files(
                     proxy=proxy,
                     cookies=cookies,
                 )
+            _assert_attachment_scope(
+                client,
+                expected_account=expected_account,
+                expected_session=expected_session,
+                expected_push_id=expected_push_id,
+            )
             attachment_id = str(uuid.uuid4())
             attachment_meta = process_session_file_attachment(raw_ref, path.name, attachment_id=attachment_id)
             if isinstance(attachment_meta, dict) and attachment_meta.get("reference"):
@@ -122,6 +135,8 @@ async def _upload_process_session_files(
                 raise ProcessSessionAttachmentError("Chat attachment upload returned an invalid reference.")
             if not reference:
                 raise ProcessSessionAttachmentError("Chat attachment upload returned an empty reference.")
+        except ProcessSessionAttachmentScopeChanged:
+            raise
         except Exception as error:
             logger.warning(
                 "Chat attachment upload failed before dispatch (%s).",

@@ -175,6 +175,8 @@ class CleanupStore:
                         oldest_key = next(iter(self._initialized_paths))
                         self._initialized_paths.pop(oldest_key, None)
                     self._initialized_paths[resolved_path] = stat_sig
+                    if hasattr(self._initialized_paths, "move_to_end"):
+                        self._initialized_paths.move_to_end(resolved_path)
                 with db:
                     yield db
             finally:
