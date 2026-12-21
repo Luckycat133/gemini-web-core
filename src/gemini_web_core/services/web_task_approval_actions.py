@@ -388,6 +388,9 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
             if delay:
                 await asyncio.sleep(delay)
             if getattr(_parent(), "current_account_key", current_account_key)() != owner:
+                store.release_unmatched_web_task_approval(owner, *identity)
+                return False
+            if getattr(_parent(), "current_account_key", current_account_key)() != owner:
                 return False
             observed = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, chat_id)
             if (
@@ -610,11 +613,10 @@ async def _approve_mac_gemini_app_unparsed_task(client: Any, owner: str, chat_id
         with _MAC_STATE_LOCK:
             if getattr(parent, "_MAC_APP_AX_BUSY", False) or _MAC_APP_AX_BUSY:
                 return False
+            _MAC_APP_AX_BUSY = True
+        try:
             if not await still_waiting():
                 return False
-            _MAC_APP_AX_BUSY = True
-            setattr(parent, "_MAC_APP_AX_BUSY", True)
-        try:
             return bool(
                 await getattr(
                     parent,
@@ -625,7 +627,6 @@ async def _approve_mac_gemini_app_unparsed_task(client: Any, owner: str, chat_id
         finally:
             with _MAC_STATE_LOCK:
                 _MAC_APP_AX_BUSY = False
-                setattr(parent, "_MAC_APP_AX_BUSY", False)
 
 
 async def _press_mac_unparsed_card(
@@ -971,7 +972,7 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
         with _MAC_STATE_LOCK:
             if getattr(parent, "_MAC_APP_AX_BUSY", False) or _MAC_APP_AX_BUSY:
                 return 0
-            _MAC_APP_AX_BUSY = parent._MAC_APP_AX_BUSY = True
+            _MAC_APP_AX_BUSY = True
         try:
             return await getattr(
                 parent,
@@ -981,7 +982,6 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
         finally:
             with _MAC_STATE_LOCK:
                 _MAC_APP_AX_BUSY = False
-                setattr(parent, "_MAC_APP_AX_BUSY", False)
 
 
 async def _approve_mac_gemini_app_unauthenticated_fallback_impl(

@@ -275,15 +275,15 @@ class WebTaskApprovalWatcher:
             if action is None
             else (owner_or_identity, identity_or_action, action)
         )
-        task_key = (owner, identity)  # type: ignore[arg-type]
+        normalized_owner = owner or getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "current_account_key", current_account_key)()
+        task_key = (normalized_owner, identity)  # type: ignore[arg-type]
         with self._mac_lock:
             existing = self._inflight_mac_cards.get(task_key)
             if existing is not None and not existing.done():
                 return "skipped"
-            if not owner:
-                for key, active in self._inflight_mac_cards.items():
-                    if key[1] == identity and not active.done():
-                        return "skipped"
+            for key, active in self._inflight_mac_cards.items():
+                if key[1] == identity and not active.done():
+                    return "skipped"
             task = asyncio.create_task(action_fn())  # type: ignore[operator]
             self._inflight_mac_cards[task_key] = task
 
@@ -516,11 +516,8 @@ class WebTaskApprovalWatcher:
             parent_targets.append((parent_cid, status))
 
         parents_scanned = len(parent_targets)
-        turns_fn = getattr(
-            sys.modules.get("gemini_web_core.services.web_task_approvals"),
-            "fetch_recent_task_turns",
-            fetch_recent_task_turns,
-        )
+        facade = sys.modules.get("gemini_web_core.services.web_task_approvals")
+        turns_fn = getattr(facade, "fetch_recent_task_turns", fetch_recent_task_turns) if facade is not None else fetch_recent_task_turns
         fetched_parent_turns: list[tuple[str, int, list[dict[str, Any]]]] = []
         if len(parent_targets) == 1:
             parent_cid, status = parent_targets[0]
