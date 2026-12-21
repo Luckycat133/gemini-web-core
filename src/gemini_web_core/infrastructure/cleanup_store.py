@@ -74,17 +74,21 @@ class CleanupStore:
         cid: str,
         *,
         token: str | None = None,
+        caller: str | None = None,
+        warn_on_unresolved: bool = False,
     ) -> str | None:
         # Serialize resolving an existing alias and writing its exact row, so
         # concurrent new builds cannot create a second alias for the same chat.
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
         rows = cls._scoped_rows(db, account, cid)
+        log_prefix = f"CleanupStore.{caller}" if caller else "CleanupStore._resolve_account"
         if token is not None:
             rows = [row for row in rows if row["lease_token"] == token]
             if len(rows) > 1:
                 logger.warning(
-                    "CleanupStore._resolve_account token conflict for account=%s cid=%s rows=%d",
+                    "%s token conflict for account=%s cid=%s rows=%d",
+                    log_prefix,
                     account,
                     cid,
                     len(rows),
@@ -93,7 +97,8 @@ class CleanupStore:
             return str(rows[0]["account_key"]) if len(rows) == 1 else None
         if len(rows) > 1:
             logger.warning(
-                "CleanupStore._resolve_account alias conflict for account=%s cid=%s rows=%d",
+                "%s alias conflict for account=%s cid=%s rows=%d",
+                log_prefix,
                 account,
                 cid,
                 len(rows),
@@ -106,8 +111,23 @@ class CleanupStore:
             return canonical
         if account:
             return account
-        logger.debug("CleanupStore._resolve_account unresolved account=%r cid=%s", account, cid)
+        if warn_on_unresolved:
+            logger.warning(
+                "%s rejected ambiguous/unresolved account=%s cid=%s",
+                log_prefix,
+                account,
+                cid,
+            )
+        else:
+            logger.debug("%s unresolved account=%r cid=%s", log_prefix, account, cid)
         return None
+
+    @staticmethod
+    def _resolve_db_path(db: sqlite3.Connection, fallback: Path) -> tuple[Path, tuple[int, int]]:
+        db_file = db.execute("PRAGMA database_list").fetchone()["file"] or str(fallback)
+        st = os.stat(db_file)
+        resolved_path = Path(os.path.realpath(db_file))
+        return resolved_path, (st.st_dev, st.st_ino)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -125,10 +145,7 @@ class CleanupStore:
                     "lease_token",
                     "lease_until",
                 }
-                db_file = db.execute("PRAGMA database_list").fetchone()["file"] or str(self.path)
-                st = os.stat(db_file)
-                resolved_path = Path(os.path.realpath(db_file))
-                stat_sig = (st.st_dev, st.st_ino)
+                resolved_path, stat_sig = self._resolve_db_path(db, self.path)
                 needs_init = self._initialized_paths.get(resolved_path) != stat_sig
                 if not needs_init:
                     table_info = db.execute("PRAGMA table_info(cleanup)").fetchall()
@@ -153,13 +170,11 @@ class CleanupStore:
                         if db.in_transaction:
                             db.rollback()
                         raise
-                    db_file = db.execute("PRAGMA database_list").fetchone()["file"] or str(self.path)
-                    st = os.stat(db_file)
-                    resolved_path = Path(os.path.realpath(db_file))
+                    resolved_path, stat_sig = self._resolve_db_path(db, self.path)
                     if len(self._initialized_paths) >= self._MAX_INITIALIZED_PATHS and resolved_path not in self._initialized_paths:
                         oldest_key = next(iter(self._initialized_paths))
                         self._initialized_paths.pop(oldest_key, None)
-                    self._initialized_paths[resolved_path] = (st.st_dev, st.st_ino)
+                    self._initialized_paths[resolved_path] = stat_sig
                 with db:
                     yield db
             finally:
@@ -179,15 +194,15 @@ class CleanupStore:
     ) -> bool:
         current_time = time.time() if now is None else now
         with self._connect() as db:
-            resolved = self._resolve_account(db, account, cid)
+            resolved = self._resolve_account(
+                db,
+                account,
+                cid,
+                caller="schedule",
+                warn_on_unresolved=True,
+            )
             if resolved is None:
-                logger.warning(
-                    "CleanupStore.schedule rejected ambiguous/unresolved account=%s cid=%s",
-                    account,
-                    cid,
-                )
                 return False
-            account = resolved
             if retain:
                 db.execute(
                     """INSERT INTO cleanup (account_key,chat_id,state,delete_at,source)
@@ -240,7 +255,7 @@ class CleanupStore:
     def reopen_verified_present(self, account: str, cid: str) -> None:
         """Only a caller with fresh positive presence evidence may reopen a completed record."""
         with self._connect() as db:
-            resolved = self._resolve_account(db, account, cid)
+            resolved = self._resolve_account(db, account, cid, caller="reopen_verified_present")
             if resolved is None:
                 logger.debug("CleanupStore.reopen_verified_present skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return
@@ -253,7 +268,7 @@ class CleanupStore:
 
     def record_verified_absence(self, account: str, cid: str) -> bool:
         with self._connect() as db:
-            resolved = self._resolve_account(db, account, cid)
+            resolved = self._resolve_account(db, account, cid, caller="record_verified_absence")
             if resolved is None:
                 logger.debug("CleanupStore.record_verified_absence skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return False
@@ -270,7 +285,7 @@ class CleanupStore:
     def record_explicit_verified_absence(self, account: str, cid: str) -> bool:
         """An explicit, independently verified deletion supersedes prior retention."""
         with self._connect() as db:
-            resolved = self._resolve_account(db, account, cid)
+            resolved = self._resolve_account(db, account, cid, caller="record_explicit_verified_absence")
             if resolved is None:
                 logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return False
@@ -299,7 +314,7 @@ class CleanupStore:
     def expedite_pending(self, account: str, cid: str) -> None:
         """Make an explicit immediate deletion recoverable without disturbing a lease."""
         with self._connect() as db:
-            resolved = self._resolve_account(db, account, cid)
+            resolved = self._resolve_account(db, account, cid, caller="expedite_pending")
             if resolved is None:
                 logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return
@@ -320,7 +335,7 @@ class CleanupStore:
 
     def record_failure(self, account: str, cid: str, diagnostic_id: str) -> None:
         with self._connect() as db:
-            resolved = self._resolve_account(db, account, cid)
+            resolved = self._resolve_account(db, account, cid, caller="record_failure")
             if resolved is None:
                 logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return
@@ -345,7 +360,7 @@ class CleanupStore:
         now = time.time()
         token = uuid.uuid4().hex
         with self._connect() as db:
-            resolved = self._resolve_account(db, account, cid)
+            resolved = self._resolve_account(db, account, cid, caller="claim")
             if resolved is None:
                 logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return None
@@ -362,7 +377,7 @@ class CleanupStore:
         """Defer a protected operation without recording a failed delete attempt."""
         now = time.time()
         with self._connect() as db:
-            resolved = self._resolve_account(db, account, cid, token=token)
+            resolved = self._resolve_account(db, account, cid, token=token, caller="defer_protected")
             if resolved is None:
                 return
             account = resolved
@@ -383,7 +398,7 @@ class CleanupStore:
 
     def renew(self, account: str, cid: str, token: str, *, lease_seconds: int = 600) -> bool:
         with self._connect() as db:
-            resolved = self._resolve_account(db, account, cid, token=token)
+            resolved = self._resolve_account(db, account, cid, token=token, caller="renew")
             if resolved is None:
                 return False
             account = resolved
@@ -396,7 +411,7 @@ class CleanupStore:
 
     def finish(self, account: str, cid: str, token: str, *, verified: bool, diagnostic_id: str | None) -> None:
         with self._connect() as db:
-            resolved = self._resolve_account(db, account, cid, token=token)
+            resolved = self._resolve_account(db, account, cid, token=token, caller="finish")
             if resolved is None:
                 return
             account = resolved
