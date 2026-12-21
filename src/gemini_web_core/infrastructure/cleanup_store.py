@@ -93,7 +93,13 @@ class CleanupStore:
         with open_sqlite_regular_nofollow(self.path, timeout=10) as db:
             db.row_factory = sqlite3.Row
             try:
-                if resolved_path not in self._initialized_paths:
+                table_exists = (
+                    db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cleanup'"
+                    ).fetchone()
+                    is not None
+                )
+                if resolved_path not in self._initialized_paths or not table_exists:
                     db.execute("""CREATE TABLE IF NOT EXISTS cleanup (
                         account_key TEXT NOT NULL, chat_id TEXT NOT NULL, state TEXT NOT NULL,
                         delete_at REAL NOT NULL, source TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,

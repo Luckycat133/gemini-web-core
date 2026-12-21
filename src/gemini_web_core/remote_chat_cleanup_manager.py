@@ -210,8 +210,6 @@ class RemoteChatCleanupManager:
             # A late frame still belongs to the account that started its
             # request. Persist metadata for that account without touching the
             # newly active account's caches or dispatching a delete with it.
-            if record and record["state"] == "completed":
-                return CleanupObservation(state=CleanupState.ALREADY_COMPLETED, upstream_chat_id=cid, idempotent=True)
             state = CleanupState.RETAINED if record and record["state"] == "retained" else CleanupState.PENDING
             return CleanupObservation(
                 state=state, upstream_chat_id=cid, source=source, delete_at=record["delete_at"] if record else delete_at

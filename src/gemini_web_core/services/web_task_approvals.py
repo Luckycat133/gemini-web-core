@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Callable, Coroutine
+import contextlib
 from contextvars import ContextVar
 import logging
 import math
@@ -665,7 +666,8 @@ class _ApprovalConnection:
                     raise WebContextUnavailable("Approval account changed while reconnecting.")
                 self.client = candidate
             except BaseException:
-                await self.close()
+                with contextlib.suppress(Exception):
+                    await self.close()
                 raise
             logger.info("Web Task approval client reconnected independently")
         try:

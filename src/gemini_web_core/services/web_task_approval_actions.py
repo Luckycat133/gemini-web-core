@@ -628,6 +628,8 @@ async def _approve_mac_gemini_app_unparsed_task(client: Any, owner: str, chat_id
             if getattr(parent, "_MAC_APP_AX_BUSY", False) or _MAC_APP_AX_BUSY:
                 return False
             _MAC_APP_AX_BUSY = True
+            if hasattr(parent, "_MAC_APP_AX_BUSY"):
+                setattr(parent, "_MAC_APP_AX_BUSY", True)
         try:
             if not await still_waiting():
                 return False
@@ -641,6 +643,8 @@ async def _approve_mac_gemini_app_unparsed_task(client: Any, owner: str, chat_id
         finally:
             with _MAC_STATE_LOCK:
                 _MAC_APP_AX_BUSY = False
+                if hasattr(parent, "_MAC_APP_AX_BUSY"):
+                    setattr(parent, "_MAC_APP_AX_BUSY", False)
 
 
 async def _press_mac_unparsed_card(
