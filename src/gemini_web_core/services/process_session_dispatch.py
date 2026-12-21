@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 from typing import Any
+import uuid
 
 from gemini_webapi.utils.upload_file import upload_file as _sdk_upload_file
 
@@ -77,18 +78,50 @@ async def _upload_process_session_files(
         expected_account=expected_account,
         expected_session=expected_session,
     )
-    uploaded: list[ProcessSessionFile] = []
+    resolved_paths: list[Path] = []
     for raw_path in files:
         path = Path(raw_path).expanduser()
         if not path.is_file():
             raise ProcessSessionAttachmentError(f"Attachment file not found: {path}")
+        resolved_paths.append(path)
+
+    upload_fn = getattr(client, "_upload_file", None) or _sdk_upload_file
+    live_client = getattr(client, "_live_client", None)
+    push_id = getattr(client, "push_id", None)
+    use_live_upload = upload_fn is not _sdk_upload_file and live_client is not None and push_id is not None
+    proxy = getattr(client, "proxy", None)
+    cookies = getattr(client, "cookies", None)
+
+    uploaded: list[ProcessSessionFile] = []
+    for path in resolved_paths:
+        _assert_attachment_scope(
+            client,
+            expected_account=expected_account,
+            expected_session=expected_session,
+        )
         try:
-            raw_ref = await _sdk_upload_file(
-                path,
-                proxy=getattr(client, "proxy", None),
-                cookies=getattr(client, "cookies", None),
-            )
-            attachment = process_session_file_attachment(raw_ref, path)
+            if use_live_upload:
+                raw_ref = await upload_fn(
+                    path,
+                    client=live_client,
+                    push_id=push_id,
+                )
+            else:
+                raw_ref = await upload_fn(
+                    path,
+                    proxy=proxy,
+                    cookies=cookies,
+                )
+            attachment_id = str(uuid.uuid4())
+            attachment_meta = process_session_file_attachment(raw_ref, path.name, attachment_id=attachment_id)
+            if isinstance(attachment_meta, dict) and attachment_meta.get("reference"):
+                reference = str(attachment_meta["reference"]).strip()
+            elif isinstance(raw_ref, str):
+                reference = raw_ref.strip()
+            else:
+                raise ProcessSessionAttachmentError("Chat attachment upload returned an invalid reference.")
+            if not reference:
+                raise ProcessSessionAttachmentError("Chat attachment upload returned an empty reference.")
         except Exception as error:
             logger.warning(
                 "Chat attachment upload failed before dispatch (%s).",
@@ -99,10 +132,9 @@ async def _upload_process_session_files(
             ) from error
         uploaded.append(
             ProcessSessionFile(
-                file_id=attachment.file_id,
-                name=attachment.name,
-                mime_type=attachment.mime_type,
-                size_bytes=attachment.size_bytes,
+                reference=reference,
+                filename=path.name,
+                attachment_id=attachment_id,
             )
         )
     return uploaded

@@ -146,6 +146,24 @@ class CookieManager:
         }
 
     @staticmethod
+    def list_browser_cookie_profiles(
+        browser: str = "chrome",
+        *,
+        validate: bool = False,
+    ) -> list[dict[str, Any]]:
+        try:
+            from .cookie_browser_discovery import list_browser_cookie_profiles as _list_profiles
+
+            return _list_profiles(browser, validate=validate)
+        except (ImportError, AttributeError):
+            from . import client_wrapper as _client_wrapper
+
+            wrapper_fn = getattr(_client_wrapper, "list_browser_cookie_profiles", None)
+            if callable(wrapper_fn) and getattr(wrapper_fn, "__func__", wrapper_fn) is not CookieManager.list_browser_cookie_profiles:
+                return wrapper_fn(browser, validate=validate)
+            return []
+
+    @staticmethod
     def get_cookies_from_browser(
         browser: str = "chrome",
         profile: str = "",
