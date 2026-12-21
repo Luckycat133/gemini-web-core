@@ -346,8 +346,8 @@ class RemoteChatCleanupManager:
         inflight_key = (
             account,
             cid,
-            id(client) if client is not None else 0,
-            id(client_initializer) if client_initializer is not None else 0,
+            type(client) if client is not None else None,
+            type(client_initializer) if client_initializer is not None else None,
             force,
         )
         with self._lock:

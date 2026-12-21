@@ -220,7 +220,16 @@ class CleanupStore:
             )
 
     def pending(self, account: str) -> list[dict]:
-        return [row for row in self.all_records(account) if row["state"] == "pending"]
+        with self._connect() as db:
+            rows = self._scoped_rows(db, account)
+        grouped: dict[str, list[sqlite3.Row]] = {}
+        for row in rows:
+            grouped.setdefault(row["chat_id"], []).append(row)
+        return [
+            dict(preferred)
+            for group in grouped.values()
+            if (preferred := self._preferred_row(group)) is not None and preferred["state"] == "pending"
+        ]
 
     def expedite_pending(self, account: str, cid: str) -> None:
         """Make an explicit immediate deletion recoverable without disturbing a lease."""

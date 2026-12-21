@@ -484,27 +484,33 @@ class WebTaskApprovalWatcher:
             processed_cids.add(chat_id)
             pending_top_cids.append(chat_id)
 
-        if len(pending_top_cids) == 1:
-            cid = pending_top_cids[0]
+        async def _run_bounded(targets: list[Any], limit: int, worker: Any) -> list[Any]:
+            if not targets:
+                return []
+            if len(targets) == 1:
+                return [await worker(targets[0])]
+            sem = asyncio.Semaphore(limit)
+
+            async def _guarded(target: Any) -> Any:
+                async with sem:
+                    if not web_task_approvals_enabled() or current_account_key() != owner:
+                        return None
+                    return await worker(target)
+
+            return list(await asyncio.gather(*(_guarded(t) for t in targets)))
+
+        async def _run_top(cid: str) -> tuple[str, str]:
             outcome = await self._process_task_chat(client, store, owner, cid, configured_chats)
+            return cid, outcome
+
+        for item in await _run_bounded(pending_top_cids, 4, _run_top):
+            if not isinstance(item, tuple):
+                continue
+            cid, outcome = item
             if outcome == "approved":
                 approved.append(cid)
             elif outcome == "error":
                 errors.append(cid)
-        elif len(pending_top_cids) > 1:
-            sem = asyncio.Semaphore(4)
-
-            async def _run_one(cid: str) -> tuple[str, str]:
-                async with sem:
-                    if not web_task_approvals_enabled() or current_account_key() != owner:
-                        return cid, "skipped"
-                    return cid, await self._process_task_chat(client, store, owner, cid, configured_chats)
-
-            for cid, outcome in await asyncio.gather(*(_run_one(c) for c in pending_top_cids)):
-                if outcome == "approved":
-                    approved.append(cid)
-                elif outcome == "error":
-                    errors.append(cid)
 
         parent_targets: list[tuple[str, int]] = []
         for task in items:
