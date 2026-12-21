@@ -10,6 +10,7 @@ import threading
 import time
 from typing import Any
 
+from ..client_manager import get_extra_cookies as get_extra_cookies
 from ..domain.results import classify_exception
 from ..domain.web_tasks import TASK_STATUS_INPUT_REQUIRED
 from ..infrastructure.account_identity import current_account_key
@@ -57,6 +58,7 @@ from .web_task_approval_actions import (
     _press_mac_unparsed_card as _press_mac_unparsed_card,
     _prune_retry_map as _prune_retry_map,
     _query_mac_approval_button as _query_mac_approval_button,
+    _restore_mac_tab as _restore_mac_tab,
     _run_cua_tool as _run_cua_tool,
     _unparsed_mac_task as _unparsed_mac_task,
     mac_app_ax_backend_status as mac_app_ax_backend_status,

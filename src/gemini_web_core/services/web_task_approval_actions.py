@@ -70,6 +70,16 @@ def _parent():
     return parent
 
 
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed == parsed and abs(parsed) != float("inf") else default
+
+
 def _facade_attr(name: str, fallback: Any) -> Any:
     return getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), name, fallback)
 
@@ -186,10 +196,11 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except (asyncio.TimeoutError, TimeoutError):
         proc.kill()
         await proc.wait()
+        logger.debug("cua-driver timed out tool=%s timeout=%.1fs", tool, timeout)
         return None
     except BaseException:
         if proc.returncode is None:
@@ -200,10 +211,15 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
                 pass
         raise
     if proc.returncode != 0:
+        stderr_text = stderr.decode("utf-8", errors="replace").strip()[:240] if stderr else ""
+        logger.warning("cua-driver failed tool=%s rc=%s stderr=%s", tool, proc.returncode, stderr_text)
         return None
     try:
-        parsed = json.loads(stdout.decode("utf-8", errors="replace"))
+        raw_stdout = stdout.decode("utf-8", errors="replace")
+        parsed = json.loads(raw_stdout)
     except ValueError:
+        preview = raw_stdout.strip()[:120] if stdout else ""
+        logger.debug("cua-driver invalid JSON tool=%s preview=%r", tool, preview)
         return None
     if (
         not isinstance(parsed, dict)
@@ -443,7 +459,7 @@ async def _approve_google_tasks_delete(
     digest = hashlib.sha256(title.encode()).hexdigest()
     if store.has_web_task_delete_claim(owner, card.chat_id, digest):
         return False
-    cookies = get_extra_cookies()
+    cookies = _facade_attr("get_extra_cookies", get_extra_cookies)()
     browser_psid = cookies.get("__Secure-1PSID")
     if not browser_psid or browser_psid != os.environ.get("GEMINI_PSID"):
         return False
@@ -520,7 +536,7 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
     from ..client_manager import get_extra_cookies
 
     parent = _parent()
-    cookies = get_extra_cookies()
+    cookies = _facade_attr("get_extra_cookies", get_extra_cookies)()
     browser_psid = cookies.get("__Secure-1PSID")
     env_psid = os.environ.get("GEMINI_PSID")
     if not env_psid or not browser_psid or browser_psid != env_psid:
@@ -720,7 +736,7 @@ async def _approve_mac_gemini_app_card_locked(
         if not isinstance(win, dict) or win.get("layer") != 0:
             continue
         bounds = win.get("bounds")
-        if isinstance(bounds, dict) and float(bounds.get("width") or 0) < 300:
+        if isinstance(bounds, dict) and _safe_float(bounds.get("width")) < 300:
             continue
         pid, wid = win.get("pid"), win.get("window_id")
         if not isinstance(pid, int) or not isinstance(wid, int):
@@ -922,7 +938,7 @@ async def _approve_mac_gemini_app_card_locked(
                 and parent.mac_app_restore_tab_enabled()
                 and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(pid)
             ):
-                await _facade_attr("_restore_mac_tab", _restore_mac_tab)(pid, wid, switched_from)
+                await getattr(_parent(), "_restore_mac_tab", _restore_mac_tab)(pid, wid, switched_from)
     return False
 
 
@@ -1002,7 +1018,7 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
         if not isinstance(win, dict) or win.get("layer") != 0:
             continue
         bounds = win.get("bounds")
-        if isinstance(bounds, dict) and float(bounds.get("width") or 0) < 300:
+        if isinstance(bounds, dict) and _safe_float(bounds.get("width")) < 300:
             continue
         pid, wid = win.get("pid"), win.get("window_id")
         if not isinstance(pid, int) or not isinstance(wid, int):
@@ -1163,5 +1179,5 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                 and parent.mac_app_restore_tab_enabled()
                 and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(pid)
             ):
-                await _facade_attr("_restore_mac_tab", _restore_mac_tab)(pid, wid, switched_from)
+                await getattr(_parent(), "_restore_mac_tab", _restore_mac_tab)(pid, wid, switched_from)
     return approved_count
