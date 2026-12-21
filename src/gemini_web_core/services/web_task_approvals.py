@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Callable, Coroutine
 from contextvars import ContextVar
 import logging
+import math
 import os
 import socket
 import sys
@@ -119,6 +120,8 @@ def _approval_poll_seconds() -> float:
     try:
         parsed = float(raw)
     except ValueError:
+        return _DEFAULT_APPROVAL_POLL_SECONDS
+    if not math.isfinite(parsed) or parsed <= 0:
         return _DEFAULT_APPROVAL_POLL_SECONDS
     return max(2.0, parsed)
 
@@ -508,8 +511,8 @@ class WebTaskApprovalWatcher:
                 _remember_mac_attached_chat(store, owner, parent_cid)
             if status == 3:
                 self._scanned_completed_cids.add(parent_cid)
-                if len(self._scanned_completed_cids) > 128:
-                    self._scanned_completed_cids.clear()
+                while len(self._scanned_completed_cids) > 128:
+                    self._scanned_completed_cids.pop()
             if current_account_key() != owner:
                 break
             for sub_cid in extract_subagent_task_ids(turns, parent_chat_id=parent_cid):
