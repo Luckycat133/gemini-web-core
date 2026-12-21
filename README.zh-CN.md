@@ -21,10 +21,10 @@ uv pip install -e ../gemini-auto-approver -e '.[dev]'
 
 ## 核心模块
 
-- `gemini_web_core.cookie_manager` / `cookie_browser_discovery` / `cookie_types` / `browser_session_cache` / `client_manager` / `client_wrapper` — Cookie 认证、发现、会话缓存、刷新与客户端生命周期
-- `gemini_web_core.thinking_client` / `thinking_request_options` — Thinking / Learning 模式、请求选项注入与 Web RPC 传输
-- `gemini_web_core.infrastructure.rpc_contracts` / `rpc_parsers` / `media_companions` / `account_identity` / `model_policy_store` / `webchannel` / `rfb` — 逆向协议编解码与账号/策略存储
-- `gemini_web_core.services.process_session_transport` / `cleanup_scope` / `model_policy` / `quota` / `resilience` / `streams` / `web_task_approvals` / `web_task_approval_actions` / `web_task_approval_cards` — 共享运行时服务
+- `gemini_web_core.cookie_manager` / `cookie_browser_discovery` / `cookie_types` / `browser_session_cache` / `client_manager` / `client_manager_health` / `client_wrapper` — Cookie 认证、发现、会话缓存、刷新与客户端生命周期
+- `gemini_web_core.thinking_client` / `thinking_client_options` / `thinking_request_options` — Thinking / Learning 模式、请求选项注入与 Web RPC 传输
+- `gemini_web_core.infrastructure.rpc_contracts` / `rpc_parsers` / `media_companions` / `account_identity` / `model_policy_store` / `sdk_auth_logging` / `webchannel` / `rfb` — 逆向协议编解码与账号/策略存储
+- `gemini_web_core.services.process_session_transport` / `cleanup_scope` / `macos_ax` / `model_policy` / `quota` / `resilience` / `streams` / `web_task_approvals` / `web_task_approval_actions` / `web_task_approval_cards` — 共享运行时服务
 - `gemini_web_core.remote_chat_cleanup_manager` / `infrastructure.operation_store` / `domain.results` — SQLite 账本、领域结果类型与自有对话清理
 
 ## Task 自动批准行为

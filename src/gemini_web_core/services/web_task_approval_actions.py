@@ -223,6 +223,14 @@ async def _query_mac_approval_button(
         return getattr(_parent(), "_find_local_mac_app_approval_button", _find_local_mac_app_approval_button)(tree, snapshot_id, target_chat_id=chat_id)
     return getattr(_parent(), "_find_mac_app_approval_button", _find_mac_app_approval_button)(tree, snapshot_id)
 
+def _model_policy_scope_ctx(purpose: str):
+    parent = _parent()
+    fn = getattr(parent, "model_policy_scope", None)
+    if callable(fn):
+        return fn(purpose)
+    from contextlib import nullcontext
+    return nullcontext()
+
 def _unparsed_mac_task(payload: Any, chat_id: str) -> bool:
     if (not isinstance(payload, dict) or payload.get("chat_id") != chat_id
             or payload.get("latest_verified") is not True or type(payload.get("upstream_status")) is not int
@@ -288,7 +296,7 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
     verified = False
     try:
         with (client.task_generation_scope(chat_id, action_choice_id=reply["action_choice_id"]),
-              mutation_scope(owner=owner), model_policy_scope_ctx(policy_purpose)):
+              mutation_scope(owner=owner), _model_policy_scope_ctx(policy_purpose)):
             if getattr(_parent(), "current_account_key", current_account_key)() != owner:
                 store.release_unmatched_web_task_approval(owner, *identity)
                 return False
@@ -636,6 +644,8 @@ async def _approve_mac_gemini_app_card_locked(
                 for delay in (0.6, 1.8):
                     await asyncio.sleep(delay)
                     if getattr(_parent(), "current_account_key", current_account_key)() != owner:
+                        store.finish_web_task_approval(owner, *identity, continuation_verified=False)
+                        claimed = False
                         return False
                     latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
                     if (isinstance(latest_turn, dict) and latest_turn.get("chat_id") == card.chat_id

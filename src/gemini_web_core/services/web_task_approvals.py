@@ -119,6 +119,10 @@ def _approval_poll_seconds() -> float:
     return max(2.0, parsed)
 
 
+async def _local_gateway_running_async() -> bool:
+    return await asyncio.to_thread(local_gateway_running)
+
+
 def local_gateway_running() -> bool:
     """Return True when the persistent local HTTP gateway (default 127.0.0.1:18090) is listening."""
     if os.environ.get("GEMINI_TASK_WEB_APPROVALS_FORCE", "").strip().lower() in {"1", "true", "yes", "on"}:
@@ -228,13 +232,9 @@ class WebTaskApprovalWatcher:
             if not task.done():
                 task.cancel()
 
-    def _schedule_mac_approval(
-        self, client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
-    ) -> str:
+    def _schedule_mac_approval(self, client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> str:
         identity = (card.chat_id, card.response_id, card.candidate_id)
-        parent = sys.modules.get("gemini_web_core.services.web_task_approvals")
-        mac_fn = getattr(parent, "_approve_mac_gemini_app_card", _approve_mac_gemini_app_card) if parent is not None else _approve_mac_gemini_app_card
-        return self._schedule_mac_action(owner, identity, lambda: getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "_approve_mac_gemini_app_card", mac_fn)(client, store, owner, card))
+        return self._schedule_mac_action(owner, identity, lambda: getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "_approve_mac_gemini_app_card", _approve_mac_gemini_app_card)(client, store, owner, card))
 
     def _schedule_mac_action(
         self, owner_or_identity: str | tuple[str, str, str], identity_or_action: tuple[str, str, str] | Callable[[], Coroutine[Any, Any, bool]], action: Callable[[], Coroutine[Any, Any, bool]] | None = None,
@@ -780,15 +780,15 @@ async def watch_web_task_approvals() -> None:
       watcher.cancel_inflight_mac_approvals()
       await connection.close()
 
-from .web_task_approval_cards import (  # noqa: F401, E402
-    TaskPendingApproval as TaskPendingApproval, dataclass as dataclass, model_policy_family as model_policy_family,
-    native_clarification_card as native_clarification_card, native_confirmation_card as native_confirmation_card,
-    one_time_browser_option as one_time_browser_option, parse_app_setup_card as parse_app_setup_card,
-    parse_confirmation_replies as parse_confirmation_replies, quote as quote,
-    select_auto_approve_option as select_auto_approve_option, suppress as suppress,
-)
-from .web_task_approval_actions import (  # noqa: F401, E402
-    Awaitable as Awaitable, Path as Path, files as files, mac as mac,
-    native_macos_ax_available as native_macos_ax_available, run_native_ax_tool as run_native_ax_tool,
-    run_task_approval_browser as run_task_approval_browser,
-)
+    from .web_task_approval_cards import (  # noqa: F401, E402
+        TaskPendingApproval as TaskPendingApproval, dataclass as dataclass, model_policy_family as model_policy_family,
+        native_clarification_card as native_clarification_card, native_confirmation_card as native_confirmation_card,
+        one_time_browser_option as one_time_browser_option, parse_app_setup_card as parse_app_setup_card,
+        parse_confirmation_replies as parse_confirmation_replies, quote as quote,
+        select_auto_approve_option as select_auto_approve_option, suppress as suppress,
+    )
+    from .web_task_approval_actions import (  # noqa: F401, E402
+        Awaitable as Awaitable, Path as Path, files as files, mac as mac,
+        native_macos_ax_available as native_macos_ax_available, run_native_ax_tool as run_native_ax_tool,
+        run_task_approval_browser as run_task_approval_browser,
+    )

@@ -113,10 +113,12 @@ def _card_option(confirmation: dict[str, Any]) -> dict[str, str] | None:
 def _remember_mac_attached_chat(store: OperationStore | None, owner: str | None, chat_id: str | None) -> None:
     if not owner or not chat_id:
         return
+    key = (owner, chat_id)
     with _MAC_ATTACHED_CHATS_LOCK:
-        if len(_KNOWN_MAC_ATTACHED_CHATS) > 1024:
-            _KNOWN_MAC_ATTACHED_CHATS.clear()
-        _KNOWN_MAC_ATTACHED_CHATS.add((owner, chat_id))
+        _KNOWN_MAC_ATTACHED_CHATS.discard(key)
+        if len(_KNOWN_MAC_ATTACHED_CHATS) >= 1024:
+            _KNOWN_MAC_ATTACHED_CHATS.pop()
+        _KNOWN_MAC_ATTACHED_CHATS.add(key)
     if store is not None:
         with suppress(Exception):
             store.mark_mac_attached_chat(owner, chat_id)
@@ -125,15 +127,17 @@ def _remember_mac_attached_chat(store: OperationStore | None, owner: str | None,
 def _is_known_mac_attached_chat(store: OperationStore | None, owner: str | None, chat_id: str | None) -> bool:
     if not owner or not chat_id:
         return False
+    key = (owner, chat_id)
     with _MAC_ATTACHED_CHATS_LOCK:
-        if (owner, chat_id) in _KNOWN_MAC_ATTACHED_CHATS:
+        if key in _KNOWN_MAC_ATTACHED_CHATS:
             return True
     if store is not None:
         if store.is_mac_attached_chat(owner, chat_id) is True:
             with _MAC_ATTACHED_CHATS_LOCK:
-                if len(_KNOWN_MAC_ATTACHED_CHATS) > 1024:
-                    _KNOWN_MAC_ATTACHED_CHATS.clear()
-                _KNOWN_MAC_ATTACHED_CHATS.add((owner, chat_id))
+                _KNOWN_MAC_ATTACHED_CHATS.discard(key)
+                if len(_KNOWN_MAC_ATTACHED_CHATS) >= 1024:
+                    _KNOWN_MAC_ATTACHED_CHATS.pop()
+                _KNOWN_MAC_ATTACHED_CHATS.add(key)
             return True
     return False
 
