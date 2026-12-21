@@ -194,7 +194,12 @@ def _save_verified_browser_session_cache(
             if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
                 return False
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            if _reject_symlink(cache_path) or _has_symlink_ancestor(cache_path.parent):
+            if (
+                _reject_symlink(cache_path)
+                or _has_symlink_ancestor(cache_path.parent)
+                or _reject_symlink(lock_path)
+                or _has_symlink_ancestor(lock_path.parent)
+            ):
                 return False
             if guard is not None and not guard():
                 return False

@@ -13,13 +13,13 @@ Extracted from `gemini-web-mcp` so `gemini-web-gateway` (Anthropic/OpenAI HTTP p
 
 ## Installation
 
-`gemini-web-core` depends on `gemini-auto-approver>=0.1.2,<0.2`, so install the matching `gemini-auto-approver` `0.1.2` source tree or wheel alongside this package:
+`gemini-web-core` depends on `gemini-auto-approver>=0.1.2,<0.2`. Install it from your package index or local wheel alongside this repository:
 
 ```bash
-uv pip install -e ../gemini-auto-approver -e '.[dev]'
+uv pip install --no-build-isolation -e '.[dev]'
 ```
 
-Because `gemini-web-core` and `gemini-auto-approver` are packaged independently, you can also install both from two local `.whl` files.
+If you develop against a local `gemini-auto-approver` checkout, pass its path or wheel explicitly (for example, `uv pip install --no-deps --no-build-isolation /path/to/gemini_auto_approver.whl`).
 
 ## Key Modules
 

@@ -223,7 +223,7 @@ async def _query_mac_approval_button(
     chat_id: str | None = None,
 ) -> tuple[str, str] | None:
     parent = _parent()
-    state = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
+    state = await getattr(parent, "_run_cua_tool", _run_cua_tool)(
         "get_window_state",
         {
             "pid": pid,
@@ -247,10 +247,10 @@ async def _query_mac_approval_button(
     ):
         return None
     if chat_id is not None or parent.prefer_conversation_allow():
-        return getattr(_parent(), "_find_local_mac_app_approval_button", _find_local_mac_app_approval_button)(
+        return getattr(parent, "_find_local_mac_app_approval_button", _find_local_mac_app_approval_button)(
             tree, snapshot_id, target_chat_id=chat_id
         )
-    return getattr(_parent(), "_find_mac_app_approval_button", _find_mac_app_approval_button)(tree, snapshot_id)
+    return getattr(parent, "_find_mac_app_approval_button", _find_mac_app_approval_button)(tree, snapshot_id)
 
 
 def _model_policy_scope_ctx(purpose: str):

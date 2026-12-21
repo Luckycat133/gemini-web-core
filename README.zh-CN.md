@@ -11,13 +11,13 @@
 
 ## 安装
 
-`gemini-web-core` 依赖 `gemini-auto-approver>=0.1.2,<0.2`，请配合同源或匹配的 `.whl` 包安装：
+`gemini-web-core` 依赖 `gemini-auto-approver>=0.1.2,<0.2`，可从包索引或本地 `.whl` 安装，也可在开发时显式指定本地源码路径：
 
 ```bash
-uv pip install -e ../gemini-auto-approver -e '.[dev]'
+uv pip install --no-build-isolation -e '.[dev]'
 ```
 
-由于 `gemini-web-core` 与 `gemini-auto-approver` 独立打包，也可以直接使用两个本地 `.whl` 文件安装。
+如需联调本地 `gemini-auto-approver` 副本，请显式传入对应目录或 `.whl`（例如 `uv pip install --no-deps --no-build-isolation /path/to/gemini_auto_approver.whl`）。
 
 ## 核心模块
 
