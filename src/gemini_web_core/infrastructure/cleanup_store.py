@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 import time
@@ -12,6 +13,8 @@ from pathlib import Path
 
 from .account_identity import account_key_scope, canonical_account_key
 from .secure_fs import open_sqlite_regular_nofollow
+
+logger = logging.getLogger(__name__)
 
 
 def _retry_delay(attempts: int) -> int:
@@ -118,6 +121,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid)
             if resolved is None:
+                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return
             account = resolved
             if retain:
@@ -173,6 +177,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid)
             if resolved is None:
+                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return
             account = resolved
             db.execute(
@@ -185,6 +190,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid)
             if resolved is None:
+                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return False
             account = resolved
             now = time.time()
@@ -201,6 +207,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid)
             if resolved is None:
+                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return False
             account = resolved
             return (
@@ -220,6 +227,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid)
             if resolved is None:
+                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return
             account = resolved
             db.execute(
@@ -240,6 +248,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid)
             if resolved is None:
+                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return
             account = resolved
             now = time.time()
@@ -264,6 +273,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid)
             if resolved is None:
+                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return None
             account = resolved
             result = db.execute(

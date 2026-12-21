@@ -406,8 +406,6 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
             if getattr(_parent(), "current_account_key", current_account_key)() != owner:
                 store.release_unmatched_web_task_approval(owner, *identity)
                 return False
-            if getattr(_parent(), "current_account_key", current_account_key)() != owner:
-                return False
             observed = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, chat_id)
             if (
                 getattr(_parent(), "current_account_key", current_account_key)() != owner

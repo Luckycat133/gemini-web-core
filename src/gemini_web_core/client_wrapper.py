@@ -505,8 +505,8 @@ async def delete_remote_chat_result(
 async def cleanup_due_remote_chats(client: Any = None) -> int:
     """清理已经到期的远端 Gemini chat。"""
     if client is None:
-        client = get_gemini_client()
         await initialize_client()
+        client = get_gemini_client()
     return await _lifecycle_service.cleanup_due_chats(client=client)
 
 

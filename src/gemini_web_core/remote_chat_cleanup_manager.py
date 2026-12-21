@@ -202,6 +202,8 @@ class RemoteChatCleanupManager:
             # A late frame still belongs to the account that started its
             # request. Persist metadata for that account without touching the
             # newly active account's caches or dispatching a delete with it.
+            if record and record["state"] == "completed":
+                return CleanupObservation(state=CleanupState.ALREADY_COMPLETED, upstream_chat_id=cid, idempotent=True)
             state = CleanupState.RETAINED if record and record["state"] == "retained" else CleanupState.PENDING
             return CleanupObservation(
                 state=state, upstream_chat_id=cid, source=source, delete_at=record["delete_at"] if record else delete_at
@@ -341,7 +343,7 @@ class RemoteChatCleanupManager:
                 )
                 return CleanupObservation(state=state, upstream_chat_id=cid, idempotent=True)
 
-        inflight_key = (account, cid)
+        inflight_key = (account, cid, id(client) if client is not None else 0, id(client_initializer) if client_initializer is not None else 0, force)
         with self._lock:
             task = self._inflight_cleanup.get(inflight_key)
             joined_existing = task is not None
