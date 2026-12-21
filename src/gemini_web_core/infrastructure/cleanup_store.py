@@ -398,12 +398,24 @@ class CleanupStore:
                 return
             account = resolved
             if token is None:
-                db.execute(
+                result = db.execute(
                     """UPDATE cleanup SET delete_at=MAX(delete_at, ?)
                     WHERE account_key=? AND chat_id=? AND state='pending'
                     AND (lease_token IS NULL OR lease_until<=?)""",
                     (now + 60, account, cid, now),
                 )
+                if result.rowcount == 0:
+                    existing = db.execute(
+                        "SELECT 1 FROM cleanup WHERE account_key=? AND chat_id=?",
+                        (account, cid),
+                    ).fetchone()
+                    if existing is None:
+                        db.execute(
+                            """INSERT OR IGNORE INTO cleanup
+                            (account_key, chat_id, state, source, attempts, delete_at, lease_token, lease_until)
+                            VALUES (?, ?, 'pending', 'defer_protected', 0, ?, NULL, NULL)""",
+                            (account, cid, now + 60),
+                        )
             else:
                 db.execute(
                     """UPDATE cleanup SET delete_at=MAX(delete_at, ?),
