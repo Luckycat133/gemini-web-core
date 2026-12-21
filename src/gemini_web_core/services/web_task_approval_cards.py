@@ -131,8 +131,9 @@ def _remember_mac_attached_chat(store: OperationStore | None, owner: str | None,
     key = (owner, chat_id)
     with _MAC_ATTACHED_CHATS_LOCK:
         _KNOWN_MAC_ATTACHED_CHATS.discard(key)
-        if len(_KNOWN_MAC_ATTACHED_CHATS) >= 1024:
-            _KNOWN_MAC_ATTACHED_CHATS.pop()
+        while len(_KNOWN_MAC_ATTACHED_CHATS) >= 1024:
+            oldest = next(iter(_KNOWN_MAC_ATTACHED_CHATS))
+            _KNOWN_MAC_ATTACHED_CHATS.discard(oldest)
         _KNOWN_MAC_ATTACHED_CHATS.add(key)
     if store is not None:
         with suppress(Exception):
@@ -150,8 +151,9 @@ def _is_known_mac_attached_chat(store: OperationStore | None, owner: str | None,
         if store.is_mac_attached_chat(owner, chat_id) is True:
             with _MAC_ATTACHED_CHATS_LOCK:
                 _KNOWN_MAC_ATTACHED_CHATS.discard(key)
-                if len(_KNOWN_MAC_ATTACHED_CHATS) >= 1024:
-                    _KNOWN_MAC_ATTACHED_CHATS.pop()
+                while len(_KNOWN_MAC_ATTACHED_CHATS) >= 1024:
+                    oldest = next(iter(_KNOWN_MAC_ATTACHED_CHATS))
+                    _KNOWN_MAC_ATTACHED_CHATS.discard(oldest)
                 _KNOWN_MAC_ATTACHED_CHATS.add(key)
             return True
     return False

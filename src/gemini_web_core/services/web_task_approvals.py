@@ -280,9 +280,10 @@ class WebTaskApprovalWatcher:
             existing = self._inflight_mac_cards.get(task_key)
             if existing is not None and not existing.done():
                 return "skipped"
-            for key, active in self._inflight_mac_cards.items():
-                if key[1] == identity and not active.done():
-                    return "skipped"
+            if not owner:
+                for key, active in self._inflight_mac_cards.items():
+                    if key[1] == identity and not active.done():
+                        return "skipped"
             task = asyncio.create_task(action_fn())  # type: ignore[operator]
             self._inflight_mac_cards[task_key] = task
 
@@ -551,9 +552,11 @@ class WebTaskApprovalWatcher:
             if any(_turn_has_mac_device_bridge(t) for t in turns):
                 _remember_mac_attached_chat(store, owner, parent_cid)
             if status == 3:
+                self._scanned_completed_cids.discard(parent_cid)
                 self._scanned_completed_cids.add(parent_cid)
                 while len(self._scanned_completed_cids) > 128:
-                    self._scanned_completed_cids.pop()
+                    oldest = next(iter(self._scanned_completed_cids))
+                    self._scanned_completed_cids.discard(oldest)
             if current_account_key() != owner:
                 break
             for sub_cid in extract_subagent_task_ids(turns, parent_chat_id=parent_cid):

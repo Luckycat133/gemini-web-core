@@ -74,6 +74,20 @@ def _facade_attr(name: str, fallback: Any) -> Any:
     return getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), name, fallback)
 
 
+def _current_owner() -> str | None:
+    return _facade_attr("current_account_key", current_account_key)()
+
+
+def _get_extra_cookies() -> dict[str, str]:
+    from ..client_manager import get_extra_cookies
+
+    return _facade_attr("get_extra_cookies", get_extra_cookies)()
+
+
+async def _await_before_deadline(deadline: float | None, *args: Any, **kwargs: Any) -> None:
+    await _facade_attr("await_before_deadline", await_before_deadline)(deadline, *args, **kwargs)
+
+
 def _mac_app_ax_lock() -> asyncio.Lock:
     loop = asyncio.get_running_loop()
     loop_id = id(loop)
@@ -596,10 +610,12 @@ async def _approve_mac_gemini_app_unparsed_task(client: Any, owner: str, chat_id
         with _MAC_STATE_LOCK:
             if getattr(parent, "_MAC_APP_AX_BUSY", False) or _MAC_APP_AX_BUSY:
                 return False
+            if not await still_waiting():
+                return False
             _MAC_APP_AX_BUSY = True
             setattr(parent, "_MAC_APP_AX_BUSY", True)
         try:
-            return await still_waiting() and bool(
+            return bool(
                 await getattr(
                     parent,
                     "_approve_mac_gemini_app_unauthenticated_fallback_impl",
@@ -905,7 +921,7 @@ async def _approve_mac_gemini_app_card_locked(
                 and parent.mac_app_restore_tab_enabled()
                 and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(pid)
             ):
-                await _restore_mac_tab(pid, wid, switched_from)
+                await _facade_attr("_restore_mac_tab", _restore_mac_tab)(pid, wid, switched_from)
     return False
 
 
@@ -1147,5 +1163,5 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                 and parent.mac_app_restore_tab_enabled()
                 and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(pid)
             ):
-                await _restore_mac_tab(pid, wid, switched_from)
+                await _facade_attr("_restore_mac_tab", _restore_mac_tab)(pid, wid, switched_from)
     return approved_count
