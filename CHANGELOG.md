@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Harden `CleanupStore` alias conflict logging and serialized `BEGIN IMMEDIATE` schema initialization.
+- Harden `CleanupStore` database stat target, `RemoteChatCleanupManager` monotonic sleep pacing, read-only `OperationStore` schema guard, and short-TTL `local_gateway_running()` probe cache.
 - Align CI `mypy` target list with `AGENTS.md`, align `README.zh-CN.md` `macos_ax` module placement, and add `.coverage`/`coverage.xml`/`.DS_Store` to `.gitignore`.
 - Add generation-token isolation for delayed cleanup timers, lease-renewal mismatch/decline logging, and `(st_dev, st_ino)` cache validation for `CleanupStore._connect()`.
 - Sync CI `mypy` target list with `AGENTS.md` (`operation_store.py`, `rpc_parsers_chat.py`, `web_task_approvals.py`) and harden `_mac_app_ax_lock()` stale loop pruning.

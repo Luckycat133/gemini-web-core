@@ -135,6 +135,11 @@ def _approval_poll_seconds() -> float:
     return max(2.0, parsed)
 
 
+_GATEWAY_PROBE_CACHE_TTL_SECONDS = 0.5
+_GATEWAY_PROBE_CACHE_LOCK = threading.Lock()
+_GATEWAY_PROBE_CACHE: tuple[int, float, bool] | None = None
+
+
 async def _local_gateway_running_async() -> bool:
     return await asyncio.to_thread(local_gateway_running)
 
@@ -148,11 +153,20 @@ def local_gateway_running() -> bool:
         port = int(raw_port) if raw_port else 18090
     except ValueError:
         port = 18090
+    now = time.monotonic()
+    global _GATEWAY_PROBE_CACHE
+    with _GATEWAY_PROBE_CACHE_LOCK:
+        cached = _GATEWAY_PROBE_CACHE
+        if cached is not None and cached[0] == port and (now - cached[1]) < _GATEWAY_PROBE_CACHE_TTL_SECONDS:
+            return cached[2]
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.15):
-            return True
+            running = True
     except OSError:
-        return False
+        running = False
+    with _GATEWAY_PROBE_CACHE_LOCK:
+        _GATEWAY_PROBE_CACHE = (port, time.monotonic(), running)
+    return running
 
 
 _REAL_WALL_TIME = time.time

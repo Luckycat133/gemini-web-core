@@ -319,12 +319,20 @@ class RemoteChatCleanupManager:
         task.add_done_callback(_on_timer_done)
         return observation
 
-    async def _delete_after_delay(
-        self, cid: str, delete_at: float, *, account: str | None = None, generation: int = 0
-    ) -> None:
+    async def _delete_after_delay(self, cid: str, delete_at: float, *, account: str | None = None, generation: int = 0) -> None:
         """延迟删除任务"""
         try:
-            await asyncio.sleep(max(0, delete_at - time.time()))
+            remaining = max(0.0, delete_at - time.time())
+            deadline = time.monotonic() + remaining
+            while True:
+                now_mono = time.monotonic()
+                if now_mono >= deadline:
+                    break
+                await asyncio.sleep(min(remaining, deadline - now_mono))
+                remaining = max(0.0, delete_at - time.time())
+                if remaining <= 0:
+                    break
+                deadline = time.monotonic() + remaining
         except asyncio.CancelledError:
             return
 

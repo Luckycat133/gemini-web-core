@@ -103,7 +103,6 @@ class CleanupStore:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        resolved_path = self.path.resolve()
         with open_sqlite_regular_nofollow(self.path, timeout=10) as db:
             db.row_factory = sqlite3.Row
             try:
@@ -118,7 +117,8 @@ class CleanupStore:
                     "lease_token",
                     "lease_until",
                 }
-                st = os.stat(resolved_path)
+                st = os.stat(db.execute("PRAGMA database_list").fetchone()["file"] or self.path)
+                resolved_path = Path(os.path.realpath(self.path))
                 stat_sig = (st.st_dev, st.st_ino)
                 needs_init = self._initialized_paths.get(resolved_path) != stat_sig
                 if not needs_init:
@@ -144,7 +144,7 @@ class CleanupStore:
                         if db.in_transaction:
                             db.rollback()
                         raise
-                    st = os.stat(resolved_path)
+                    st = os.stat(db.execute("PRAGMA database_list").fetchone()["file"] or self.path)
                     self._initialized_paths[resolved_path] = (st.st_dev, st.st_ino)
                 with db:
                     yield db
