@@ -343,7 +343,13 @@ class RemoteChatCleanupManager:
                 )
                 return CleanupObservation(state=state, upstream_chat_id=cid, idempotent=True)
 
-        inflight_key = (account, cid, id(client) if client is not None else 0, id(client_initializer) if client_initializer is not None else 0, force)
+        inflight_key = (
+            account,
+            cid,
+            id(client) if client is not None else 0,
+            id(client_initializer) if client_initializer is not None else 0,
+            force,
+        )
         with self._lock:
             task = self._inflight_cleanup.get(inflight_key)
             joined_existing = task is not None
