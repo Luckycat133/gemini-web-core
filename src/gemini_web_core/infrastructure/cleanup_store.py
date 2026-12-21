@@ -80,8 +80,22 @@ class CleanupStore:
         rows = cls._scoped_rows(db, account, cid)
         if token is not None:
             rows = [row for row in rows if row["lease_token"] == token]
+            if len(rows) > 1:
+                logger.warning(
+                    "CleanupStore._resolve_account token conflict for account=%s cid=%s rows=%d",
+                    account,
+                    cid,
+                    len(rows),
+                )
+                return None
             return str(rows[0]["account_key"]) if len(rows) == 1 else None
         if len(rows) > 1:
+            logger.warning(
+                "CleanupStore._resolve_account alias conflict for account=%s cid=%s rows=%d",
+                account,
+                cid,
+                len(rows),
+            )
             return None
         if rows:
             return str(rows[0]["account_key"])
@@ -93,8 +107,6 @@ class CleanupStore:
         with open_sqlite_regular_nofollow(self.path, timeout=10) as db:
             db.row_factory = sqlite3.Row
             try:
-                table_info = db.execute("PRAGMA table_info(cleanup)").fetchall()
-                columns = {row["name"] for row in table_info}
                 expected_columns = {
                     "account_key",
                     "chat_id",
@@ -106,21 +118,32 @@ class CleanupStore:
                     "lease_token",
                     "lease_until",
                 }
-                schema_valid = expected_columns.issubset(columns)
                 st = os.stat(resolved_path)
                 stat_sig = (st.st_dev, st.st_ino)
-                needs_init = self._initialized_paths.get(resolved_path) != stat_sig or not schema_valid
+                needs_init = self._initialized_paths.get(resolved_path) != stat_sig
+                if not needs_init:
+                    table_info = db.execute("PRAGMA table_info(cleanup)").fetchall()
+                    columns = {row["name"] for row in table_info}
+                    needs_init = not expected_columns.issubset(columns)
                 if needs_init:
-                    db.execute("""CREATE TABLE IF NOT EXISTS cleanup (
-                        account_key TEXT NOT NULL, chat_id TEXT NOT NULL, state TEXT NOT NULL,
-                        delete_at REAL NOT NULL, source TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-                        diagnostic_id TEXT, lease_token TEXT, lease_until REAL,
-                        PRIMARY KEY (account_key, chat_id))""")
-                    columns = {
-                        row["name"] for row in db.execute("PRAGMA table_info(cleanup)").fetchall()
-                    }
-                    if not expected_columns.issubset(columns):
-                        raise sqlite3.OperationalError("cleanup table schema mismatch")
+                    if not db.in_transaction:
+                        db.execute("BEGIN IMMEDIATE")
+                    try:
+                        db.execute("""CREATE TABLE IF NOT EXISTS cleanup (
+                            account_key TEXT NOT NULL, chat_id TEXT NOT NULL, state TEXT NOT NULL,
+                            delete_at REAL NOT NULL, source TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                            diagnostic_id TEXT, lease_token TEXT, lease_until REAL,
+                            PRIMARY KEY (account_key, chat_id))""")
+                        columns = {
+                            row["name"] for row in db.execute("PRAGMA table_info(cleanup)").fetchall()
+                        }
+                        if not expected_columns.issubset(columns):
+                            raise sqlite3.OperationalError("cleanup table schema mismatch")
+                        db.commit()
+                    except Exception:
+                        if db.in_transaction:
+                            db.rollback()
+                        raise
                     st = os.stat(resolved_path)
                     self._initialized_paths[resolved_path] = (st.st_dev, st.st_ino)
                 with db:

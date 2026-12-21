@@ -554,6 +554,10 @@ class RemoteChatCleanupManager:
             attempts = claimed["attempts"]
             source = claimed["source"]
 
+        if self._account_key_provider() != account:
+            self._store.finish(account, cid, token, verified=False, diagnostic_id=None)
+            return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid, source=source)
+
         async def renew() -> None:
             while True:
                 await asyncio.sleep(60)

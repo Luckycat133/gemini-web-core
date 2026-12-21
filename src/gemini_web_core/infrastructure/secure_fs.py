@@ -125,6 +125,9 @@ def open_sqlite_regular_nofollow(path: Path, *, timeout: float = 10.0) -> Iterat
             raise OSError(f"Refusing symlink target: {path.name}")
         conn = sqlite3.connect(path, timeout=timeout)
         try:
+            # Verify both the opened fd and live path entry after sqlite3.connect()
+            # so a concurrent replace/symlink swap cannot redirect subsequent SQL.
+            # SQLite WAL/journal sidecars (-wal/-shm/-journal) inherit parent 0700 dir.
             conn_st = os.fstat(fd)
             disk_st = os.lstat(path)
             if (
