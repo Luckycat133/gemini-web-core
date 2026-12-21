@@ -13,6 +13,7 @@ from typing import Any
 from ..domain.results import classify_exception
 from ..domain.web_tasks import TASK_STATUS_INPUT_REQUIRED
 from ..infrastructure.account_identity import current_account_key
+from ..infrastructure.macos_ax import native_macos_ax_available as native_macos_ax_available, run_native_ax_tool as run_native_ax_tool
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.task_confirmation import prefer_conversation_allow
 from .deadlines import await_before_deadline
@@ -252,6 +253,9 @@ class WebTaskApprovalWatcher:
             existing = self._inflight_mac_cards.get(task_key)
             if existing is not None and not existing.done():
                 return "skipped"
+            for key, active in self._inflight_mac_cards.items():
+                if key[1] == identity and not active.done():
+                    return "skipped"
             task = asyncio.create_task(action_fn())  # type: ignore[operator]
             self._inflight_mac_cards[task_key] = task
 
