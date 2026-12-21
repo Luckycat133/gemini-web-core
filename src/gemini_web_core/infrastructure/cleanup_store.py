@@ -93,15 +93,23 @@ class CleanupStore:
         with open_sqlite_regular_nofollow(self.path, timeout=10) as db:
             db.row_factory = sqlite3.Row
             try:
-                table_exists = (
-                    db.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cleanup'"
-                    ).fetchone()
-                    is not None
-                )
+                table_info = db.execute("PRAGMA table_info(cleanup)").fetchall()
+                columns = {row["name"] for row in table_info}
+                expected_columns = {
+                    "account_key",
+                    "chat_id",
+                    "state",
+                    "delete_at",
+                    "source",
+                    "attempts",
+                    "diagnostic_id",
+                    "lease_token",
+                    "lease_until",
+                }
+                schema_valid = expected_columns.issubset(columns)
                 st = os.stat(resolved_path)
                 stat_sig = (st.st_dev, st.st_ino)
-                if self._initialized_paths.get(resolved_path) != stat_sig or not table_exists:
+                if self._initialized_paths.get(resolved_path) != stat_sig or not schema_valid:
                     db.execute("""CREATE TABLE IF NOT EXISTS cleanup (
                         account_key TEXT NOT NULL, chat_id TEXT NOT NULL, state TEXT NOT NULL,
                         delete_at REAL NOT NULL, source TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,

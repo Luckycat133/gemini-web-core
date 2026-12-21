@@ -227,6 +227,9 @@ class RemoteChatCleanupManager:
         if record and record["state"] == "retained":
             with self._lock:
                 self._pending_cleanup.pop(cid, None)
+                old_entry = self._scheduled_timers.pop((account, cid), None)
+                if old_entry is not None and not old_entry[1].done():
+                    old_entry[1].cancel()
                 observation = CleanupObservation(state=CleanupState.RETAINED, upstream_chat_id=cid, source=source)
                 self._cleanup_observations[cid] = observation
             return observation
@@ -236,6 +239,9 @@ class RemoteChatCleanupManager:
         with self._lock:
             if retain_chat:
                 self._pending_cleanup.pop(cid, None)
+                old_entry = self._scheduled_timers.pop((account, cid), None)
+                if old_entry is not None and not old_entry[1].done():
+                    old_entry[1].cancel()
                 observation = CleanupObservation(
                     state=CleanupState.RETAINED,
                     upstream_chat_id=cid,
@@ -248,6 +254,9 @@ class RemoteChatCleanupManager:
             if pending is not None and pending.delete_at != delete_at:
                 # Invalidate the old timer when an explicit policy changes the deadline.
                 self._pending_cleanup.pop(cid, None)
+                old_entry = self._scheduled_timers.pop((account, cid), None)
+                if old_entry is not None and not old_entry[1].done():
+                    old_entry[1].cancel()
                 pending = None
             if pending is not None:
                 previous = self._cleanup_observations.get(cid)
@@ -380,9 +389,9 @@ class RemoteChatCleanupManager:
         inflight_key = (
             account,
             cid,
-            id(client) if client is not None else None,
-            id(client_initializer) if client_initializer is not None else None,
             force,
+            id(client),
+            id(client_initializer),
         )
         with self._lock:
             task = self._inflight_cleanup.get(inflight_key)
@@ -525,16 +534,15 @@ class RemoteChatCleanupManager:
         record = self._store.get(account, cid)
         if not source and record is not None:
             source = record["source"] or ""
-        if force:
-            self._store.schedule(account, cid, time.time(), source, retain=False)
-            self._store.expedite_pending(account, cid)
-            record = self._store.get(account, cid)
         if record and record["state"] in {"retained", "completed"}:
             state = CleanupState.RETAINED if record["state"] == "retained" else CleanupState.ALREADY_COMPLETED
             return CleanupObservation(state=state, upstream_chat_id=cid, idempotent=True, source=source)
         deferred = self._defer_if_protected(account, cid, source=source)
         if deferred is not None:
             return deferred
+        if force:
+            self._store.schedule(account, cid, time.time(), source, retain=False)
+            self._store.expedite_pending(account, cid)
         token = self._store.claim(account, cid, force=force)
         if token is None:
             record = self._store.get(account, cid)
