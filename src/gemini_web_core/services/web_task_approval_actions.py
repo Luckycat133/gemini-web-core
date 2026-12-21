@@ -385,7 +385,7 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
                 store.release_unmatched_web_task_approval(owner, *identity)
                 return False
             try:
-                await await_before_deadline(
+                await _await_before_deadline(
                     client.generate_content(
                         prompt=option["prompt"],
                         model=approval_model,
