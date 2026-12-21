@@ -122,8 +122,11 @@ def query_recoverable_research(db: sqlite3.Connection, *, now: float, limit: int
     )
 
 
-def query_disposable_task_records(db: sqlite3.Connection, chat_id: str) -> tuple[OperationRecord, ...]:
+def query_disposable_task_records(
+    db: sqlite3.Connection, chat_id: str, account_key: str | None = None
+) -> tuple[OperationRecord, ...]:
     """Only MCP-owned Tasks whose verified answer already permits cleanup."""
+    resolved_account = account_key if account_key is not None else current_account_key()
     return tuple(
         _record_from_row(row)
         for row in db.execute(
@@ -131,6 +134,6 @@ def query_disposable_task_records(db: sqlite3.Connection, chat_id: str) -> tuple
                AND operation='gemini_run_task' AND retain_chat=0 AND cleanup_protected=0
                AND verification_status='task_artifact_verified'
                AND cleanup_state NOT IN ('completed','already_completed')""",
-            (chat_id, *_account_parameters(current_account_key())),
+            (chat_id, *_account_parameters(resolved_account)),
         )
     )

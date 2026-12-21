@@ -32,6 +32,8 @@ def default_cleanup_db_path() -> Path:
 class CleanupStore:
     """Only store account hash, opaque chat IDs and cleanup state."""
 
+    _MAX_INITIALIZED_PATHS = 256
+
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path) if path is not None else default_cleanup_db_path()
         self._initialized_paths: dict[Path, tuple[int, int]] = {}
@@ -123,8 +125,9 @@ class CleanupStore:
                     "lease_token",
                     "lease_until",
                 }
-                st = os.stat(db.execute("PRAGMA database_list").fetchone()["file"] or self.path)
-                resolved_path = Path(os.path.realpath(self.path))
+                db_file = db.execute("PRAGMA database_list").fetchone()["file"] or str(self.path)
+                st = os.stat(db_file)
+                resolved_path = Path(os.path.realpath(db_file))
                 stat_sig = (st.st_dev, st.st_ino)
                 needs_init = self._initialized_paths.get(resolved_path) != stat_sig
                 if not needs_init:
@@ -150,7 +153,12 @@ class CleanupStore:
                         if db.in_transaction:
                             db.rollback()
                         raise
-                    st = os.stat(db.execute("PRAGMA database_list").fetchone()["file"] or self.path)
+                    db_file = db.execute("PRAGMA database_list").fetchone()["file"] or str(self.path)
+                    st = os.stat(db_file)
+                    resolved_path = Path(os.path.realpath(db_file))
+                    if len(self._initialized_paths) >= self._MAX_INITIALIZED_PATHS and resolved_path not in self._initialized_paths:
+                        oldest_key = next(iter(self._initialized_paths))
+                        self._initialized_paths.pop(oldest_key, None)
                     self._initialized_paths[resolved_path] = (st.st_dev, st.st_ino)
                 with db:
                     yield db

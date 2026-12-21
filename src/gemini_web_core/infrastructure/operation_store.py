@@ -1578,7 +1578,7 @@ class OperationStore:
     def disposable_task_records(self, chat_id: str) -> tuple[OperationRecord, ...]:
         """Only MCP-owned Tasks whose verified answer already permits cleanup."""
         with self._connect() as db:
-            return query_disposable_task_records(db, chat_id)
+            return query_disposable_task_records(db, chat_id, account_key=current_account_key())
 
     def finish_worker(
         self,
