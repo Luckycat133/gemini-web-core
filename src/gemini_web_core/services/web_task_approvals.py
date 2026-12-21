@@ -30,6 +30,8 @@ from .web_task_approval_actions import (
     _MAC_RETRY_COOLDOWN_SECONDS as _MAC_RETRY_COOLDOWN_SECONDS,
     _MAC_STATE_LOCK as _MAC_STATE_LOCK,
     _MAC_UNVERIFIED_RETRIES as _MAC_UNVERIFIED_RETRIES,
+    _MAC_UNVERIFIED_RETRY_ENABLED as _MAC_UNVERIFIED_RETRY_ENABLED,
+    _MAC_UNVERIFIED_RETRY_OWNER as _MAC_UNVERIFIED_RETRY_OWNER,
     _approve_google_tasks_delete as _approve_google_tasks_delete,
     _approve_mac_gemini_app_card as _approve_mac_gemini_app_card,
     _approve_mac_gemini_app_card_locked as _approve_mac_gemini_app_card_locked,
@@ -48,10 +50,12 @@ from .web_task_approval_actions import (
     _parse_ax_buttons as _parse_ax_buttons,
     _parse_sidebar_conversations as _parse_sidebar_conversations,
     _press_mac_unparsed_card as _press_mac_unparsed_card,
+    _prune_retry_map as _prune_retry_map,
     _query_mac_approval_button as _query_mac_approval_button,
     _run_cua_tool as _run_cua_tool,
     _unparsed_mac_task as _unparsed_mac_task,
     mac_app_ax_backend_status as mac_app_ax_backend_status,
+    run_task_approval_browser as run_task_approval_browser,
 )
 from .web_task_approval_cards import (
     _DELETE_RULES_ENV as _DELETE_RULES_ENV,
@@ -279,8 +283,7 @@ class WebTaskApprovalWatcher:
         finally:
             now_mono = time.monotonic()
             with self._mac_lock:
-                if len(self._mac_ui_retry_after) > 128:
-                    self._mac_ui_retry_after = dict(sorted(((k, v) for k, v in self._mac_ui_retry_after.items() if v > now_mono), key=lambda i: i[1])[-128:])
+                _prune_retry_map(self._mac_ui_retry_after, now_mono, max_entries=128)
                 self._mac_ui_retry_after[chat_id] = now_mono + _MAC_RETRY_COOLDOWN_SECONDS
 
     async def _process_task_chat(
@@ -394,8 +397,12 @@ class WebTaskApprovalWatcher:
             return
         if owner != self.owner:
             self.cancel_inflight_mac_approvals()
+            actions_mod = sys.modules.get("gemini_web_core.services.web_task_approval_actions")
             with _MAC_STATE_LOCK:
                 _MAC_UNVERIFIED_RETRIES.clear()
+                if actions_mod is not None:
+                    actions_mod._MAC_UNVERIFIED_RETRY_OWNER = None
+                    actions_mod._MAC_UNVERIFIED_RETRY_ENABLED = False
             self.owner, self.page_token = owner, None
             self._scanned_completed_cids.clear()
         # Always scan Page 1 (most recently updated / active Tasks) first so active cards
@@ -787,8 +794,4 @@ async def watch_web_task_approvals() -> None:
         parse_confirmation_replies as parse_confirmation_replies, quote as quote,
         select_auto_approve_option as select_auto_approve_option, suppress as suppress,
     )
-    from .web_task_approval_actions import (  # noqa: F401, E402
-        Awaitable as Awaitable, Path as Path, files as files, mac as mac,
-        native_macos_ax_available as native_macos_ax_available, run_native_ax_tool as run_native_ax_tool,
-        run_task_approval_browser as run_task_approval_browser,
-    )
+    from .web_task_approval_actions import Awaitable as Awaitable, Path as Path, files as files, mac as mac, native_macos_ax_available as native_macos_ax_available
