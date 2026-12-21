@@ -547,7 +547,20 @@ class RemoteChatCleanupManager:
         if deferred is not None:
             return deferred
         if force:
-            self._store.schedule(account, cid, time.time(), source, retain=False)
+            current = self._store.get(account, cid)
+            if current and current["state"] == "retained":
+                return CleanupObservation(
+                    state=CleanupState.RETAINED,
+                    upstream_chat_id=cid,
+                    idempotent=True,
+                    source=source,
+                )
+            if not self._store.schedule(account, cid, time.time(), source, retain=False):
+                record = self._store.get(account, cid)
+                state = {"completed": CleanupState.ALREADY_COMPLETED, "retained": CleanupState.RETAINED}.get(
+                    record["state"] if record else "", CleanupState.PENDING
+                )
+                return CleanupObservation(state=state, upstream_chat_id=cid, idempotent=True, source=source)
             self._store.expedite_pending(account, cid)
         token = self._store.claim(account, cid, force=force)
         if token is None:
