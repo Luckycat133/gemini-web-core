@@ -99,7 +99,13 @@ class CleanupStore:
             return None
         if rows:
             return str(rows[0]["account_key"])
-        return canonical_account_key(account) or account or None
+        canonical = canonical_account_key(account)
+        if canonical:
+            return canonical
+        if account:
+            return account
+        logger.debug("CleanupStore._resolve_account unresolved account=%r cid=%s", account, cid)
+        return None
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -228,7 +234,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid)
             if resolved is None:
-                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
+                logger.debug("CleanupStore.reopen_verified_present skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return
             account = resolved
             db.execute(
@@ -241,7 +247,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid)
             if resolved is None:
-                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
+                logger.debug("CleanupStore.record_verified_absence skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return False
             account = resolved
             now = time.time()
