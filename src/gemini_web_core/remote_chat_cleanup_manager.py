@@ -90,7 +90,7 @@ class RemoteChatCleanupManager:
     def _account(self) -> str | None:
         account = self._account_key_provider()
         with self._lock:
-            if account != self._active_account:
+            if account is None or not account_matches(account, self._active_account):
                 self._pending_cleanup.clear()
                 self._cleanup_observations.clear()
                 self._completed_cleanup.clear()
@@ -108,7 +108,7 @@ class RemoteChatCleanupManager:
             return
         observation = CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id=cid)
         with self._lock:
-            if self._account_key_provider() == account:
+            if account_matches(self._account_key_provider(), account):
                 self._pending_cleanup.pop(cid, None)
                 self._cleanup_observations[cid] = observation
                 self._completed_cleanup[cid] = observation
@@ -207,7 +207,7 @@ class RemoteChatCleanupManager:
         record = self._store.get(account, cid)
         if record and record["state"] == "completed":
             return CleanupObservation(state=CleanupState.ALREADY_COMPLETED, upstream_chat_id=cid, idempotent=True)
-        if account != active_account:
+        if not account_matches(account, active_account):
             # A late frame still belongs to the account that started its
             # request. Persist metadata for that account without touching the
             # newly active account's caches or dispatching a delete with it.
@@ -459,7 +459,7 @@ class RemoteChatCleanupManager:
                 )
         except Exception:
             return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid)
-        if self._account_key_provider() != account:
+        if not account_matches(self._account_key_provider(), account):
             return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid)
         deferred = self._defer_if_protected(account, cid, source=record["source"])
         if deferred is not None:
@@ -470,13 +470,13 @@ class RemoteChatCleanupManager:
             if not updated or current is None or current["state"] != "completed":
                 state = CleanupState.RETAINED if current and current["state"] == "retained" else CleanupState.PENDING
                 return CleanupObservation(state=state, upstream_chat_id=cid)
-            if self._account_key_provider() != account:
+            if not account_matches(self._account_key_provider(), account):
                 return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid)
             observation = CleanupObservation(
                 state=CleanupState.ALREADY_COMPLETED, upstream_chat_id=cid, idempotent=True
             )
             with self._lock:
-                if self._active_account == account:
+                if account_matches(self._active_account, account):
                     self._completed_cleanup[cid] = observation
             return observation
         if absent is not False:
@@ -497,10 +497,10 @@ class RemoteChatCleanupManager:
     async def _task_is_present(self, client: Any, account: str, cid: str) -> bool:
         from .services.web_context_transport import fetch_task_metadata
 
-        if self._account_key_provider() != account:
+        if not account_matches(self._account_key_provider(), account):
             raise PermissionError("Cleanup account changed before Task read-back")
         task = await fetch_task_metadata(client, cid)
-        if self._account_key_provider() != account:
+        if not account_matches(self._account_key_provider(), account):
             raise PermissionError("Cleanup account changed during Task read-back")
         if task is None:
             return False  # The transport accepts only strict GetRemyGoal NOT_FOUND.
@@ -575,7 +575,7 @@ class RemoteChatCleanupManager:
             attempts = claimed["attempts"]
             source = claimed["source"]
 
-        if self._account_key_provider() != account:
+        if not account_matches(self._account_key_provider(), account):
             self._store.finish(account, cid, token, verified=False, diagnostic_id=None)
             return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid, source=source)
 
@@ -583,7 +583,7 @@ class RemoteChatCleanupManager:
             while True:
                 await asyncio.sleep(60)
                 current_account = self._account_key_provider()
-                if current_account != account:
+                if not account_matches(current_account, account):
                     logger.warning(
                         "Cleanup lease renewal stopped due to account mismatch cid=%s expected=%s actual=%s",
                         cid,
@@ -604,7 +604,9 @@ class RemoteChatCleanupManager:
                         client = await client
                 elif self._client_provider is not None:
                     client = self._client_provider()
-            if self._account_key_provider() != account:
+            if client is None:
+                raise RuntimeError("Cleanup client unavailable")
+            if not account_matches(self._account_key_provider(), account):
                 raise RuntimeError("Cleanup account changed before execution")
             lost_lease = self._check_cleanup_lease(account, cid, token, source)
             if lost_lease is not None:
@@ -640,7 +642,7 @@ class RemoteChatCleanupManager:
             lost_lease = self._check_cleanup_lease(account, cid, token, source)
             if lost_lease is not None:
                 return lost_lease
-            if self._account_key_provider() != account:
+            if not account_matches(self._account_key_provider(), account):
                 raise RuntimeError("Cleanup account changed before execution")
             if schedules:
                 self._store.defer_protected(account, cid, token=token)
@@ -689,7 +691,7 @@ class RemoteChatCleanupManager:
                     raise RuntimeError("Cleanup deletion was not verified")
                 if known_task and await self._task_is_present(client, account, cid):
                     raise RuntimeError("Cleanup Task goal is still present")
-            if self._account_key_provider() != account:
+            if not account_matches(self._account_key_provider(), account):
                 raise RuntimeError("Cleanup account changed during read-back")
         except asyncio.CancelledError:
             self._store.finish(account, cid, token, verified=False, diagnostic_id=None)
@@ -711,7 +713,7 @@ class RemoteChatCleanupManager:
             except asyncio.CancelledError:
                 pass
 
-        if self._account_key_provider() != account:
+        if not account_matches(self._account_key_provider(), account):
             self._store.finish(account, cid, token, verified=False, diagnostic_id=None)
             return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid, source=source)
         lost_lease = self._check_cleanup_lease(account, cid, token, source)
@@ -728,7 +730,7 @@ class RemoteChatCleanupManager:
             source=source,
         )
         with self._lock:
-            if self._active_account == account and self._account_key_provider() == account:
+            if account_matches(self._active_account, account) and account_matches(self._account_key_provider(), account):
                 self._pending_cleanup.pop(cid, None)
                 self._completed_cleanup[cid] = observation
                 self._cleanup_observations[cid] = observation
@@ -782,7 +784,7 @@ class RemoteChatCleanupManager:
             source=source,
         )
         with self._lock:
-            if self._active_account == account and self._account_key_provider() == account:
+            if account_matches(self._active_account, account) and account_matches(self._account_key_provider(), account):
                 pending = self._pending_cleanup.get(cid)
                 if pending is None:
                     pending = CleanupTask(delete_at=time.time(), source=source)
@@ -870,7 +872,7 @@ class RemoteChatCleanupManager:
 
         results = []
         for cid in due_cids:
-            if self._account_key_provider() != account:
+            if not account_matches(self._account_key_provider(), account):
                 break
             results.append(await self.delete_chat_result(cid, client=client, _expected_account=account))
         return tuple(results)

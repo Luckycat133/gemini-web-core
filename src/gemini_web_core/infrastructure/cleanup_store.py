@@ -203,6 +203,7 @@ class CleanupStore:
             )
             if resolved is None:
                 return False
+            account = resolved
             if retain:
                 db.execute(
                     """INSERT INTO cleanup (account_key,chat_id,state,delete_at,source)
@@ -287,7 +288,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid, caller="record_explicit_verified_absence")
             if resolved is None:
-                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
+                logger.debug("CleanupStore.record_explicit_verified_absence skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return False
             account = resolved
             return (
@@ -316,7 +317,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid, caller="expedite_pending")
             if resolved is None:
-                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
+                logger.debug("CleanupStore.expedite_pending skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return
             account = resolved
             db.execute(
@@ -337,7 +338,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid, caller="record_failure")
             if resolved is None:
-                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
+                logger.debug("CleanupStore.record_failure skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return
             account = resolved
             now = time.time()
@@ -362,7 +363,7 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid, caller="claim")
             if resolved is None:
-                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
+                logger.debug("CleanupStore.claim skipped ambiguous/unresolved account=%s cid=%s", account, cid)
                 return None
             account = resolved
             result = db.execute(
