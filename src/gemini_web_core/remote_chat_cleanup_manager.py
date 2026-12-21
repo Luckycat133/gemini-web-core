@@ -65,7 +65,8 @@ class RemoteChatCleanupManager:
         self._completed_cleanup: dict[str, CleanupObservation] = {}
         self._inflight_cleanup: dict[tuple[Any, ...], asyncio.Task[CleanupObservation]] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
-        self._scheduled_timers: dict[tuple[str, str], asyncio.Task[Any]] = {}
+        self._scheduled_timers: dict[tuple[str | None, str], tuple[int, asyncio.Task[Any]]] = {}
+        self._timer_generation = 0
         self._lock = threading.Lock()
         self._default_retention = default_retention_seconds
         self._client_provider = client_provider
@@ -81,7 +82,7 @@ class RemoteChatCleanupManager:
         self._active_account: str | None = None
 
     def _cancel_scheduled_timers_locked(self) -> None:
-        for timer in self._scheduled_timers.values():
+        for _gen, timer in self._scheduled_timers.values():
             if not timer.done():
                 timer.cancel()
         self._scheduled_timers.clear()
@@ -284,25 +285,34 @@ class RemoteChatCleanupManager:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return observation
-        task = loop.create_task(self._delete_after_delay(cid, delete_at, account=account))
         timer_key = (account, cid)
         with self._lock:
-            old_timer = self._scheduled_timers.get(timer_key)
-            if old_timer is not None and old_timer is not task and not old_timer.done():
-                old_timer.cancel()
-            self._scheduled_timers[timer_key] = task
+            self._timer_generation += 1
+            generation = self._timer_generation
+            task = loop.create_task(
+                self._delete_after_delay(cid, delete_at, account=account, generation=generation)
+            )
+            old_entry = self._scheduled_timers.get(timer_key)
+            if old_entry is not None:
+                _old_gen, old_timer = old_entry
+                if old_timer is not task and not old_timer.done():
+                    old_timer.cancel()
+            self._scheduled_timers[timer_key] = (generation, task)
             self._background_tasks.add(task)
 
         def _on_timer_done(done_task: asyncio.Task[Any]) -> None:
             self._background_tasks.discard(done_task)
             with self._lock:
-                if self._scheduled_timers.get(timer_key) is done_task:
+                entry = self._scheduled_timers.get(timer_key)
+                if entry is not None and entry[1] is done_task:
                     self._scheduled_timers.pop(timer_key, None)
 
         task.add_done_callback(_on_timer_done)
         return observation
 
-    async def _delete_after_delay(self, cid: str, delete_at: float, *, account: str | None = None) -> None:
+    async def _delete_after_delay(
+        self, cid: str, delete_at: float, *, account: str | None = None, generation: int = 0
+    ) -> None:
         """延迟删除任务"""
         try:
             await asyncio.sleep(max(0, delete_at - time.time()))
@@ -310,6 +320,9 @@ class RemoteChatCleanupManager:
             return
 
         with self._lock:
+            entry = self._scheduled_timers.get((account, cid))
+            if generation and (entry is None or entry[0] != generation):
+                return
             pending = self._pending_cleanup.get(cid)
             if not pending or pending.delete_at != delete_at:
                 return
@@ -538,9 +551,17 @@ class RemoteChatCleanupManager:
         async def renew() -> None:
             while True:
                 await asyncio.sleep(60)
-                if self._account_key_provider() != account:
+                current_account = self._account_key_provider()
+                if current_account != account:
+                    logger.warning(
+                        "Cleanup lease renewal stopped due to account mismatch cid=%s expected=%s actual=%s",
+                        cid,
+                        account,
+                        current_account,
+                    )
                     return
                 if not self._store.renew(account, cid, token):
+                    logger.warning("Cleanup lease renewal declined for cid=%s", cid)
                     return
 
         renew_task = asyncio.create_task(renew())

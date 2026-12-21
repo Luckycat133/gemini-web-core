@@ -34,7 +34,7 @@ class CleanupStore:
 
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path) if path is not None else default_cleanup_db_path()
-        self._initialized_paths: set[Path] = set()
+        self._initialized_paths: dict[Path, tuple[int, int]] = {}
 
     @staticmethod
     def _scoped_rows(db: sqlite3.Connection, account: str, cid: str | None = None) -> list[sqlite3.Row]:
@@ -99,13 +99,16 @@ class CleanupStore:
                     ).fetchone()
                     is not None
                 )
-                if resolved_path not in self._initialized_paths or not table_exists:
+                st = os.stat(resolved_path)
+                stat_sig = (st.st_dev, st.st_ino)
+                if self._initialized_paths.get(resolved_path) != stat_sig or not table_exists:
                     db.execute("""CREATE TABLE IF NOT EXISTS cleanup (
                         account_key TEXT NOT NULL, chat_id TEXT NOT NULL, state TEXT NOT NULL,
                         delete_at REAL NOT NULL, source TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
                         diagnostic_id TEXT, lease_token TEXT, lease_until REAL,
                         PRIMARY KEY (account_key, chat_id))""")
-                    self._initialized_paths.add(resolved_path)
+                    st = os.stat(resolved_path)
+                    self._initialized_paths[resolved_path] = (st.st_dev, st.st_ino)
                 with db:
                     yield db
             finally:

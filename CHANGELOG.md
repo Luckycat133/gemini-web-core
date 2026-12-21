@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Add generation-token isolation for delayed cleanup timers, lease-renewal mismatch/decline logging, and `(st_dev, st_ino)` cache validation for `CleanupStore._connect()`.
 - Sync CI `mypy` target list with `AGENTS.md` (`operation_store.py`, `rpc_parsers_chat.py`, `web_task_approvals.py`) and harden `_mac_app_ax_lock()` stale loop pruning.
 - Harden browser cookie refresh rollback, proxy probe cache concurrency/eviction, and `README.md` / `README.zh-CN.md` / `CHANGELOG.md` / CI parity.
 - Harden `browser_session_cache.py` (`0o700` dirs, symlink rejection, `0o600` temp files via `os.fchmod`) and `web_task_approval_actions.py` / `web_task_approvals.py` locking, dynamic hook lookups, and telemetry synchronization (`8a8f590`, `68c5e06`, `b6050a3`, `b7db772`, `cdbd75a`, `fe02ad6`, `87176e6`, `f6abb25`).
