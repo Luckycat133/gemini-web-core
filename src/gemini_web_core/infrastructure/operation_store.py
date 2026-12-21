@@ -822,6 +822,59 @@ class OperationStore:
             if cursor.rowcount != 1:
                 raise LookupError("operation not found")
 
+    def observe_task_deletion(self, chat_id: str) -> None:
+        """Reconcile local Task ownership and cleanup state after verified deletion."""
+        if not chat_id:
+            return
+        account = current_account_key()
+        if not account:
+            return
+        scope = _account_parameters(account)
+        now = self.clock()
+        with self._connect() as db:
+            db.execute(
+                f"DELETE FROM task_schedule_guards WHERE account_key IN ({','.join('?' for _ in scope)}) AND chat_id=?",
+                (*scope, chat_id),
+            )
+            rows = db.execute(
+                f"""SELECT operation_id, operation, state, phase, retain_chat, cleanup_state
+                   FROM operations
+                   WHERE upstream_chat_id=? AND account_key IN ({','.join('?' for _ in scope)})""",
+                (chat_id, *scope),
+            ).fetchall()
+            for row in rows:
+                op_id = row["operation_id"]
+                operation = row["operation"]
+                retain_chat = bool(row["retain_chat"])
+                if operation == "gemini_run_task":
+                    has_artifact = (
+                        db.execute(
+                            "SELECT 1 FROM operation_artifacts WHERE operation_id=? LIMIT 1",
+                            (op_id,),
+                        ).fetchone()
+                        is not None
+                    )
+                    if retain_chat and has_artifact:
+                        db.execute(
+                            """UPDATE operations
+                               SET state='completed', phase='task_answer_saved',
+                                   cleanup_state='completed', cleanup_protected=0,
+                                   worker_token=NULL, worker_pid=NULL, heartbeat_at=NULL,
+                                   updated_at=?
+                               WHERE operation_id=?""",
+                            (now, op_id),
+                        )
+                    else:
+                        db.execute(
+                            """UPDATE operations
+                               SET state='unavailable', phase='task_deleted',
+                                   cleanup_state='completed', cleanup_protected=0,
+                                   worker_token=NULL, worker_pid=NULL, heartbeat_at=NULL,
+                                   updated_at=?
+                               WHERE operation_id=?""",
+                            (now, op_id),
+                        )
+
     def update_cleanup(self, operation_id: str, state: str) -> None:
         with self._connect() as db:
             cursor = db.execute(

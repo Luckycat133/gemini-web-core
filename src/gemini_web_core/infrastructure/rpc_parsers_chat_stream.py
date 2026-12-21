@@ -433,7 +433,11 @@ def parse_workflow_turn(
     input_required = (
         complete
         and isinstance(text, str)
-        and "[googleusercontent.com/action_card_content/](https://googleusercontent.com/action_card_content/)" in text
+        and (
+            "[[googleusercontent.com/action_card](https://googleusercontent.com/action_card)_googleusercontent.com/action_card_content/](https://googleusercontent.com/action_card_content/)" in text
+            or "http://googleusercontent.com/action_card_content/" in text
+            or "https://googleusercontent.com/action_card_content/" in text
+        )
     )
     confirmation: dict[str, Any] = {"input_options": []}
     clarification = native_clarification_card(candidate) if isinstance(candidate, list) else None
