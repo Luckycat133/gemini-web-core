@@ -747,9 +747,76 @@ class ThinkingLevelGeminiClient(GeminiClient):
         return result
 
     async def init(self, *args: Any, **kwargs: Any) -> None:
+        from contextlib import suppress
+        from .browser_session_cache import clear_bootstrap_cache, load_bootstrap_cache, save_bootstrap_cache
+
+        use_bootstrap_cache = bool(kwargs.pop("use_bootstrap_cache", True))
+        fresh_env = os.environ.get("GEMINI_API_FRESH_INIT", "").strip().lower() in {"1", "true", "yes"}
+        auto_refresh = bool(kwargs.get("auto_refresh", True))
+        already_used_cache = bool(getattr(self, "_bootstrap_cache_used", False))
+        if (
+            use_bootstrap_cache
+            and not fresh_env
+            and not auto_refresh
+            and not already_used_cache
+            and not getattr(self, "_running", False)
+        ):
+            cached = load_bootstrap_cache(getattr(self, "cookies", {}) or {})
+            if cached is not None:
+                import random
+                import uuid
+                from curl_cffi.requests import AsyncSession
+                from gemini_webapi.constants import BROWSER_TYPE, DEFAULT_LANGUAGE, DEFAULT_PUSH_ID
+
+                timeout = float(kwargs.get("timeout", 450))
+                impersonate = kwargs.get("impersonate", BROWSER_TYPE)
+                self.verbose = bool(kwargs.get("verbose", False))
+                self.watchdog_timeout = float(kwargs.get("watchdog_timeout", 120))
+                self.impersonate = impersonate
+                self.client = AsyncSession(
+                    cookies=self.cookies,
+                    proxy=self.proxy,
+                    timeout=timeout,
+                    impersonate=impersonate,
+                    verify=self.kwargs.get("verify", True),
+                )
+                self._cookie_source = "bootstrap_cache"
+                self.access_token = cached["access_token"]
+                self.build_label = cached["build_label"]
+                self.session_id = cached["session_id"]
+                self.language = cached.get("language") or DEFAULT_LANGUAGE
+                self.push_id = cached.get("push_id") or DEFAULT_PUSH_ID
+                self._abuse_status = dict(cached["abuse_status"])
+                self._running = True
+                self._sessionid = str(uuid.uuid4()).upper()
+                self._reqid = random.randint(10000, 99999)
+                self.timeout = timeout
+                self.auto_close = bool(kwargs.get("auto_close", False))
+                self.close_delay = float(kwargs.get("close_delay", 450))
+                self.auto_refresh = False
+                self.refresh_interval = float(kwargs.get("refresh_interval", 600))
+                self._bootstrap_cache_used = True
+                self._install_thinking_transport()
+                logger.info("Reused warm bootstrap session cache (skipped redundant homepage/bootstrap RPCs).")
+                return
+
         await super().init(*args, **kwargs)
         self._install_thinking_transport()
-        from contextlib import suppress
+        abuse = getattr(self, "_abuse_status", None)
+        if isinstance(abuse, dict) and abuse.get("is_clean") is True:
+            with suppress(Exception):
+                save_bootstrap_cache(
+                    getattr(self, "cookies", {}) or {},
+                    access_token=str(getattr(self, "access_token", "") or ""),
+                    build_label=str(getattr(self, "build_label", "") or ""),
+                    session_id=str(getattr(self, "session_id", "") or ""),
+                    language=str(getattr(self, "language", "") or "zh-CN"),
+                    push_id=str(getattr(self, "push_id", "") or ""),
+                    abuse_status=abuse,
+                )
+        elif isinstance(abuse, dict) and abuse.get("is_clean") is False:
+            with suppress(Exception):
+                clear_bootstrap_cache()
         from .services.resilience import persist_client_quota_snapshot
 
         with suppress(Exception):

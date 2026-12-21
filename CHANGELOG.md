@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.26 (2026-12-21)
+
+- **Short-TTL Cold-Start Bootstrap Cache (`browser_session_cache.py`, `thinking_client.py`, `client_manager.py`):**
+  - Cache verified clean-account bootstrap tokens (`access_token`, `build_label`, `session_id`, `language`, `push_id`, `abuse_status`) atomically (`0600`, 10-minute default TTL, keyed by auth-cookie SHA-256 fingerprint) so short-lived CLI/MCP cold starts skip redundant homepage HTML and 8 bootstrap RPC fetches.
+  - Automatically bypass and clear bootstrap cache on auth recovery (`restore_auth=True`), `GEMINI_API_FRESH_INIT=1`, `auto_refresh=True`, cookie/account changes, or any non-clean `abuse_status`.
+- **Account Abuse Status Inspection (`client_manager.py`):**
+  - Expose `extract_client_abuse_status(client)` and `ClientManager.abuse_status_snapshot()` so downstream gateways can immediately circuit-break when Google reports a non-clean account status.
+
 ## 0.1.25 (2026-12-20)
 
 - **Persistent HTTP/2 + TLS Connection Pool for `/v1/processSession` (`process_session_http_pool.py`, `process_session_transport.py`):**

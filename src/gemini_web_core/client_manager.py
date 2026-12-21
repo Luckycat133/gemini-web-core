@@ -193,6 +193,20 @@ def _explicitly_unauthenticated(client: Any) -> bool:
     return bool(getattr(client, "account_status", None) == AccountStatus.UNAUTHENTICATED)
 
 
+def extract_client_abuse_status(client: Any) -> dict[str, Any]:
+    """Return normalized Gemini Web account abuse status observed on the client."""
+    raw = getattr(client, "_abuse_status", None) if client is not None else None
+    if not isinstance(raw, dict):
+        return {"checked": False, "is_clean": None, "status_code": None, "signal": None}
+    is_clean = raw.get("is_clean")
+    return {
+        "checked": True,
+        "is_clean": bool(is_clean) if isinstance(is_clean, bool) else None,
+        "status_code": raw.get("status_code"),
+        "signal": raw.get("signal"),
+    }
+
+
 class ClientManager:
     """Gemini 客户端管理器 - 线程和异步任务安全的客户端生命周期管理"""
 
@@ -261,6 +275,12 @@ class ClientManager:
         if self.browser_auth_reason:
             return {"auth_status": "expired", "auth_reason": self.browser_auth_reason}
         return {"auth_status": "uninitialized", "auth_reason": None}
+
+    def abuse_status_snapshot(self) -> dict[str, Any]:
+        """Return the latest observed Gemini Web account abuse status without network I/O."""
+        with self._lock:
+            client = self._client
+        return extract_client_abuse_status(client)
 
     def _remember_rate_limit(self) -> None:
         self.browser_auth_reason = "BROWSER_COOKIE_RATE_LIMITED"
@@ -598,6 +618,9 @@ class ClientManager:
             else:
                 auto_refresh_enabled = raw_auto_refresh.lower() == "true"
 
+            if restore_auth:
+                from .browser_session_cache import clear_bootstrap_cache
+                clear_bootstrap_cache()
             init_options = dict(timeout=30, verbose=False, auto_close=False,
                                 auto_refresh=auto_refresh_enabled)
             auth_reason = "GEMINI_SESSION_REJECTED" if restore_auth else None
@@ -665,6 +688,15 @@ class ClientManager:
             self._browser_retry_at = 0.0
             self._rejected_stale_cache_sig = None
             self._loaded_cache_stat = _verified_browser_session_cache_stat()
+            abuse = extract_client_abuse_status(active_client)
+            if abuse.get("checked") and abuse.get("is_clean") is False:
+                from .browser_session_cache import clear_bootstrap_cache
+                clear_bootstrap_cache()
+                logger.error(
+                    "⚠️ Gemini account abuse flag detected during init: status_code=%s signal=%s",
+                    abuse.get("status_code"),
+                    abuse.get("signal"),
+                )
             logger.info("✅ GeminiClient 初始化完成！")
             return active_client
         except ClientAuthenticationRequired as error:
