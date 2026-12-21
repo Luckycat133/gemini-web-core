@@ -275,7 +275,14 @@ class WebTaskApprovalWatcher:
             if action is None
             else (owner_or_identity, identity_or_action, action)
         )
-        normalized_owner = owner or getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "current_account_key", current_account_key)()
+        normalized_owner = (
+            owner
+            or getattr(
+                sys.modules.get("gemini_web_core.services.web_task_approvals"),
+                "current_account_key",
+                current_account_key,
+            )()
+        )
         task_key = (normalized_owner, identity)  # type: ignore[arg-type]
         with self._mac_lock:
             existing = self._inflight_mac_cards.get(task_key)
@@ -517,7 +524,11 @@ class WebTaskApprovalWatcher:
 
         parents_scanned = len(parent_targets)
         facade = sys.modules.get("gemini_web_core.services.web_task_approvals")
-        turns_fn = getattr(facade, "fetch_recent_task_turns", fetch_recent_task_turns) if facade is not None else fetch_recent_task_turns
+        turns_fn = (
+            getattr(facade, "fetch_recent_task_turns", fetch_recent_task_turns)
+            if facade is not None
+            else fetch_recent_task_turns
+        )
         fetched_parent_turns: list[tuple[str, int, list[dict[str, Any]]]] = []
         if len(parent_targets) == 1:
             parent_cid, status = parent_targets[0]

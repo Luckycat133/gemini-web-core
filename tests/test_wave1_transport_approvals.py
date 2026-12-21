@@ -84,7 +84,7 @@ def test_monkeypatch_safety_web_task_approvals(monkeypatch: pytest.MonkeyPatch) 
     called: list[str] = []
 
     monkeypatch.setattr(wta, "current_account_key", lambda: "owner")
-    monkeypatch.setattr(wta, "web_task_approvals_enabled", lambda: (called.append("enabled") or False))
+    monkeypatch.setattr(wta, "web_task_approvals_enabled", lambda: called.append("enabled") or False)
     monkeypatch.setattr(wta, "_card_option", lambda _c: {"input_option_id": "opt1", "prompt": "Allow"})
     monkeypatch.setattr(wta, "fetch_task_progress_turn", lambda *_a, **_kw: asyncio.sleep(0, result=None))
     card = wtac.PendingWebTaskCard(

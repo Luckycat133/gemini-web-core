@@ -323,7 +323,7 @@ def test_cleanup_due_chats_with_explicit_client_skips_resolution():
     """显式传入 client → 跳过 client_initializer / client_provider 解析。"""
     init_calls = []
     manager = RemoteChatCleanupManager(
-        client_provider=lambda: (_async_delete_client() if init_calls.append("provider") else None)
+        client_provider=lambda: _async_delete_client() if init_calls.append("provider") else None
     )
     _register_due(manager, "c_x")
     explicit_client = _async_delete_client()

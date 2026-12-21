@@ -511,8 +511,10 @@ _TEXT_CLASSIFICATION_RULES: tuple[_TextRule, ...] = (
     ),
     (
         (
-            lambda code, text: code in {"AUTH_REQUIRED", "UNAUTHORIZED"}
-            or _contains_any(text, "authentication required", "not authenticated")
+            lambda code, text: (
+                code in {"AUTH_REQUIRED", "UNAUTHORIZED"}
+                or _contains_any(text, "authentication required", "not authenticated")
+            )
         ),
         (
             DomainErrorCode.AUTH_REQUIRED,
@@ -584,8 +586,10 @@ _TEXT_CLASSIFICATION_RULES: tuple[_TextRule, ...] = (
     ),
     (
         (
-            lambda code, text: code == "UPSTREAM_CHANGED"
-            or _contains_any(text, "upstream response changed", "response shape changed", "parse drift")
+            lambda code, text: (
+                code == "UPSTREAM_CHANGED"
+                or _contains_any(text, "upstream response changed", "response shape changed", "parse drift")
+            )
         ),
         (
             DomainErrorCode.UPSTREAM_CHANGED,

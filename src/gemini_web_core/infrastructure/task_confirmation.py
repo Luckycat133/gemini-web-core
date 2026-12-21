@@ -178,7 +178,7 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
         matches = [entry for entry in non_deny if entry[2] in priority_group]
         if matches:
             # Prefer slot 7 (one-time / secondary confirm) over slot 6 if both match the same tier.
-            matches.sort(key=lambda entry: (0 if (entry[1].get("action_path") or [9])[0] == 7 else 1))
+            matches.sort(key=lambda entry: 0 if (entry[1].get("action_path") or [9])[0] == 7 else 1)
             chosen = matches[0][0]
             return {"input_option_id": chosen["input_option_id"], "prompt": chosen["prompt"]}
 
