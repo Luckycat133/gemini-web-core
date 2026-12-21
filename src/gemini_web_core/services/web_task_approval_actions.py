@@ -103,14 +103,14 @@ def _mac_app_ax_lock() -> asyncio.Lock:
     loop_id = id(loop)
     lock = _MAC_APP_AX_LOCKS.get(loop_id)
     existing_loop = getattr(lock, "_loop", None) if lock is not None else None
+    stale = [
+        k
+        for k, existing in _MAC_APP_AX_LOCKS.items()
+        if getattr(existing, "_loop", None) is not None and existing._loop.is_closed()
+    ]
+    for k in stale:
+        _MAC_APP_AX_LOCKS.pop(k, None)
     if lock is None or (existing_loop is not None and (existing_loop is not loop or existing_loop.is_closed())):
-        stale = [
-            k
-            for k, existing in _MAC_APP_AX_LOCKS.items()
-            if getattr(existing, "_loop", None) is not None and existing._loop.is_closed()
-        ]
-        for k in stale:
-            _MAC_APP_AX_LOCKS.pop(k, None)
         lock = asyncio.Lock()
         _MAC_APP_AX_LOCKS[loop_id] = lock
     return lock
@@ -188,7 +188,7 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
     if not binary:
         return None
     proc = await asyncio.create_subprocess_exec(
-        binary,
+        str(binary),
         "call",
         tool,
         json.dumps(payload, ensure_ascii=False),
