@@ -37,9 +37,6 @@ from .operation_schema import (
 # Legacy workers could clear the bit after exhausting read-back. An owned Web
 # conversation still needs protection until there is durable outcome evidence.
 
-
-
-
 from .secure_fs import open_sqlite_regular_nofollow
 from .operation_store_queries import (
     query_cleanup_repair_candidates,
@@ -88,7 +85,8 @@ class OperationStore:
         if not _TABLES.issubset(tables):
             # Repair missing auxiliary tables before serving a read.
             return False
-        if {row[1] for row in connection.execute("PRAGMA table_info(operations)")} != _COLUMNS:
+        cols = {row[1] for row in connection.execute("PRAGMA table_info(operations)")}
+        if not _COLUMNS.issubset(cols):
             raise RuntimeError("operation database schema is incompatible")
         return True
 
@@ -119,29 +117,41 @@ class OperationStore:
             )"""
         )
         columns = {row[1] for row in connection.execute("PRAGMA table_info(operations)")}
-        if version < 2 and columns == _V1_COLUMNS:
-            connection.execute("ALTER TABLE operations ADD COLUMN retain_chat INTEGER NOT NULL DEFAULT 1")
-            connection.execute("ALTER TABLE operations ADD COLUMN delete_after_seconds INTEGER")
-            connection.execute("ALTER TABLE operations ADD COLUMN cleanup_state TEXT NOT NULL DEFAULT 'not_scheduled'")
-            columns = _V2_COLUMNS
-        if version < 3 and columns == _V2_COLUMNS:
+        if version < 2 and _V1_COLUMNS.issubset(columns):
+            for col, ddl in (
+                ("retain_chat", "INTEGER NOT NULL DEFAULT 1"),
+                ("delete_after_seconds", "INTEGER"),
+                ("cleanup_state", "TEXT NOT NULL DEFAULT 'not_scheduled'"),
+            ):
+                if col not in columns:
+                    connection.execute(f"ALTER TABLE operations ADD COLUMN {col} {ddl}")
+                    columns.add(col)
+        if version < 3 and _V2_COLUMNS.issubset(columns) and "cleanup_protected" not in columns:
             connection.execute("ALTER TABLE operations ADD COLUMN cleanup_protected INTEGER NOT NULL DEFAULT 1")
-            columns = _V3_COLUMNS
-        if version < 4 and columns == _V3_COLUMNS:
-            connection.execute("ALTER TABLE operations ADD COLUMN requested_model TEXT")
-            connection.execute("ALTER TABLE operations ADD COLUMN thinking_level TEXT")
-            columns = _V4_COLUMNS
-        if version < 5 and columns == _V4_COLUMNS:
+            columns.add("cleanup_protected")
+        if version < 4 and _V3_COLUMNS.issubset(columns):
+            for col, ddl in (("requested_model", "TEXT"), ("thinking_level", "TEXT")):
+                if col not in columns:
+                    connection.execute(f"ALTER TABLE operations ADD COLUMN {col} {ddl}")
+                    columns.add(col)
+        if version < 5 and _V4_COLUMNS.issubset(columns):
             for column in sorted(_MEDIA_COLUMNS):
-                sql_type = "INTEGER" if column == "worker_pid" else "REAL" if column == "heartbeat_at" else "TEXT"
-                connection.execute(f"ALTER TABLE operations ADD COLUMN {column} {sql_type}")
-            columns = _V5_COLUMNS
-        if version < 6 and columns == _V5_COLUMNS:
-            connection.execute("ALTER TABLE operations ADD COLUMN account_key TEXT")
-            connection.execute("ALTER TABLE operations ADD COLUMN account_binding_pending INTEGER NOT NULL DEFAULT 0")
-            columns = _COLUMNS
-        if columns != _COLUMNS:
+                if column not in columns:
+                    sql_type = "INTEGER" if column == "worker_pid" else "REAL" if column == "heartbeat_at" else "TEXT"
+                    connection.execute(f"ALTER TABLE operations ADD COLUMN {column} {sql_type}")
+                    columns.add(column)
+        if version < 6 and _V5_COLUMNS.issubset(columns):
+            for col, ddl in (
+                ("account_key", "TEXT"),
+                ("account_binding_pending", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col not in columns:
+                    connection.execute(f"ALTER TABLE operations ADD COLUMN {col} {ddl}")
+                    columns.add(col)
+        missing = _COLUMNS - columns
+        if missing:
             raise RuntimeError("operation database schema is incompatible")
+        # Allow additive future columns while rejecting schemas missing required contracts.
         if version < SCHEMA_VERSION:
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.execute(
@@ -265,7 +275,8 @@ class OperationStore:
                 if saved.rowcount != 1:
                     raise PermissionError("source image operation is unavailable")
             row = self._select_operation(db, operation_id)
-            assert row is not None
+            if row is None:
+                raise RuntimeError("operation record missing after claim")
             return _record_from_row(row), created
 
     @staticmethod

@@ -95,10 +95,13 @@ def _auth_refresh_state(manager: Any) -> _AuthRefreshState | None:
     loop = asyncio.get_running_loop()
     with _AUTH_REFRESH_STATE_LOCK:
         state = _AUTH_REFRESH_STATE
+        if state is not None and (state.loop.is_closed() or (state.manager is None and not state.lock.locked())):
+            state = None
+            _AUTH_REFRESH_STATE = None
         if state is None or state.manager is not manager or state.loop is not loop:
             # Never start a second refresh against the process-wide credentials
             # while another event loop still owns a refresh transaction.
-            if state is not None and state.lock.locked():
+            if state is not None and state.lock.locked() and not state.loop.is_closed():
                 return None
             state = _AuthRefreshState(manager=manager, loop=loop, lock=asyncio.Lock())
             _AUTH_REFRESH_STATE = state
@@ -187,18 +190,21 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
     ) or not owner_current():
         return False
     previous_psid = os.environ.get("GEMINI_PSID")
+    previous_psid_present = "GEMINI_PSID" in os.environ
     previous_psidts = os.environ.get("GEMINI_PSIDTS")
+    previous_psidts_present = "GEMINI_PSIDTS" in os.environ
     os.environ["GEMINI_PSID"] = bound_psid
     if cookies.get("__Secure-1PSIDTS"):
         os.environ["GEMINI_PSIDTS"] = cookies["__Secure-1PSIDTS"]
     else:
         os.environ.pop("GEMINI_PSIDTS", None)
     if not owner_current():
-        if previous_psid is None:
+        # Restore both GEMINI_PSID and GEMINI_PSIDTS together before returning.
+        if not previous_psid_present or previous_psid is None:
             os.environ.pop("GEMINI_PSID", None)
         else:
             os.environ["GEMINI_PSID"] = previous_psid
-        if previous_psidts is None:
+        if not previous_psidts_present or previous_psidts is None:
             os.environ.pop("GEMINI_PSIDTS", None)
         else:
             os.environ["GEMINI_PSIDTS"] = previous_psidts
@@ -353,7 +359,6 @@ def parse_retry_after_seconds(raw: object, *, now: float) -> int | None:
                 retry_at = retry_at.replace(tzinfo=timezone.utc)
             seconds = math.ceil(retry_at.timestamp() - now)
         if seconds > 0:
-            _format_local_iso(now + seconds)
             return seconds
     except (ValueError, TypeError, OverflowError, OSError):
         pass

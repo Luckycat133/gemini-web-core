@@ -111,7 +111,7 @@ def open_sqlite_regular_nofollow(path: Path, *, timeout: float = 10.0) -> Iterat
     parent = path.parent
     if not ensure_private_dir(parent, mode=0o700):
         raise OSError(f"Refusing unsafe directory: {parent.name}")
-    if reject_symlink(path):
+    if reject_symlink(path) or has_symlink_ancestor(parent):
         raise OSError(f"Refusing symlink target: {path.name}")
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
@@ -125,6 +125,18 @@ def open_sqlite_regular_nofollow(path: Path, *, timeout: float = 10.0) -> Iterat
             raise OSError(f"Refusing symlink target: {path.name}")
         conn = sqlite3.connect(path, timeout=timeout)
         try:
+            conn_st = os.fstat(fd)
+            disk_st = os.lstat(path)
+            if (
+                not stat.S_ISREG(disk_st.st_mode)
+                or disk_st.st_ino != st.st_ino
+                or disk_st.st_dev != st.st_dev
+                or conn_st.st_ino != st.st_ino
+                or conn_st.st_dev != st.st_dev
+            ):
+                raise OSError(f"Backing file replaced during open: {path.name}")
+            if reject_symlink(path) or has_symlink_ancestor(parent):
+                raise OSError(f"Refusing symlink target: {path.name}")
             yield conn
         finally:
             conn.close()

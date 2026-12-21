@@ -28,6 +28,7 @@ from .web_task_approval_actions import (
     _MAC_MAX_UNVERIFIED_RETRIES as _MAC_MAX_UNVERIFIED_RETRIES,
     _MAC_NEEDS_ATTENTION_RE as _MAC_NEEDS_ATTENTION_RE,
     _MAC_RETRY_COOLDOWN_SECONDS as _MAC_RETRY_COOLDOWN_SECONDS,
+    _MAC_STATE_LOCK as _MAC_STATE_LOCK,
     _MAC_UNVERIFIED_RETRIES as _MAC_UNVERIFIED_RETRIES,
     _approve_google_tasks_delete as _approve_google_tasks_delete,
     _approve_mac_gemini_app_card as _approve_mac_gemini_app_card,
@@ -211,7 +212,7 @@ class WebTaskApprovalWatcher:
         self._scanned_completed_cids: set[str] = set()
         self._background_mac_approvals = background_mac_approvals
         self._mac_lock = threading.Lock()
-        self._inflight_mac_cards: dict[tuple[str, str, str], asyncio.Task[bool]] = {}
+        self._inflight_mac_cards: dict[tuple[str, tuple[str, str, str]], asyncio.Task[bool]] = {}
         self._mac_ui_retry_after: dict[str, float] = {}
 
     def has_inflight_mac_approvals(self) -> bool:
@@ -222,6 +223,7 @@ class WebTaskApprovalWatcher:
         with self._mac_lock:
             tasks = list(self._inflight_mac_cards.values())
             self._inflight_mac_cards.clear()
+            self._mac_ui_retry_after.clear()
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -232,23 +234,24 @@ class WebTaskApprovalWatcher:
         identity = (card.chat_id, card.response_id, card.candidate_id)
         parent = sys.modules.get("gemini_web_core.services.web_task_approvals")
         mac_fn = getattr(parent, "_approve_mac_gemini_app_card", _approve_mac_gemini_app_card) if parent is not None else _approve_mac_gemini_app_card
-        return self._schedule_mac_action(identity, lambda: getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "_approve_mac_gemini_app_card", mac_fn)(client, store, owner, card))
+        return self._schedule_mac_action(owner, identity, lambda: getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "_approve_mac_gemini_app_card", mac_fn)(client, store, owner, card))
 
     def _schedule_mac_action(
-        self, identity: tuple[str, str, str], action: Callable[[], Coroutine[Any, Any, bool]],
+        self, owner_or_identity: str | tuple[str, str, str], identity_or_action: tuple[str, str, str] | Callable[[], Coroutine[Any, Any, bool]], action: Callable[[], Coroutine[Any, Any, bool]] | None = None,
     ) -> str:
+        owner, identity, action_fn = ("", owner_or_identity, identity_or_action) if action is None else (owner_or_identity, identity_or_action, action)
+        task_key = (owner, identity)  # type: ignore[arg-type]
         with self._mac_lock:
-            existing = self._inflight_mac_cards.get(identity)
+            existing = self._inflight_mac_cards.get(task_key)
             if existing is not None and not existing.done():
                 return "skipped"
-
-            task = asyncio.create_task(action())
-            self._inflight_mac_cards[identity] = task
+            task = asyncio.create_task(action_fn())  # type: ignore[operator]
+            self._inflight_mac_cards[task_key] = task
 
         def _cleanup(done: asyncio.Task[bool]) -> None:
             with self._mac_lock:
-                if self._inflight_mac_cards.get(identity) is done:
-                    self._inflight_mac_cards.pop(identity, None)
+                if self._inflight_mac_cards.get(task_key) is done:
+                    self._inflight_mac_cards.pop(task_key, None)
             if done.cancelled():
                 return
             exc = done.exception()
@@ -296,7 +299,7 @@ class WebTaskApprovalWatcher:
                     and time.monotonic() >= self._mac_ui_retry_after.get(chat_id, 0)):
                 if self._background_mac_approvals:
                     return self._schedule_mac_action(
-                        (chat_id, "ui", "ui"), lambda: self._approve_unparsed_mac_task(client, owner, chat_id),
+                        owner, (chat_id, "ui", "ui"), lambda: self._approve_unparsed_mac_task(client, owner, chat_id),
                     )
                 approved = await self._approve_unparsed_mac_task(client, owner, chat_id)
                 return "approved" if approved else "skipped"
@@ -390,6 +393,9 @@ class WebTaskApprovalWatcher:
             self.last_scan_summary = {"enabled": False, "approved": [], "subagents_discovered": [], "errors": []}
             return
         if owner != self.owner:
+            self.cancel_inflight_mac_approvals()
+            with _MAC_STATE_LOCK:
+                _MAC_UNVERIFIED_RETRIES.clear()
             self.owner, self.page_token = owner, None
             self._scanned_completed_cids.clear()
         # Always scan Page 1 (most recently updated / active Tasks) first so active cards
@@ -775,25 +781,14 @@ async def watch_web_task_approvals() -> None:
       await connection.close()
 
 from .web_task_approval_cards import (  # noqa: F401, E402
-    TaskPendingApproval as TaskPendingApproval,
-    dataclass as dataclass,
-    model_policy_family as model_policy_family,
-    native_clarification_card as native_clarification_card,
-    native_confirmation_card as native_confirmation_card,
-    one_time_browser_option as one_time_browser_option,
-    parse_app_setup_card as parse_app_setup_card,
-    parse_confirmation_replies as parse_confirmation_replies,
-    quote as quote,
-    select_auto_approve_option as select_auto_approve_option,
-    suppress as suppress,
+    TaskPendingApproval as TaskPendingApproval, dataclass as dataclass, model_policy_family as model_policy_family,
+    native_clarification_card as native_clarification_card, native_confirmation_card as native_confirmation_card,
+    one_time_browser_option as one_time_browser_option, parse_app_setup_card as parse_app_setup_card,
+    parse_confirmation_replies as parse_confirmation_replies, quote as quote,
+    select_auto_approve_option as select_auto_approve_option, suppress as suppress,
 )
-
 from .web_task_approval_actions import (  # noqa: F401, E402
-    Awaitable as Awaitable,
-    Path as Path,
-    files as files,
-    mac as mac,
-    native_macos_ax_available as native_macos_ax_available,
-    run_native_ax_tool as run_native_ax_tool,
+    Awaitable as Awaitable, Path as Path, files as files, mac as mac,
+    native_macos_ax_available as native_macos_ax_available, run_native_ax_tool as run_native_ax_tool,
     run_task_approval_browser as run_task_approval_browser,
 )

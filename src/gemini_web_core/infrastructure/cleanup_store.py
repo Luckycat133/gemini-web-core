@@ -166,9 +166,10 @@ class CleanupStore:
             if resolved is None:
                 return False
             account = resolved
+            now = time.time()
             updated = db.execute("""UPDATE cleanup SET state='completed',diagnostic_id=NULL,lease_token=NULL,lease_until=NULL
                 WHERE account_key=? AND chat_id=? AND state!='retained'
-                AND (lease_token IS NULL OR lease_until<=?)""", (account, cid, time.time()))
+                AND (lease_token IS NULL OR lease_until<=?)""", (account, cid, now))
             return updated.rowcount > 0
 
     def record_explicit_verified_absence(self, account: str, cid: str) -> bool:

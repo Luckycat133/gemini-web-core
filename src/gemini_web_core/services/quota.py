@@ -52,6 +52,10 @@ def _format_reset_times(reset_ts: Any) -> tuple[float | None, str | None, str | 
         return ts, None, None
 
 
+def _is_real_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _build_window_payload(
     *,
     remaining: Any,
@@ -64,8 +68,9 @@ def _build_window_payload(
     tot = int(total) if isinstance(total, int) and not isinstance(total, bool) and total > 0 else None
     used = (tot - rem) if (rem is not None and tot is not None) else None
     pct: float | None = None
-    if isinstance(usage_level, (int, float)) and not isinstance(usage_level, bool):
-        pct = round(float(usage_level) * 100, 1)
+    lvl = float(usage_level) if _is_real_number(usage_level) else None
+    if lvl is not None:
+        pct = round(lvl * 100, 1)
     elif rem is not None and tot is not None:
         pct = round(((tot - rem) / tot) * 100, 1)
     ts, local_iso, utc_str = _format_reset_times(reset_ts)
@@ -75,7 +80,7 @@ def _build_window_payload(
         "remaining_credits": rem,
         "total_credits": tot,
         "used_credits": used,
-        "usage_level": float(usage_level) if isinstance(usage_level, (int, float)) else None,
+        "usage_level": lvl,
         "usage_percentage": pct,
         "reset_timestamp": ts,
         "reset_at": local_iso,
