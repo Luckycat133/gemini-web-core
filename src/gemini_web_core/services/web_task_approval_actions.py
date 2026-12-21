@@ -101,15 +101,15 @@ async def _await_before_deadline(deadline: float | None, *args: Any, **kwargs: A
 def _mac_app_ax_lock() -> asyncio.Lock:
     loop = asyncio.get_running_loop()
     loop_id = id(loop)
-    lock = _MAC_APP_AX_LOCKS.get(loop_id)
-    existing_loop = getattr(lock, "_loop", None) if lock is not None else None
     stale = [
         k
         for k, existing in _MAC_APP_AX_LOCKS.items()
-        if getattr(existing, "_loop", None) is not None and existing._loop.is_closed()
+        if k != loop_id and (getattr(existing, "_loop", None) is not None and existing._loop.is_closed())
     ]
     for k in stale:
         _MAC_APP_AX_LOCKS.pop(k, None)
+    lock = _MAC_APP_AX_LOCKS.get(loop_id)
+    existing_loop = getattr(lock, "_loop", None) if lock is not None else None
     if lock is None or (existing_loop is not None and (existing_loop is not loop or existing_loop.is_closed())):
         lock = asyncio.Lock()
         _MAC_APP_AX_LOCKS[loop_id] = lock

@@ -116,13 +116,17 @@ class CleanupStore:
         override_retained: bool = False,
         reschedule_pending: bool = False,
         now: float | None = None,
-    ) -> None:
+    ) -> bool:
         current_time = time.time() if now is None else now
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid)
             if resolved is None:
-                logger.debug("CleanupStore.schedule skipped ambiguous/unresolved account=%s cid=%s", account, cid)
-                return
+                logger.warning(
+                    "CleanupStore.schedule rejected ambiguous/unresolved account=%s cid=%s",
+                    account,
+                    cid,
+                )
+                return False
             account = resolved
             if retain:
                 db.execute(
@@ -166,6 +170,7 @@ class CleanupStore:
                     AND cleanup.delete_at > excluded.delete_at""",
                     (account, cid, delete_at, source, current_time),
                 )
+            return True
 
     def get(self, account: str, cid: str) -> dict | None:
         with self._connect() as db:

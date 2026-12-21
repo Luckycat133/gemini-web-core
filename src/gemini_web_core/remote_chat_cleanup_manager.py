@@ -63,8 +63,9 @@ class RemoteChatCleanupManager:
         self._pending_cleanup: dict[str, CleanupTask] = {}
         self._cleanup_observations: dict[str, CleanupObservation] = {}
         self._completed_cleanup: dict[str, CleanupObservation] = {}
-        self._inflight_cleanup: dict[tuple[str, str], asyncio.Task[CleanupObservation]] = {}
+        self._inflight_cleanup: dict[tuple[Any, ...], asyncio.Task[CleanupObservation]] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._scheduled_timers: dict[tuple[str, str], asyncio.Task[Any]] = {}
         self._lock = threading.Lock()
         self._default_retention = default_retention_seconds
         self._client_provider = client_provider
@@ -79,6 +80,12 @@ class RemoteChatCleanupManager:
         )
         self._active_account: str | None = None
 
+    def _cancel_scheduled_timers_locked(self) -> None:
+        for timer in self._scheduled_timers.values():
+            if not timer.done():
+                timer.cancel()
+        self._scheduled_timers.clear()
+
     def _account(self) -> str | None:
         account = self._account_key_provider()
         with self._lock:
@@ -87,6 +94,7 @@ class RemoteChatCleanupManager:
                 self._cleanup_observations.clear()
                 self._completed_cleanup.clear()
                 self._inflight_cleanup.clear()
+                self._cancel_scheduled_timers_locked()
                 self._active_account = account
         return account
 
@@ -279,14 +287,29 @@ class RemoteChatCleanupManager:
         except RuntimeError:
             return observation
         task = loop.create_task(self._delete_after_delay(cid, delete_at, account=account))
+        timer_key = (account, cid)
         with self._lock:
+            old_timer = self._scheduled_timers.get(timer_key)
+            if old_timer is not None and old_timer is not task and not old_timer.done():
+                old_timer.cancel()
+            self._scheduled_timers[timer_key] = task
             self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
+
+        def _on_timer_done(done_task: asyncio.Task[Any]) -> None:
+            self._background_tasks.discard(done_task)
+            with self._lock:
+                if self._scheduled_timers.get(timer_key) is done_task:
+                    self._scheduled_timers.pop(timer_key, None)
+
+        task.add_done_callback(_on_timer_done)
         return observation
 
     async def _delete_after_delay(self, cid: str, delete_at: float, *, account: str | None = None) -> None:
         """延迟删除任务"""
-        await asyncio.sleep(max(0, delete_at - time.time()))
+        try:
+            await asyncio.sleep(max(0, delete_at - time.time()))
+        except asyncio.CancelledError:
+            return
 
         with self._lock:
             pending = self._pending_cleanup.get(cid)
@@ -346,8 +369,8 @@ class RemoteChatCleanupManager:
         inflight_key = (
             account,
             cid,
-            type(client) if client is not None else None,
-            type(client_initializer) if client_initializer is not None else None,
+            id(client) if client is not None else None,
+            id(client_initializer) if client_initializer is not None else None,
             force,
         )
         with self._lock:
@@ -517,6 +540,8 @@ class RemoteChatCleanupManager:
         async def renew() -> None:
             while True:
                 await asyncio.sleep(60)
+                if self._account_key_provider() != account:
+                    return
                 if not self._store.renew(account, cid, token):
                     return
 
