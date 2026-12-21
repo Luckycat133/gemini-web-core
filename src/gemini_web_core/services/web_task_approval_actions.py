@@ -475,6 +475,7 @@ async def _approve_mac_gemini_app_unparsed_task(client: Any, owner: str, chat_id
 
     ax_lock_fn = getattr(parent, "_mac_app_ax_lock", _mac_app_ax_lock)
     async with ax_lock_fn():
+        global _MAC_APP_AX_BUSY
         with _MAC_STATE_LOCK:
             if getattr(parent, "_MAC_APP_AX_BUSY", False) or _MAC_APP_AX_BUSY:
                 return False
@@ -718,6 +719,7 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
         return 0
     ax_lock = getattr(parent, "_mac_app_ax_lock", _mac_app_ax_lock)
     async with ax_lock():
+        global _MAC_APP_AX_BUSY
         with _MAC_STATE_LOCK:
             if getattr(parent, "_MAC_APP_AX_BUSY", False) or _MAC_APP_AX_BUSY:
                 return 0
