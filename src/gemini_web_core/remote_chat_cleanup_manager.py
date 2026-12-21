@@ -63,7 +63,8 @@ class RemoteChatCleanupManager:
         self._pending_cleanup: dict[str, CleanupTask] = {}
         self._cleanup_observations: dict[str, CleanupObservation] = {}
         self._completed_cleanup: dict[str, CleanupObservation] = {}
-        self._inflight_cleanup: dict[str, asyncio.Task[CleanupObservation]] = {}
+        self._inflight_cleanup: dict[tuple[str, str], asyncio.Task[CleanupObservation]] = {}
+        self._background_tasks: set[asyncio.Task[Any]] = set()
         self._lock = threading.Lock()
         self._default_retention = default_retention_seconds
         self._client_provider = client_provider
@@ -275,7 +276,10 @@ class RemoteChatCleanupManager:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return observation
-        loop.create_task(self._delete_after_delay(cid, delete_at, account=account))
+        task = loop.create_task(self._delete_after_delay(cid, delete_at, account=account))
+        with self._lock:
+            self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
         return observation
 
     async def _delete_after_delay(self, cid: str, delete_at: float, *, account: str | None = None) -> None:
@@ -337,8 +341,9 @@ class RemoteChatCleanupManager:
                 )
                 return CleanupObservation(state=state, upstream_chat_id=cid, idempotent=True)
 
+        inflight_key = (account, cid)
         with self._lock:
-            task = self._inflight_cleanup.get(cid)
+            task = self._inflight_cleanup.get(inflight_key)
             joined_existing = task is not None
             if task is None:
                 task = asyncio.create_task(
@@ -350,14 +355,14 @@ class RemoteChatCleanupManager:
                         force=force,
                     )
                 )
-                self._inflight_cleanup[cid] = task
+                self._inflight_cleanup[inflight_key] = task
 
         try:
             observation = await task
         finally:
             with self._lock:
-                if self._inflight_cleanup.get(cid) is task and task.done():
-                    self._inflight_cleanup.pop(cid, None)
+                if self._inflight_cleanup.get(inflight_key) is task and task.done():
+                    self._inflight_cleanup.pop(inflight_key, None)
 
         if joined_existing:
             if observation.state is CleanupState.COMPLETED:
@@ -566,8 +571,14 @@ class RemoteChatCleanupManager:
                 try:
                     with mutation_scope(owner=account, account_key_provider=self._account_key_provider):
                         await delete_task_metadata(client, cid)
-                except Exception:
-                    pass  # The native request may have been sent. Only read it back.
+                except (asyncio.CancelledError, KeyboardInterrupt):
+                    raise
+                except Exception as error:
+                    logger.debug(
+                        "delete_task_metadata failed before readback cid=%s error_type=%s",
+                        cid,
+                        type(error).__name__,
+                    )
                 if await self._task_is_present(client, account, cid):
                     raise RuntimeError("Cleanup Task goal is still present")
                 absent, _details = await observe_chat_absence(
