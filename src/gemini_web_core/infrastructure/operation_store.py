@@ -647,13 +647,23 @@ class OperationStore:
                 (operation_id, operation_id),
             )
 
-    def is_cleanup_protected(self, chat_id: str) -> bool:
+    def is_cleanup_protected(self, chat_id: str, account_key: str | None = None) -> bool:
         """Protect unresolved Web media and explicitly protected operations from automatic deletion."""
         from .task_schedule_store import TaskScheduleGuardStore
 
         if TaskScheduleGuardStore(self.path).protects(chat_id):
             return True
         with self._connect(read_only=True) as db:
+            if account_key:
+                return (
+                    db.execute(
+                        f"""SELECT 1 FROM operations WHERE upstream_chat_id=?
+                         AND account_key IN (?,?)
+                         AND (cleanup_protected=1 OR ({_UNVERIFIED_WEB_MEDIA})) LIMIT 1""",
+                        (chat_id, *_account_parameters(account_key), OMNI_VIDEO_API_BACKEND),
+                    ).fetchone()
+                    is not None
+                )
             return (
                 db.execute(
                     f"""SELECT 1 FROM operations WHERE upstream_chat_id=?

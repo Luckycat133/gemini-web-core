@@ -205,7 +205,7 @@ class CleanupStore:
                 return False
             account = resolved
             if retain:
-                db.execute(
+                cursor = db.execute(
                     """INSERT INTO cleanup (account_key,chat_id,state,delete_at,source)
                     VALUES (?,?,'retained',?,?) ON CONFLICT(account_key,chat_id) DO UPDATE SET
                     state='retained', lease_token=NULL, lease_until=NULL
@@ -213,6 +213,19 @@ class CleanupStore:
                     AND (cleanup.lease_token IS NULL OR cleanup.lease_until <= ?)""",
                     (account, cid, delete_at, source, current_time),
                 )
+                if cursor.rowcount == 0:
+                    existing = db.execute(
+                        "SELECT state, lease_until FROM cleanup WHERE account_key=? AND chat_id=?",
+                        (account, cid),
+                    ).fetchone()
+                    if existing is not None and existing["state"] != "completed":
+                        logger.warning(
+                            "CleanupStore.schedule retain skipped due to active lease account=%s cid=%s lease_until=%s",
+                            account,
+                            cid,
+                            existing["lease_until"],
+                        )
+                        return False
             elif override_retained and reschedule_pending:
                 db.execute(
                     """INSERT INTO cleanup

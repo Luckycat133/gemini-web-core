@@ -659,7 +659,7 @@ class RemoteChatCleanupManager:
                 except (asyncio.CancelledError, KeyboardInterrupt):
                     raise
                 except Exception as error:
-                    logger.debug(
+                    logger.warning(
                         "delete_task_metadata failed before readback cid=%s error_type=%s",
                         cid,
                         type(error).__name__,
