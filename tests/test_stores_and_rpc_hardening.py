@@ -152,3 +152,28 @@ def test_rejects_ancestor_symlink_on_stores_and_cookies(tmp_path: Path) -> None:
         CookieManager.write_cookies_file(link_dir / "cookies.json", {"__Secure-1PSID": "x"})
     with pytest.raises(OSError):
         CookieManager.load_cookies_file(link_dir / "cookies.json")
+
+
+def test_cleanup_store_invalidates_cache_on_inode_replace_and_rejects_bad_schema(tmp_path: Path) -> None:
+    db_path = tmp_path / "cleanup.sqlite3"
+    store = CleanupStore(db_path)
+    assert store.schedule("acct_a", "chat_1", 9999999999.0, "test", retain=True)
+    assert store.get("acct_a", "chat_1") is not None
+
+    # Replace file with a fresh SQLite DB (new inode) and verify schema is re-initialized.
+    db_path.unlink()
+    store2 = CleanupStore(db_path)
+    assert store2.get("acct_a", "chat_1") is None
+    assert store.get("acct_a", "chat_1") is None
+
+    # Corrupt schema (missing required columns) must raise OperationalError instead of silently succeeding.
+    import sqlite3
+
+    db_path.unlink()
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE cleanup (account_key TEXT NOT NULL)")
+    conn.commit()
+    conn.close()
+    store._initialized_paths.clear()
+    with pytest.raises(sqlite3.OperationalError):
+        store.get("acct_a", "chat_1")

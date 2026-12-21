@@ -336,7 +336,7 @@ class RemoteChatCleanupManager:
             if not pending or pending.delete_at != delete_at:
                 return
 
-        if account is not None and self._account_key_provider() != account:
+        if account is not None and not account_matches(self._account_key_provider(), account):
             return
         await self.delete_chat_result(cid, _expected_account=account)
 
@@ -390,8 +390,6 @@ class RemoteChatCleanupManager:
             account,
             cid,
             force,
-            id(client),
-            id(client_initializer),
         )
         with self._lock:
             task = self._inflight_cleanup.get(inflight_key)

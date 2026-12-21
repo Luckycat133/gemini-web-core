@@ -109,12 +109,18 @@ class CleanupStore:
                 schema_valid = expected_columns.issubset(columns)
                 st = os.stat(resolved_path)
                 stat_sig = (st.st_dev, st.st_ino)
-                if self._initialized_paths.get(resolved_path) != stat_sig or not schema_valid:
+                needs_init = self._initialized_paths.get(resolved_path) != stat_sig or not schema_valid
+                if needs_init:
                     db.execute("""CREATE TABLE IF NOT EXISTS cleanup (
                         account_key TEXT NOT NULL, chat_id TEXT NOT NULL, state TEXT NOT NULL,
                         delete_at REAL NOT NULL, source TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
                         diagnostic_id TEXT, lease_token TEXT, lease_until REAL,
                         PRIMARY KEY (account_key, chat_id))""")
+                    columns = {
+                        row["name"] for row in db.execute("PRAGMA table_info(cleanup)").fetchall()
+                    }
+                    if not expected_columns.issubset(columns):
+                        raise sqlite3.OperationalError("cleanup table schema mismatch")
                     st = os.stat(resolved_path)
                     self._initialized_paths[resolved_path] = (st.st_dev, st.st_ino)
                 with db:
