@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Harden browser cookie refresh rollback, proxy probe cache concurrency/eviction, and `README.md` / `README.zh-CN.md` / `AGENTS.md` / CI parity.
+- Harden browser cookie refresh rollback, proxy probe cache concurrency/eviction, and `README.md` / `README.zh-CN.md` / `CHANGELOG.md` / CI parity.
 - Harden `browser_session_cache.py` (`0o700` dirs, symlink rejection, `0o600` temp files via `os.fchmod`) and `web_task_approval_actions.py` / `web_task_approvals.py` locking, dynamic hook lookups, and telemetry synchronization (`8a8f590`, `68c5e06`, `b6050a3`, `b7db772`, `cdbd75a`, `fe02ad6`, `87176e6`, `f6abb25`).
 - Add `'refactor/*'` to CI push branches.
 

@@ -63,7 +63,12 @@ class CleanupStore:
 
     @classmethod
     def _resolve_account(
-        cls, db: sqlite3.Connection, account: str, cid: str, *, token: str | None = None,
+        cls,
+        db: sqlite3.Connection,
+        account: str,
+        cid: str,
+        *,
+        token: str | None = None,
     ) -> str | None:
         # Serialize resolving an existing alias and writing its exact row, so
         # concurrent new builds cannot create a second alias for the same chat.
@@ -98,7 +103,13 @@ class CleanupStore:
                 db.close()
 
     def schedule(
-        self, account: str, cid: str, delete_at: float, source: str, *, retain: bool,
+        self,
+        account: str,
+        cid: str,
+        delete_at: float,
+        source: str,
+        *,
+        retain: bool,
         override_retained: bool = False,
         reschedule_pending: bool = False,
         now: float | None = None,
@@ -110,14 +121,17 @@ class CleanupStore:
                 return
             account = resolved
             if retain:
-                db.execute("""INSERT INTO cleanup (account_key,chat_id,state,delete_at,source)
+                db.execute(
+                    """INSERT INTO cleanup (account_key,chat_id,state,delete_at,source)
                     VALUES (?,?,'retained',?,?) ON CONFLICT(account_key,chat_id) DO UPDATE SET
                     state='retained', lease_token=NULL, lease_until=NULL
                     WHERE cleanup.state != 'completed'
                     AND (cleanup.lease_token IS NULL OR cleanup.lease_until <= ?)""",
-                    (account, cid, delete_at, source, current_time))
+                    (account, cid, delete_at, source, current_time),
+                )
             elif override_retained and reschedule_pending:
-                db.execute("""INSERT INTO cleanup
+                db.execute(
+                    """INSERT INTO cleanup
                     (account_key,chat_id,state,delete_at,source) VALUES (?,?,'pending',?,?)
                     ON CONFLICT(account_key,chat_id) DO UPDATE SET state='pending',
                     delete_at=CASE WHEN cleanup.state='pending' AND cleanup.diagnostic_id IS NOT NULL
@@ -127,22 +141,27 @@ class CleanupStore:
                     lease_token=CASE WHEN cleanup.state='retained' THEN NULL ELSE cleanup.lease_token END,
                     lease_until=CASE WHEN cleanup.state='retained' THEN NULL ELSE cleanup.lease_until END
                     WHERE cleanup.state IN ('retained','pending')""",
-                    (account, cid, delete_at, source))
+                    (account, cid, delete_at, source),
+                )
             elif override_retained:
-                db.execute("""INSERT INTO cleanup
+                db.execute(
+                    """INSERT INTO cleanup
                     (account_key,chat_id,state,delete_at,source) VALUES (?,?,'pending',?,?)
                     ON CONFLICT(account_key,chat_id) DO UPDATE SET state='pending',
                     delete_at=excluded.delete_at, source=excluded.source, diagnostic_id=NULL,
                     lease_token=NULL, lease_until=NULL WHERE cleanup.state='retained'""",
-                    (account, cid, delete_at, source))
+                    (account, cid, delete_at, source),
+                )
             else:
-                db.execute("""INSERT INTO cleanup
+                db.execute(
+                    """INSERT INTO cleanup
                     (account_key,chat_id,state,delete_at,source) VALUES (?,?,'pending',?,?)
                     ON CONFLICT(account_key,chat_id) DO UPDATE SET delete_at=excluded.delete_at, source=excluded.source
                     WHERE cleanup.state='pending'
                     AND (cleanup.lease_token IS NULL OR cleanup.lease_until <= ?)
                     AND cleanup.delete_at > excluded.delete_at""",
-                    (account, cid, delete_at, source, current_time))
+                    (account, cid, delete_at, source, current_time),
+                )
 
     def get(self, account: str, cid: str) -> dict | None:
         with self._connect() as db:
@@ -156,9 +175,11 @@ class CleanupStore:
             if resolved is None:
                 return
             account = resolved
-            db.execute("""UPDATE cleanup SET state='pending',delete_at=?,diagnostic_id=NULL,
+            db.execute(
+                """UPDATE cleanup SET state='pending',delete_at=?,diagnostic_id=NULL,
                 lease_token=NULL,lease_until=NULL WHERE account_key=? AND chat_id=? AND state='completed'""",
-                (time.time(), account, cid))
+                (time.time(), account, cid),
+            )
 
     def record_verified_absence(self, account: str, cid: str) -> bool:
         with self._connect() as db:
@@ -167,9 +188,12 @@ class CleanupStore:
                 return False
             account = resolved
             now = time.time()
-            updated = db.execute("""UPDATE cleanup SET state='completed',diagnostic_id=NULL,lease_token=NULL,lease_until=NULL
+            updated = db.execute(
+                """UPDATE cleanup SET state='completed',diagnostic_id=NULL,lease_token=NULL,lease_until=NULL
                 WHERE account_key=? AND chat_id=? AND state!='retained'
-                AND (lease_token IS NULL OR lease_until<=?)""", (account, cid, now))
+                AND (lease_token IS NULL OR lease_until<=?)""",
+                (account, cid, now),
+            )
             return updated.rowcount > 0
 
     def record_explicit_verified_absence(self, account: str, cid: str) -> bool:
@@ -179,8 +203,14 @@ class CleanupStore:
             if resolved is None:
                 return False
             account = resolved
-            return db.execute("""UPDATE cleanup SET state='completed',diagnostic_id=NULL,
-                lease_token=NULL,lease_until=NULL WHERE account_key=? AND chat_id=?""", (account, cid)).rowcount > 0
+            return (
+                db.execute(
+                    """UPDATE cleanup SET state='completed',diagnostic_id=NULL,
+                lease_token=NULL,lease_until=NULL WHERE account_key=? AND chat_id=?""",
+                    (account, cid),
+                ).rowcount
+                > 0
+            )
 
     def pending(self, account: str) -> list[dict]:
         return [row for row in self.all_records(account) if row["state"] == "pending"]
@@ -192,8 +222,11 @@ class CleanupStore:
             if resolved is None:
                 return
             account = resolved
-            db.execute("""UPDATE cleanup SET delete_at=MIN(delete_at, ?)
-                WHERE account_key=? AND chat_id=? AND state='pending'""", (time.time(), account, cid))
+            db.execute(
+                """UPDATE cleanup SET delete_at=MIN(delete_at, ?)
+                WHERE account_key=? AND chat_id=? AND state='pending'""",
+                (time.time(), account, cid),
+            )
 
     def all_records(self, account: str) -> list[dict]:
         with self._connect() as db:
@@ -210,16 +243,20 @@ class CleanupStore:
                 return
             account = resolved
             now = time.time()
-            row = db.execute("""SELECT attempts FROM cleanup WHERE account_key=? AND chat_id=?
+            row = db.execute(
+                """SELECT attempts FROM cleanup WHERE account_key=? AND chat_id=?
                 AND state='pending' AND (lease_token IS NULL OR lease_until <= ?)""",
-                (account, cid, now)).fetchone()
+                (account, cid, now),
+            ).fetchone()
             if row is None:
                 return
             retry_at = now + _retry_delay(row["attempts"] + 1)
-            db.execute("""UPDATE cleanup SET diagnostic_id=?
+            db.execute(
+                """UPDATE cleanup SET diagnostic_id=?
                 , delete_at=MAX(delete_at, ?) WHERE account_key=? AND chat_id=?
                 AND state='pending' AND (lease_token IS NULL OR lease_until <= ?)""",
-                (diagnostic_id, retry_at, account, cid, now))
+                (diagnostic_id, retry_at, account, cid, now),
+            )
 
     def claim(self, account: str, cid: str, *, force: bool = False, lease_seconds: int = 600) -> str | None:
         now = time.time()
@@ -229,10 +266,12 @@ class CleanupStore:
             if resolved is None:
                 return None
             account = resolved
-            result = db.execute("""UPDATE cleanup SET lease_token=?, lease_until=?, attempts=attempts+1
+            result = db.execute(
+                """UPDATE cleanup SET lease_token=?, lease_until=?, attempts=attempts+1
                 WHERE account_key=? AND chat_id=? AND state='pending'
                 AND (lease_token IS NULL OR lease_until <= ?) AND (delete_at <= ? OR ?)""",
-                (token, now + lease_seconds, account, cid, now, now, force))
+                (token, now + lease_seconds, account, cid, now, now, force),
+            )
             return token if result.rowcount == 1 else None
 
     def defer_protected(self, account: str, cid: str, *, token: str | None = None) -> None:
@@ -244,14 +283,19 @@ class CleanupStore:
                 return
             account = resolved
             if token is None:
-                db.execute("""UPDATE cleanup SET delete_at=MAX(delete_at, ?)
+                db.execute(
+                    """UPDATE cleanup SET delete_at=MAX(delete_at, ?)
                     WHERE account_key=? AND chat_id=? AND state='pending'
-                    AND (lease_token IS NULL OR lease_until<=?)""", (now + 60, account, cid, now))
+                    AND (lease_token IS NULL OR lease_until<=?)""",
+                    (now + 60, account, cid, now),
+                )
             else:
-                db.execute("""UPDATE cleanup SET delete_at=MAX(delete_at, ?),
+                db.execute(
+                    """UPDATE cleanup SET delete_at=MAX(delete_at, ?),
                     attempts=MAX(attempts-1, 0), lease_token=NULL, lease_until=NULL
                     WHERE account_key=? AND chat_id=? AND state='pending' AND lease_token=?""",
-                    (now + 60, account, cid, token))
+                    (now + 60, account, cid, token),
+                )
 
     def renew(self, account: str, cid: str, token: str, *, lease_seconds: int = 600) -> bool:
         with self._connect() as db:
@@ -259,8 +303,11 @@ class CleanupStore:
             if resolved is None:
                 return False
             account = resolved
-            result = db.execute("""UPDATE cleanup SET lease_until=? WHERE account_key=? AND chat_id=?
-                AND state='pending' AND lease_token=?""", (time.time()+lease_seconds, account, cid, token))
+            result = db.execute(
+                """UPDATE cleanup SET lease_until=? WHERE account_key=? AND chat_id=?
+                AND state='pending' AND lease_token=?""",
+                (time.time() + lease_seconds, account, cid, token),
+            )
             return result.rowcount == 1
 
     def finish(self, account: str, cid: str, token: str, *, verified: bool, diagnostic_id: str | None) -> None:
@@ -269,12 +316,16 @@ class CleanupStore:
             if resolved is None:
                 return
             account = resolved
-            row = db.execute("SELECT attempts FROM cleanup WHERE account_key=? AND chat_id=? AND lease_token=?",
-                             (account, cid, token)).fetchone()
+            row = db.execute(
+                "SELECT attempts FROM cleanup WHERE account_key=? AND chat_id=? AND lease_token=?",
+                (account, cid, token),
+            ).fetchone()
             if row is None:
                 return
             retry_at = 0.0 if verified else time.time() + _retry_delay(row["attempts"])
-            db.execute("""UPDATE cleanup SET state=?, diagnostic_id=?, lease_token=NULL, lease_until=NULL,
+            db.execute(
+                """UPDATE cleanup SET state=?, diagnostic_id=?, lease_token=NULL, lease_until=NULL,
                 delete_at=MAX(delete_at, ?)
                 WHERE account_key=? AND chat_id=? AND lease_token=?""",
-                ("completed" if verified else "pending", diagnostic_id, retry_at, account, cid, token))
+                ("completed" if verified else "pending", diagnostic_id, retry_at, account, cid, token),
+            )

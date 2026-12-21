@@ -19,14 +19,36 @@ from gemini_auto_approver.approver import (
 
 _MAX_CHOICES = 20
 _MAX_BUTTONS = 50
-_BROWSER_PERMISSION_TITLES = frozenset({"browser", "browser permission", "浏览器", "浏览器权限", "瀏覽器", "瀏覽器權限"})
+_BROWSER_PERMISSION_TITLES = frozenset(
+    {"browser", "browser permission", "浏览器", "浏览器权限", "瀏覽器", "瀏覽器權限"}
+)
 _BROWSER_ALLOW_ONCE = frozenset({"allow", "allow once", "允许", "允许一次", "允許", "允許一次"})
 _BROWSER_ALWAYS_ALLOW = frozenset({"always allow", "始终允许", "一律允許"})
 _BROWSER_DENY = frozenset({"deny", "do not allow", "don't allow", "不允许", "拒绝", "不允許", "拒絕"})
-_CARD_DENY_LABELS = frozenset({
-    "deny", "do not allow", "don't allow", "cancel", "reject", "no", "decline", "skip", "stop",
-    "不允许", "拒绝", "取消", "否", "不允許", "拒絕", "跳过", "跳過", "略过", "略過", "停止",
-})
+_CARD_DENY_LABELS = frozenset(
+    {
+        "deny",
+        "do not allow",
+        "don't allow",
+        "cancel",
+        "reject",
+        "no",
+        "decline",
+        "skip",
+        "stop",
+        "不允许",
+        "拒绝",
+        "取消",
+        "否",
+        "不允許",
+        "拒絕",
+        "跳过",
+        "跳過",
+        "略过",
+        "略過",
+        "停止",
+    }
+)
 _CARD_AFFIRM_PRIORITY = (
     _BROWSER_ALWAYS_ALLOW,
     frozenset({"allow", "允许", "允許"}),
@@ -34,7 +56,24 @@ _CARD_AFFIRM_PRIORITY = (
     frozenset({"confirm", "确认", "確認", "确定", "確定"}),
     frozenset({"continue", "proceed", "继续", "繼續"}),
     frozenset({"approve", "批准", "同意", "accept"}),
-    frozenset({"yes", "ok", "run", "submit", "authorize", "grant", "delete", "send", "create", "update", "是", "执行", "授权", "提交"}),
+    frozenset(
+        {
+            "yes",
+            "ok",
+            "run",
+            "submit",
+            "authorize",
+            "grant",
+            "delete",
+            "send",
+            "create",
+            "update",
+            "是",
+            "执行",
+            "授权",
+            "提交",
+        }
+    ),
 )
 
 
@@ -61,16 +100,25 @@ def _conversation_grant(card: dict[str, Any], options: list[Any], replies: list[
         return None
     ids: set[str] = set()
     for slot, (option, reply, labels) in enumerate(
-        zip(options, replies, (CONVERSATION_ALLOW, ALLOW_ONCE, _BROWSER_DENY), strict=True), start=6,
+        zip(options, replies, (CONVERSATION_ALLOW, ALLOW_ONCE, _BROWSER_DENY), strict=True),
+        start=6,
     ):
         if not isinstance(option, dict) or not isinstance(reply, dict):
             return None
         label, oid = option.get("label"), option.get("input_option_id")
-        if (not isinstance(label, str) or _permission_label(label) not in labels
-                or not isinstance(oid, str) or not oid or oid in ids
-                or option.get("prompt") != label or reply.get("prompt") != label
-                or reply.get("input_option_id") != oid or reply.get("action_path") != [slot, 0]
-                or reply.get("action_choice_id") is not None or reply.get("subagent_conversation_id") is not None):
+        if (
+            not isinstance(label, str)
+            or _permission_label(label) not in labels
+            or not isinstance(oid, str)
+            or not oid
+            or oid in ids
+            or option.get("prompt") != label
+            or reply.get("prompt") != label
+            or reply.get("input_option_id") != oid
+            or reply.get("action_path") != [slot, 0]
+            or reply.get("action_choice_id") is not None
+            or reply.get("subagent_conversation_id") is not None
+        ):
             return None
         ids.add(oid)
     return {"input_option_id": options[0]["input_option_id"], "prompt": options[0]["prompt"]}
@@ -146,15 +194,25 @@ def one_time_browser_option(turn: dict[str, Any]) -> dict[str, str] | None:
     """Select the native one-step browser grant in a verified confirmation card."""
     card = turn.get("input_card")
     options = turn.get("input_options")
-    if (not isinstance(card, dict) or card.get("unsupported") or card.get("local_machine") is True
-            or card.get("browser_permission_card") is not True
-            or not isinstance(options, list) or len(options) not in (2, 3)):
+    if (
+        not isinstance(card, dict)
+        or card.get("unsupported")
+        or card.get("local_machine") is True
+        or card.get("browser_permission_card") is not True
+        or not isinstance(options, list)
+        or len(options) not in (2, 3)
+    ):
         return None
     replies = card.get("replies")
     if not isinstance(replies, list) or len(replies) != len(options):
         return None
-    if any(not isinstance(option, dict) or not all(isinstance(option.get(key), str) and option[key].strip()
-               for key in ("label", "prompt", "input_option_id")) for option in options):
+    if any(
+        not isinstance(option, dict)
+        or not all(
+            isinstance(option.get(key), str) and option[key].strip() for key in ("label", "prompt", "input_option_id")
+        )
+        for option in options
+    ):
         return None
     if card.get("requires_option_id") is True:
         choice_id = "vm"
@@ -171,9 +229,12 @@ def one_time_browser_option(turn: dict[str, Any]) -> dict[str, str] | None:
     else:
         return None
     if any(
-        not isinstance(reply, dict) or reply.get("action_choice_id") != choice_id
-        or reply.get("subagent_conversation_id") is not None or reply.get("action_path") != [slot, 0]
-        or reply.get("input_option_id") != option["input_option_id"] or reply.get("prompt") != option["prompt"]
+        not isinstance(reply, dict)
+        or reply.get("action_choice_id") != choice_id
+        or reply.get("subagent_conversation_id") is not None
+        or reply.get("action_path") != [slot, 0]
+        or reply.get("input_option_id") != option["input_option_id"]
+        or reply.get("prompt") != option["prompt"]
         or _permission_label(option["label"]) not in labels
         for option, reply, (slot, labels) in zip(options, replies, labels_by_slot, strict=True)
     ):
@@ -269,8 +330,7 @@ def _query_button(button: Any) -> tuple[str, str] | None:
     return button[0], action[3]
 
 
-def parse_confirmation_replies(card: list[Any], *, chat_id: str, response_id: str,
-                               candidate_id: str) -> dict[str, Any]:
+def parse_confirmation_replies(card: list[Any], *, chat_id: str, response_id: str, candidate_id: str) -> dict[str, Any]:
     """Return public options plus private reply context, never an inferred grant."""
     public: list[dict[str, str]] = []
     replies: list[dict[str, Any]] = []
@@ -301,9 +361,12 @@ def parse_confirmation_replies(card: list[Any], *, chat_id: str, response_id: st
         encoded = json.dumps(card, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         if len(encoded) > 1_000_000:
             raise ValueError("The confirmation card exceeds the supported bound.")
-        fingerprint = hashlib.sha256(json.dumps(
-            [chat_id, response_id, candidate_id, encoded], ensure_ascii=False,
-        ).encode()).hexdigest()
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                [chat_id, response_id, candidate_id, encoded],
+                ensure_ascii=False,
+            ).encode()
+        ).hexdigest()
         variants: list[tuple[str | None, str | None, list[Any] | None]] = [(None, None, None)]
         if choices is not None and not isinstance(choices, list):
             raise ValueError("Invalid confirmation choices.")
@@ -313,8 +376,12 @@ def parse_confirmation_replies(card: list[Any], *, chat_id: str, response_id: st
             variants = []
             seen: set[str] = set()
             for choice in choices:
-                if (not isinstance(choice, list) or not _text(_field(choice, 0), 512)
-                        or not _text(_field(choice, 1), 512) or choice[0] in seen):
+                if (
+                    not isinstance(choice, list)
+                    or not _text(_field(choice, 0), 512)
+                    or not _text(_field(choice, 1), 512)
+                    or choice[0] in seen
+                ):
                     raise ValueError("Ambiguous confirmation choice identity.")
                 if any(_present(value) for value in choice[6:]):
                     raise ValueError("Unsupported confirmation choice fields.")
@@ -349,9 +416,15 @@ def parse_confirmation_replies(card: list[Any], *, chat_id: str, response_id: st
                     if choice_label is not None:
                         option["choice_label"] = choice_label
                     public.append(option)
-                    replies.append({"input_option_id": option_id, "prompt": query,
-                                    "action_choice_id": choice_id, "subagent_conversation_id": None,
-                                    "action_path": [slot, index]})
+                    replies.append(
+                        {
+                            "input_option_id": option_id,
+                            "prompt": query,
+                            "action_choice_id": choice_id,
+                            "subagent_conversation_id": None,
+                            "action_path": [slot, index],
+                        }
+                    )
                     if len(public) > _MAX_CHOICES * _MAX_BUTTONS:
                         raise ValueError("Too many confirmation actions.")
     except (ValueError, TypeError, OverflowError):

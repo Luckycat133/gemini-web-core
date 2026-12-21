@@ -3,7 +3,41 @@
 from __future__ import annotations
 
 from .rpc_parsers_chat import (
-    RPCParseResult, _nested, extract_rpc_bodies, parse_chat_metadata_page, parse_conversation_page, parse_conversation_presence, parse_conversation_update, parse_library_capabilities, parse_music_chat, parse_mutation_ack, parse_notebook_conversation_page, parse_notebook_list, parse_notebook_move, parse_notebooklm_list, parse_notebooklm_picker, parse_opaque, parse_public_links, parse_remy_goals_page, parse_remy_schedule_list, parse_remy_schedule_reply, parse_research_chat_plan, parse_research_chat_progress, parse_scheduled_create, parse_scheduled_get, parse_scheduled_registry, parse_task_browser_answer, parse_task_browser_credentials, parse_task_goal, parse_task_goal_page, parse_task_progress_turn, parse_task_progress_turn_list, parse_task_schedule_refs, parse_tool_modes, parse_usage_entries, parse_workflow_turn
+    RPCParseResult,
+    _nested,
+    extract_rpc_bodies,
+    parse_chat_metadata_page,
+    parse_conversation_page,
+    parse_conversation_presence,
+    parse_conversation_update,
+    parse_library_capabilities,
+    parse_music_chat,
+    parse_mutation_ack,
+    parse_notebook_conversation_page,
+    parse_notebook_list,
+    parse_notebook_move,
+    parse_notebooklm_list,
+    parse_notebooklm_picker,
+    parse_opaque,
+    parse_public_links,
+    parse_remy_goals_page,
+    parse_remy_schedule_list,
+    parse_remy_schedule_reply,
+    parse_research_chat_plan,
+    parse_research_chat_progress,
+    parse_scheduled_create,
+    parse_scheduled_get,
+    parse_scheduled_registry,
+    parse_task_browser_answer,
+    parse_task_browser_credentials,
+    parse_task_goal,
+    parse_task_goal_page,
+    parse_task_progress_turn,
+    parse_task_progress_turn_list,
+    parse_task_schedule_refs,
+    parse_tool_modes,
+    parse_usage_entries,
+    parse_workflow_turn,
 )
 from .rpc_contracts_account import GRAPHQL_READ_CONTRACTS, GraphQLReadContract, RPCContract, get_contract
 
@@ -31,13 +65,21 @@ def _permission_record(raw: Any, *, source: str = "stored") -> dict[str, Any] | 
         return None
     native_id = raw[0]
     handle = native_id[0] if native_id else None
-    if handle is not None and (not isinstance(handle, list) or len(handle) < 2
-                               or any(not isinstance(value, str) for value in handle[:2])):
+    if handle is not None and (
+        not isinstance(handle, list) or len(handle) < 2 or any(not isinstance(value, str) for value in handle[:2])
+    ):
         return None
     attributes = native_id[9] if len(native_id) > 9 else None
-    if attributes is not None and (not isinstance(attributes, list) or any(
-            not isinstance(entry, list) or len(entry) < 2
-            or not isinstance(entry[0], str) or not isinstance(entry[1], str) for entry in attributes)):
+    if attributes is not None and (
+        not isinstance(attributes, list)
+        or any(
+            not isinstance(entry, list)
+            or len(entry) < 2
+            or not isinstance(entry[0], str)
+            or not isinstance(entry[1], str)
+            for entry in attributes
+        )
+    ):
         return None
     native_grant = raw[1] if len(raw) > 1 and raw[1] is not None else []
     if not isinstance(native_grant, list):
@@ -64,9 +106,15 @@ def _permission_record(raw: Any, *, source: str = "stored") -> dict[str, Any] | 
     except (TypeError, ValueError, OverflowError):
         return None
     return {
-        "native_permission_id": deepcopy(native_id), "grant_id": grant_id, "scope": scope,
-        "context": deepcopy(context), "state": state, "label": label, "category": category,
-        "native_grant_identity": deepcopy(native_grant), "source": source,
+        "native_permission_id": deepcopy(native_id),
+        "grant_id": grant_id,
+        "scope": scope,
+        "context": deepcopy(context),
+        "state": state,
+        "label": label,
+        "category": category,
+        "native_grant_identity": deepcopy(native_grant),
+        "source": source,
     }
 
 
@@ -75,8 +123,12 @@ def _unique_permissions(records: list[dict[str, Any]]) -> bool:
     identities: set[str] = set()
     for record in records:
         grant = record["grant_id"]
-        identity = json.dumps([record["native_permission_id"], record["scope"], record["context"]],
-                              ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        identity = json.dumps(
+            [record["native_permission_id"], record["scope"], record["context"]],
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
         if (grant and grant in grants) or identity in identities:
             return False
         if grant:
@@ -127,8 +179,7 @@ def parse_preference_catalog(body: Any, **_: Any) -> RPCParseResult:
     records: list[dict[str, Any]] = []
 
     def collect(app: Any, depth: int) -> bool:
-        if (depth > 32 or not isinstance(app, list) or not app
-                or not isinstance(app[0], str) or not app[0].strip()):
+        if depth > 32 or not isinstance(app, list) or not app or not isinstance(app[0], str) or not app[0].strip():
             return False
         children = app[17] if len(app) > 17 and app[17] is not None else []
         permissions = app[22] if len(app) > 22 and app[22] is not None else []
@@ -148,36 +199,47 @@ def parse_preference_catalog(body: Any, **_: Any) -> RPCParseResult:
 
 def parse_managed_skills_list(body: Any, **_: Any) -> RPCParseResult:
     from .managed_skills import parse_list
+
     return parse_list(body)
 
 
-def parse_managed_skills_get(body: Any, *, skill_id: str = "", include_instructions: bool = False,
-                             **_: Any) -> RPCParseResult:
+def parse_managed_skills_get(
+    body: Any, *, skill_id: str = "", include_instructions: bool = False, **_: Any
+) -> RPCParseResult:
     from .managed_skills import parse_get
+
     return parse_get(body, skill_id=skill_id, include_instructions=include_instructions)
 
 
 def parse_managed_skills_saved(body: Any, **_: Any) -> RPCParseResult:
     if body in (None, []):
         return RPCParseResult("empty")
-    if (not isinstance(body, list) or not body or not isinstance(body[0], str)
-            or not body[0].strip() or len(body[0]) > 256):
+    if (
+        not isinstance(body, list)
+        or not body
+        or not isinstance(body[0], str)
+        or not body[0].strip()
+        or len(body[0]) > 256
+    ):
         return RPCParseResult("changed_shape")
     return RPCParseResult("success", value=body[0])
 
 
 def parse_notebook_admin_created(body: Any, **arguments: Any) -> RPCParseResult:
     from .notebook_admin import parse_created
+
     return parse_created(body, **arguments)
 
 
 def parse_notebook_admin_project(body: Any, **arguments: Any) -> RPCParseResult:
     from .notebook_admin import parse_project
+
     return parse_project(body, **arguments)
 
 
 def parse_notebook_admin_source_created(body: Any, **arguments: Any) -> RPCParseResult:
     from .notebook_admin import parse_source_created
+
     return parse_source_created(body, **arguments)
 
 
@@ -188,10 +250,17 @@ def parse_custom_gems(body: Any, *, include_instructions_for: str | None = None,
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
     for entry in body[2]:
-        if (not isinstance(entry, list) or len(entry) < 3 or not isinstance(entry[0], str)
-                or not entry[0].strip() or entry[0] in seen or not isinstance(entry[1], list)
-                or len(entry[1]) < 2 or not isinstance(entry[1][0], str)
-                or (entry[1][1] is not None and not isinstance(entry[1][1], str))):
+        if (
+            not isinstance(entry, list)
+            or len(entry) < 3
+            or not isinstance(entry[0], str)
+            or not entry[0].strip()
+            or entry[0] in seen
+            or not isinstance(entry[1], list)
+            or len(entry[1]) < 2
+            or not isinstance(entry[1][0], str)
+            or (entry[1][1] is not None and not isinstance(entry[1][1], str))
+        ):
             return RPCParseResult("changed_shape")
         seen.add(entry[0])
         item = {"id": entry[0], "name": entry[1][0], "description": entry[1][1] or ""}
@@ -261,7 +330,9 @@ def parse_contract_body(
     reject_code: int | None = None,
     **arguments: Any,
 ) -> RPCParseResult:
-    resolved = (GRAPHQL_READ_CONTRACTS.get(contract) or get_contract(contract)) if isinstance(contract, str) else contract
+    resolved = (
+        (GRAPHQL_READ_CONTRACTS.get(contract) or get_contract(contract)) if isinstance(contract, str) else contract
+    )
     if reject_code is not None:
         return RPCParseResult("rejected", reject_code=reject_code, raw_type=type(body).__name__)
     parser = PARSER_FUNCTIONS[resolved.parser]
@@ -288,7 +359,7 @@ def attribution_matches_answer(evidence: CandidateSourceEvidence, answer: str) -
         utf16_match = False
         if 0 <= start <= end <= len(encoded) // 2:
             try:
-                utf16_match = encoded[start * 2:end * 2].decode("utf-16-le") == evidence.snippet
+                utf16_match = encoded[start * 2 : end * 2].decode("utf-16-le") == evidence.snippet
             except UnicodeDecodeError:
                 pass
         if not (codepoint_match or utf16_match):
@@ -313,10 +384,15 @@ def parse_candidate_attribution_sources(candidate: Any) -> tuple[CandidateSource
             continue
         raw_spans = snippet[3] if len(snippet) > 3 else None
         spans: tuple[tuple[int, int], ...] = ()
-        if isinstance(raw_spans, list) and raw_spans and all(
-            isinstance(pair, list) and len(pair) == 2
-            and all(isinstance(value, int) and not isinstance(value, bool) for value in pair)
-            for pair in raw_spans
+        if (
+            isinstance(raw_spans, list)
+            and raw_spans
+            and all(
+                isinstance(pair, list)
+                and len(pair) == 2
+                and all(isinstance(value, int) and not isinstance(value, bool) for value in pair)
+                for pair in raw_spans
+            )
         ):
             spans = tuple((pair[0], pair[1]) for pair in raw_spans)
         for record in records:
@@ -386,11 +462,7 @@ def extract_animated_gif_artifacts(node: Any) -> tuple[AnimatedGifArtifact, ...]
             and "generated_animated_image" in obj[2][0]
         ):
             local_id = obj[2][0]
-        if (
-            len(obj) > 11
-            and obj[11] == "image/gif"
-            and _is_google_gif_url(obj[3])
-        ):
+        if len(obj) > 11 and obj[11] == "image/gif" and _is_google_gif_url(obj[3]):
             url = obj[3]
             if url not in seen_urls:
                 seen_urls.add(url)

@@ -135,7 +135,12 @@ def task_metadata_update_payload(*, chat_id: str, field: str, value: str | bool)
 
 
 def single_turn_payload(*, chat_id: str, rid: str) -> str:
-    if not isinstance(chat_id, str) or not chat_id.startswith("c_") or not isinstance(rid, str) or not rid.startswith("r_"):
+    if (
+        not isinstance(chat_id, str)
+        or not chat_id.startswith("c_")
+        or not isinstance(rid, str)
+        or not rid.startswith("r_")
+    ):
         raise ValueError("An exact conversation and turn are required")
     return compact_json([chat_id, rid])
 
@@ -151,6 +156,7 @@ def browser_identity(identity: Any) -> None:
     ):
         raise ValueError("An exact observed browser identity is required")
 
+
 def browser_offer_payload(*, identity: list[Any], ice_servers: list[Any], sdp: str) -> str:
     browser_identity(identity)
     if not isinstance(sdp, str) or not sdp.startswith("v=0") or len(sdp) > 262144:
@@ -158,6 +164,7 @@ def browser_offer_payload(*, identity: list[Any], ice_servers: list[Any], sdp: s
     if not isinstance(ice_servers, list) or len(ice_servers) > 32:
         raise ValueError("Invalid browser ICE configuration")
     return compact_json([identity, ice_servers, sdp, "offer"])
+
 
 def browser_ice_payload(*, identity: list[Any], candidates: list[Any]) -> str:
     browser_identity(identity)
@@ -174,8 +181,10 @@ def browser_ice_payload(*, identity: list[Any], candidates: list[Any]) -> str:
             raise ValueError("Invalid browser ICE candidate")
     return compact_json([identity, None, candidates])
 
+
 def task_page_payload(*, page_size: int = 20, next_page_token: str | None = None) -> str:
     return compact_json([page_size, next_page_token])
+
 
 def preference_list_payload(*, tool_name: str | None = None, function_name: str | None = None) -> str:
     """List only persistent user preferences, optionally by an exact function."""
@@ -187,6 +196,7 @@ def preference_list_payload(*, tool_name: str | None = None, function_name: str 
     if tool_name is None:
         return compact_json([2])
     return compact_json([2, None, None, None, [[tool_name, function_name or ""]]])
+
 
 def preference_update_payload(*, grant_id: str, native_permission_id: list[Any], state: int) -> str:
     """Observed UKqEL: granted ID, complete PermissionId, and requested state."""
@@ -219,17 +229,20 @@ def preference_update_payload(*, grant_id: str, native_permission_id: list[Any],
         allow_nan=False,
     )
 
+
 def preference_catalog_payload(*, locale: str = "zh-CN") -> str:
     """Fresh normal-Web tool consent metadata; no synthetic tool identities."""
     if not isinstance(locale, str) or not locale.strip():
         raise ValueError("A preference catalog locale is required.")
     return compact_json([locale, None, None, None, True])
 
+
 def preference_revoke_payload(*, grant_id: str) -> str:
     """Revoke one observed granted ID in persistent wire scope 2 only."""
     if not isinstance(grant_id, str) or not grant_id.strip():
         raise ValueError("An observed nonempty permission grant ID is required.")
     return compact_json([[grant_id, 2]])
+
 
 def remy_proto(fields: Mapping[int, Any]) -> list[Any]:
     values: list[Any] = [None] * max(fields, default=0)
@@ -239,10 +252,12 @@ def remy_proto(fields: Mapping[int, Any]) -> list[Any]:
         values.pop()
     return values
 
+
 def remy_id_payload(*, schedule_id: str) -> str:
     if not isinstance(schedule_id, str) or not schedule_id.strip() or len(schedule_id) > 256:
         raise ValueError("Invalid schedule ID")
     return json.dumps([schedule_id], ensure_ascii=False)
+
 
 def remy_encode_timestamp(value: Any) -> list[Any]:
     if not isinstance(value, str):
@@ -258,6 +273,7 @@ def remy_encode_timestamp(value: Any) -> list[Any]:
         raise ValueError("Timestamp exceeds nanosecond precision")
     nanos = int(digits.ljust(9, "0")) if digits else 0
     return remy_proto({1: seconds, 2: nanos})
+
 
 def remy_encode_trigger(trigger: Any) -> tuple[int, list[Any]]:
     if not isinstance(trigger, Mapping):
@@ -307,6 +323,7 @@ def remy_encode_trigger(trigger: Any) -> tuple[int, list[Any]]:
     datetime(2000, month, day)
     return 20, remy_proto({1: [None, month, day], 2: time_value, 3: window_code})
 
+
 def build_remy_schedule_create(*, spec: Mapping[str, Any]) -> str:
     title, instructions, tz = spec.get("title"), spec.get("instructions"), spec.get("timezone")
     if (
@@ -339,6 +356,7 @@ def build_remy_schedule_create(*, spec: Mapping[str, Any]) -> str:
             raise ValueError("Invalid project ID")
         fields[27] = spec["project_id"]
     return json.dumps([remy_proto(fields)], ensure_ascii=False, separators=(",", ":"))
+
 
 def build_remy_schedule_update(*, raw_schedule: list[Any], patch: Mapping[str, Any]) -> str:
     from .rpc_parsers import _REMY_TRIGGER_FIELDS, _REMY_WRITABLE_FIELDS, parse_remy_schedule_object
@@ -384,6 +402,7 @@ def build_remy_schedule_update(*, raw_schedule: list[Any], patch: Mapping[str, A
         number, value = remy_encode_trigger(patch["trigger"])
         fields[number] = value
     return json.dumps([remy_proto(fields)], ensure_ascii=False, separators=(",", ":"))
+
 
 def custom_gems_payload(*, locale: str = "zh-CN") -> str:
     if not isinstance(locale, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", locale):

@@ -35,8 +35,10 @@ _VERIFIED_BROWSER_SESSION_FILENAME = ".cli_browser_session.json"
 
 _MAX_CACHE_BYTES = 4 * 1024 * 1024
 
+
 def _default_verified_browser_session_dir() -> Path:
     return Path.home() / ".local" / "state" / "gemini-web-mcp" / "cookies"
+
 
 def _resolve_verified_browser_session_cache_path() -> Optional[Path]:
     cm_mod = sys.modules.get("gemini_web_core.client_manager")
@@ -56,6 +58,7 @@ def _verified_browser_session_cache_path() -> Optional[Path]:
         return None
     return cache_dir / _VERIFIED_BROWSER_SESSION_FILENAME
 
+
 def _proactive_browser_refresh_seconds() -> float:
     """Proactively wake the macOS on-demand cookie helper before ~60m __Secure-1PSIDTS expiry (0 disables)."""
     raw = os.environ.get("GEMINI_BROWSER_PROACTIVE_REFRESH_SECONDS", "").strip()
@@ -66,6 +69,7 @@ def _proactive_browser_refresh_seconds() -> float:
     except ValueError:
         return 2700.0
     return max(0.0, parsed) if math.isfinite(parsed) else 2700.0
+
 
 def _enforce_dir_mode(path: Path, mode: int = 0o700) -> bool:
     return _ensure_private_dir(path, mode=mode)
@@ -128,23 +132,26 @@ def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Option
         or not source.strip()
     ):
         return None
-    normalized_cookies = {
-        k: v for k, v in cookies.items()
-        if isinstance(k, str) and isinstance(v, str) and v
-    }
+    normalized_cookies = {k: v for k, v in cookies.items() if isinstance(k, str) and isinstance(v, str) and v}
     if not normalized_cookies.get("__Secure-1PSID"):
         return None
     expected_profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip()
     if expected_profile:
         cached_profile = payload.get("profile")
-        profile_matches = isinstance(cached_profile, str) and cached_profile.strip().casefold() == expected_profile.casefold()
+        profile_matches = (
+            isinstance(cached_profile, str) and cached_profile.strip().casefold() == expected_profile.casefold()
+        )
         source_matches = source.casefold().endswith(f":{expected_profile.casefold()}")
         if not profile_matches and not source_matches:
             return None
     return normalized_cookies, source
 
+
 def _save_verified_browser_session_cache(
-    cookies: Dict[str, str], source: str, *, guard: Callable[[], bool] | None = None,
+    cookies: Dict[str, str],
+    source: str,
+    *,
+    guard: Callable[[], bool] | None = None,
 ) -> bool:
     cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is None or not source.startswith("browser_") or not cookies.get("__Secure-1PSID"):
@@ -204,6 +211,7 @@ def _save_verified_browser_session_cache(
             with suppress(OSError):
                 temporary_path.unlink()
 
+
 def invalidate_verified_browser_session_cache() -> None:
     """Remove any cached verified browser session when cookies become unauthenticated."""
     cache_path = _resolve_verified_browser_session_cache_path()
@@ -233,11 +241,13 @@ def invalidate_verified_browser_session_cache() -> None:
         with suppress(OSError):
             os.close(lock_fd)
 
+
 def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_session_cache: bool = False) -> None:
     """Avoid stale gemini_webapi cache when cookies were refreshed from a browser."""
     if force and not preserve_verified_session_cache:
         invalidate_verified_browser_session_cache()
     import importlib
+
     cm_mod = importlib.import_module(".client_manager", __package__)
     if not getattr(cm_mod, "COOKIE_MANAGER_AVAILABLE", False):
         return
@@ -271,6 +281,7 @@ def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_sessi
             logger.debug("无法删除 Gemini WebAPI cookie cache error_type=%s", type(e).__name__)
 
     os.environ["GEMINI_COOKIE_PATH"] = str(cache_dir)
+
 
 @contextmanager
 def isolated_worker_cookie_cache() -> Iterator[Path]:

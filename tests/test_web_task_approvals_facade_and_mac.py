@@ -74,9 +74,7 @@ def test_schedule_mac_action_deduplicates_by_chat_id_across_keys(monkeypatch: py
 
 def test_prune_retry_map_evicts_expired_before_capping() -> None:
     now = 1000.0
-    retry_map: dict[str, float] = {
-        f"expired_{i}": now - 10.0 for i in range(120)
-    }
+    retry_map: dict[str, float] = {f"expired_{i}": now - 10.0 for i in range(120)}
     for i in range(15):
         retry_map[f"active_{i}"] = now + 60.0
 

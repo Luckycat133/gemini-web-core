@@ -133,8 +133,7 @@ def parse_usage_info_bodies(bodies: list[Any]) -> dict[str, Any] | None:
         w5 = payload.get("current_5h") or {}
         ww = payload.get("weekly") or {}
         payload["has_exact_credits"] = any(
-            isinstance(item, dict) and item.get("remaining_credits") is not None
-            for item in (w5, ww)
+            isinstance(item, dict) and item.get("remaining_credits") is not None for item in (w5, ww)
         )
     return payload
 
@@ -226,8 +225,11 @@ def format_quota_markdown(payload: Mapping[str, Any], *, compact: bool = False) 
     tier: Mapping[str, Any] = tier_raw if isinstance(tier_raw, Mapping) else {}
     tier_label = tier.get("label") or tier.get("id") or "unknown"
     overage = payload.get("use_overage_ai_credits")
-    title = (f"Gemini Web quota ({tier_label})" if compact
-             else f"Gemini Web Quota (tier: {tier_label}, overage_ai_credits: {overage})")
+    title = (
+        f"Gemini Web quota ({tier_label})"
+        if compact
+        else f"Gemini Web Quota (tier: {tier_label}, overage_ai_credits: {overage})"
+    )
     lines = [
         title,
         _format_window_line("5h window", payload.get("current_5h"), compact=compact),

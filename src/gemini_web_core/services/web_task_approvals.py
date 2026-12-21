@@ -13,7 +13,10 @@ from typing import Any
 from ..domain.results import classify_exception
 from ..domain.web_tasks import TASK_STATUS_INPUT_REQUIRED
 from ..infrastructure.account_identity import current_account_key
-from ..infrastructure.macos_ax import native_macos_ax_available as native_macos_ax_available, run_native_ax_tool as run_native_ax_tool
+from ..infrastructure.macos_ax import (
+    native_macos_ax_available as native_macos_ax_available,
+    run_native_ax_tool as run_native_ax_tool,
+)
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.task_confirmation import prefer_conversation_allow
 from .deadlines import await_before_deadline
@@ -85,6 +88,8 @@ logger = logging.getLogger(__name__)
 
 def task_auto_approve_enabled() -> bool:
     return os.environ.get("GEMINI_TASK_AUTO_APPROVE", "true").strip().lower() not in {"false", "0", "no", "off"}
+
+
 _SUBAGENT_PARENT_SCAN_LIMIT = 20
 _RECENT_COMPLETED_SUBAGENT_SCAN_LIMIT = 3
 _ACTIVE_BURST_APPROVAL_POLL_SECONDS = 2.0
@@ -188,7 +193,10 @@ def web_task_approval_status_snapshot() -> dict[str, Any]:
             "last_scan_at": _WEB_APPROVAL_TELEMETRY["last_scan_at"],
             "active_tasks": int(_WEB_APPROVAL_TELEMETRY["active_tasks"]),
             "approved_total": int(_WEB_APPROVAL_TELEMETRY["approved_total"]),
-            "recent_approvals": [dict(entry) if isinstance(entry, dict) else entry for entry in _WEB_APPROVAL_TELEMETRY["recent_approvals"]],
+            "recent_approvals": [
+                dict(entry) if isinstance(entry, dict) else entry
+                for entry in _WEB_APPROVAL_TELEMETRY["recent_approvals"]
+            ],
             "last_error": _WEB_APPROVAL_TELEMETRY["last_error"],
             "last_error_at": _WEB_APPROVAL_TELEMETRY["last_error_at"],
         }
@@ -197,17 +205,21 @@ def web_task_approval_status_snapshot() -> dict[str, Any]:
 def web_task_approvals_enabled() -> bool:
     if _WEB_TASK_APPROVALS_OVERRIDE is not None:
         return _WEB_TASK_APPROVALS_OVERRIDE
-    return (
-        task_auto_approve_enabled()
-        and os.environ.get("GEMINI_TASK_WEB_APPROVALS", "true").strip().lower() not in {"false", "0", "no", "off"}
-    )
+    return task_auto_approve_enabled() and os.environ.get("GEMINI_TASK_WEB_APPROVALS", "true").strip().lower() not in {
+        "false",
+        "0",
+        "no",
+        "off",
+    }
 
 
 def mac_app_approvals_enabled() -> bool:
-    return (
-        sys.platform == "darwin"
-        and os.environ.get("GEMINI_TASK_MAC_APP_APPROVALS", "true").strip().lower() not in {"false", "0", "no", "off"}
-    )
+    return sys.platform == "darwin" and os.environ.get("GEMINI_TASK_MAC_APP_APPROVALS", "true").strip().lower() not in {
+        "false",
+        "0",
+        "no",
+        "off",
+    }
 
 
 def mac_app_restore_tab_enabled() -> bool:
@@ -242,12 +254,27 @@ class WebTaskApprovalWatcher:
 
     def _schedule_mac_approval(self, client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> str:
         identity = (card.chat_id, card.response_id, card.candidate_id)
-        return self._schedule_mac_action(owner, identity, lambda: getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "_approve_mac_gemini_app_card", _approve_mac_gemini_app_card)(client, store, owner, card))
+        return self._schedule_mac_action(
+            owner,
+            identity,
+            lambda: getattr(
+                sys.modules.get("gemini_web_core.services.web_task_approvals"),
+                "_approve_mac_gemini_app_card",
+                _approve_mac_gemini_app_card,
+            )(client, store, owner, card),
+        )
 
     def _schedule_mac_action(
-        self, owner_or_identity: str | tuple[str, str, str], identity_or_action: tuple[str, str, str] | Callable[[], Coroutine[Any, Any, bool]], action: Callable[[], Coroutine[Any, Any, bool]] | None = None,
+        self,
+        owner_or_identity: str | tuple[str, str, str],
+        identity_or_action: tuple[str, str, str] | Callable[[], Coroutine[Any, Any, bool]],
+        action: Callable[[], Coroutine[Any, Any, bool]] | None = None,
     ) -> str:
-        owner, identity, action_fn = ("", owner_or_identity, identity_or_action) if action is None else (owner_or_identity, identity_or_action, action)
+        owner, identity, action_fn = (
+            ("", owner_or_identity, identity_or_action)
+            if action is None
+            else (owner_or_identity, identity_or_action, action)
+        )
         task_key = (owner, identity)  # type: ignore[arg-type]
         with self._mac_lock:
             existing = self._inflight_mac_cards.get(task_key)
@@ -304,12 +331,18 @@ class WebTaskApprovalWatcher:
         try:
             turn = await fetch_task_progress_turn(client, chat_id)
             card = pending_web_task_card(turn)
-            if (card is None and current_account_key() == owner and mac_app_approvals_enabled()
-                    and _unparsed_mac_task(turn, chat_id)
-                    and time.monotonic() >= self._mac_ui_retry_after.get(chat_id, 0)):
+            if (
+                card is None
+                and current_account_key() == owner
+                and mac_app_approvals_enabled()
+                and _unparsed_mac_task(turn, chat_id)
+                and time.monotonic() >= self._mac_ui_retry_after.get(chat_id, 0)
+            ):
                 if self._background_mac_approvals:
                     return self._schedule_mac_action(
-                        owner, (chat_id, "ui", "ui"), lambda: self._approve_unparsed_mac_task(client, owner, chat_id),
+                        owner,
+                        (chat_id, "ui", "ui"),
+                        lambda: self._approve_unparsed_mac_task(client, owner, chat_id),
                     )
                 approved = await self._approve_unparsed_mac_task(client, owner, chat_id)
                 return "approved" if approved else "skipped"
@@ -482,7 +515,11 @@ class WebTaskApprovalWatcher:
             parent_targets.append((parent_cid, status))
 
         parents_scanned = len(parent_targets)
-        turns_fn = getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), "fetch_recent_task_turns", fetch_recent_task_turns)
+        turns_fn = getattr(
+            sys.modules.get("gemini_web_core.services.web_task_approvals"),
+            "fetch_recent_task_turns",
+            fetch_recent_task_turns,
+        )
         fetched_parent_turns: list[tuple[str, int, list[dict[str, Any]]]] = []
         if len(parent_targets) == 1:
             parent_cid, status = parent_targets[0]
@@ -593,13 +630,17 @@ class _ApprovalConnection:
                 # discovery, rotate cookies or reset the shared SDK client.
                 candidate = self.private.get_client()
                 await await_before_deadline(
-                    candidate.init(timeout=30, verbose=False, auto_close=False, auto_refresh=False), timeout=45,
+                    candidate.init(timeout=30, verbose=False, auto_close=False, auto_refresh=False),
+                    timeout=45,
                 )
                 try:
                     from gemini_webapi.constants import AccountStatus
                 except ImportError:
                     AccountStatus = None  # type: ignore[assignment]
-                if AccountStatus is not None and getattr(candidate, "account_status", None) == AccountStatus.UNAUTHENTICATED:
+                if (
+                    AccountStatus is not None
+                    and getattr(candidate, "account_status", None) == AccountStatus.UNAUTHENTICATED
+                ):
                     raise WebContextUnavailable("Approval reconnection returned an unauthenticated session.")
                 if current_account_key() != owner:
                     raise WebContextUnavailable("Approval account changed while reconnecting.")
@@ -633,163 +674,159 @@ async def watch_web_task_approvals() -> None:
     consecutive_rate_limits = 0
     gateway_absent_checks = 0
     try:
-      while web_task_approvals_enabled():
-        if _YIELD_TO_LOCAL_GATEWAY.get():
-            if await _local_gateway_running_async():
-                gateway_absent_checks = 0
-                await asyncio.sleep(30.0)
-                continue
-            gateway_absent_checks += 1
-            if gateway_absent_checks < 2:
-                # Avoid a multi-MCP thundering herd during brief gateway restarts.
-                await asyncio.sleep(30.0)
-                continue
-        explicit_poll = bool(os.environ.get("GEMINI_TASK_APPROVAL_POLL_SECONDS", "").strip())
-        sleep_seconds = _approval_poll_seconds()
-        try:
-            with without_browser_cookie_refresh():
-                await await_before_deadline(initialize_client(), timeout=60)
-            scan_start = time.monotonic()
-            await await_before_deadline(
-                connection.scan(watcher, get_gemini_client(), OperationStore()),
-                timeout=_WATCHER_SCAN_TIMEOUT_SECONDS,
-            )
-            consecutive_failures = 0
-            consecutive_rate_limits = 0
-            summary = watcher.last_scan_summary
-            now_wall = getattr(time, "time", _REAL_WALL_TIME)()
-            with _WEB_APPROVAL_TELEMETRY_LOCK:
-                _WEB_APPROVAL_TELEMETRY["last_scan_at"] = round(now_wall, 3)
-                if isinstance(summary, dict):
-                    _WEB_APPROVAL_TELEMETRY["active_tasks"] = int(summary.get("active_tasks") or 0)
-                    newly_approved = summary.get("approved") or []
-                    if newly_approved:
-                        _WEB_APPROVAL_TELEMETRY["approved_total"] = int(_WEB_APPROVAL_TELEMETRY["approved_total"]) + len(newly_approved)
-                        recent_list = list(_WEB_APPROVAL_TELEMETRY["recent_approvals"])
-                        for approved_cid in newly_approved:
-                            recent_list.insert(0, {"chat_id": str(approved_cid), "timestamp": round(now_wall, 3)})
-                        _WEB_APPROVAL_TELEMETRY["recent_approvals"] = recent_list[:20]
-                    if not summary.get("errors"):
-                        _WEB_APPROVAL_TELEMETRY["last_error"] = None
-                        _WEB_APPROVAL_TELEMETRY["last_error_at"] = None
-                    else:
-                        _WEB_APPROVAL_TELEMETRY["last_error"] = f"unverified:{len(summary['errors'])}"
-                        _WEB_APPROVAL_TELEMETRY["last_error_at"] = round(now_wall, 3)
-            if (
-                not explicit_poll
-                and isinstance(summary, dict)
-                and not summary.get("errors")
-                and (summary.get("active_tasks") or summary.get("approved") or watcher.has_inflight_mac_approvals())
-            ):
-                # Count discovery time towards the target interval. Keep a
-                # pause even after a slow pass, and never overlap scans.
-                elapsed = time.monotonic() - scan_start
-                sleep_seconds = max(1.0, _ACTIVE_BURST_APPROVAL_POLL_SECONDS - elapsed)
-            elif (
-                isinstance(summary, dict)
-                and summary.get("active_tasks") == 0
-                and not summary.get("approved")
-                and not summary.get("errors")
-                and not watcher.has_inflight_mac_approvals()
-            ):
-                sleep_seconds = max(sleep_seconds, _IDLE_APPROVAL_POLL_SECONDS)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            with _WEB_APPROVAL_TELEMETRY_LOCK:
-                _WEB_APPROVAL_TELEMETRY["last_error"] = type(error).__name__
-                _WEB_APPROVAL_TELEMETRY["last_error_at"] = round(getattr(time, "time", _REAL_WALL_TIME)(), 3)
-            is_rate_limited = (
-                isinstance(error, ClientRateLimited)
-                or classify_exception(error).error_code == "RATE_LIMITED"
-            )
-            if is_rate_limited:
-                consecutive_failures += 1
-                consecutive_rate_limits += 1
-                retry_after = getattr(error, "retry_after_seconds", None)
-                base = (
-                    max(sleep_seconds, float(retry_after))
-                    if isinstance(retry_after, (int, float)) and retry_after > 0
-                    else max(sleep_seconds, 30.0)
+        while web_task_approvals_enabled():
+            if _YIELD_TO_LOCAL_GATEWAY.get():
+                if await _local_gateway_running_async():
+                    gateway_absent_checks = 0
+                    await asyncio.sleep(30.0)
+                    continue
+                gateway_absent_checks += 1
+                if gateway_absent_checks < 2:
+                    # Avoid a multi-MCP thundering herd during brief gateway restarts.
+                    await asyncio.sleep(30.0)
+                    continue
+            explicit_poll = bool(os.environ.get("GEMINI_TASK_APPROVAL_POLL_SECONDS", "").strip())
+            sleep_seconds = _approval_poll_seconds()
+            try:
+                with without_browser_cookie_refresh():
+                    await await_before_deadline(initialize_client(), timeout=60)
+                scan_start = time.monotonic()
+                await await_before_deadline(
+                    connection.scan(watcher, get_gemini_client(), OperationStore()),
+                    timeout=_WATCHER_SCAN_TIMEOUT_SECONDS,
                 )
-                sleep_seconds = min(
-                    base * (2 ** min(consecutive_rate_limits - 1, 4)),
-                    _WATCHER_RATE_LIMIT_MAX_BACKOFF_SECONDS,
-                )
-                logger.warning("Web Task approval scan rate-limited retry_in=%.1fs", sleep_seconds)
-            else:
-                consecutive_failures += 1
+                consecutive_failures = 0
                 consecutive_rate_limits = 0
-                is_managed_auth_error = isinstance(error, ClientAuthenticationRequired)
-                is_auth_error = (
-                    is_managed_auth_error
-                    or type(error).__name__ == "AuthError"
+                summary = watcher.last_scan_summary
+                now_wall = getattr(time, "time", _REAL_WALL_TIME)()
+                with _WEB_APPROVAL_TELEMETRY_LOCK:
+                    _WEB_APPROVAL_TELEMETRY["last_scan_at"] = round(now_wall, 3)
+                    if isinstance(summary, dict):
+                        _WEB_APPROVAL_TELEMETRY["active_tasks"] = int(summary.get("active_tasks") or 0)
+                        newly_approved = summary.get("approved") or []
+                        if newly_approved:
+                            _WEB_APPROVAL_TELEMETRY["approved_total"] = int(
+                                _WEB_APPROVAL_TELEMETRY["approved_total"]
+                            ) + len(newly_approved)
+                            recent_list = list(_WEB_APPROVAL_TELEMETRY["recent_approvals"])
+                            for approved_cid in newly_approved:
+                                recent_list.insert(0, {"chat_id": str(approved_cid), "timestamp": round(now_wall, 3)})
+                            _WEB_APPROVAL_TELEMETRY["recent_approvals"] = recent_list[:20]
+                        if not summary.get("errors"):
+                            _WEB_APPROVAL_TELEMETRY["last_error"] = None
+                            _WEB_APPROVAL_TELEMETRY["last_error_at"] = None
+                        else:
+                            _WEB_APPROVAL_TELEMETRY["last_error"] = f"unverified:{len(summary['errors'])}"
+                            _WEB_APPROVAL_TELEMETRY["last_error_at"] = round(now_wall, 3)
+                if (
+                    not explicit_poll
+                    and isinstance(summary, dict)
+                    and not summary.get("errors")
+                    and (summary.get("active_tasks") or summary.get("approved") or watcher.has_inflight_mac_approvals())
+                ):
+                    # Count discovery time towards the target interval. Keep a
+                    # pause even after a slow pass, and never overlap scans.
+                    elapsed = time.monotonic() - scan_start
+                    sleep_seconds = max(1.0, _ACTIVE_BURST_APPROVAL_POLL_SECONDS - elapsed)
+                elif (
+                    isinstance(summary, dict)
+                    and summary.get("active_tasks") == 0
+                    and not summary.get("approved")
+                    and not summary.get("errors")
+                    and not watcher.has_inflight_mac_approvals()
+                ):
+                    sleep_seconds = max(sleep_seconds, _IDLE_APPROVAL_POLL_SECONDS)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                with _WEB_APPROVAL_TELEMETRY_LOCK:
+                    _WEB_APPROVAL_TELEMETRY["last_error"] = type(error).__name__
+                    _WEB_APPROVAL_TELEMETRY["last_error_at"] = round(getattr(time, "time", _REAL_WALL_TIME)(), 3)
+                is_rate_limited = (
+                    isinstance(error, ClientRateLimited) or classify_exception(error).error_code == "RATE_LIMITED"
                 )
-                is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
-                active_busy = _has_active_gateway_requests()
-                # Metadata failures do not establish a broken shared transport.
-                # The client manager owns authentication recovery and its retry gate;
-                # new verified credentials already bypass that gate without a reset.
-                should_recover = (
-                    not active_busy
-                    and not is_managed_auth_error
-                    and not is_context_hiccup
-                    and (
-                        is_auth_error
-                        or consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD
+                if is_rate_limited:
+                    consecutive_failures += 1
+                    consecutive_rate_limits += 1
+                    retry_after = getattr(error, "retry_after_seconds", None)
+                    base = (
+                        max(sleep_seconds, float(retry_after))
+                        if isinstance(retry_after, (int, float)) and retry_after > 0
+                        else max(sleep_seconds, 30.0)
                     )
-                )
-                logger.warning(
-                    "Web Task approval scan unavailable error_type=%s failures=%d recover=%s",
-                    type(error).__name__,
-                    consecutive_failures,
-                    should_recover,
-                )
-                if should_recover:
-                    async def recover_if_idle() -> None:
-                        # The deadline helper schedules a task. A request may
-                        # become active after the first probe but before it runs.
-                        if not _has_active_gateway_requests():
-                            await recover_client_connection(refresh_browser_cookie=is_auth_error)
-
-                    try:
-                        await await_before_deadline(
-                            recover_if_idle(),
-                            timeout=15,
-                        )
-                    except Exception as recover_error:
-                        logger.warning(
-                            "Web Task approval client recovery failed error_type=%s",
-                            type(recover_error).__name__,
-                        )
-                mac_approved = 0
-                if is_auth_error and mac_app_approvals_enabled():
-                    try:
-                        mac_approved = int(
-                            await await_before_deadline(
-                                _approve_mac_gemini_app_unauthenticated_fallback(),
-                                timeout=60,
-                            )
-                            or 0
-                        )
-                    except Exception as mac_error:
-                        logger.warning(
-                            "Mac Gemini.app auth-fallback approval failed error_type=%s",
-                            type(mac_error).__name__,
-                        )
-                if mac_approved > 0 or (is_context_hiccup and connection.failures == consecutive_failures == 3):
-                    sleep_seconds = _approval_poll_seconds()
-                elif is_auth_error and mac_app_approvals_enabled():
                     sleep_seconds = min(
-                        sleep_seconds * (2 ** min(consecutive_failures - 1, 1)),
-                        10.0,
+                        base * (2 ** min(consecutive_rate_limits - 1, 4)),
+                        _WATCHER_RATE_LIMIT_MAX_BACKOFF_SECONDS,
                     )
+                    logger.warning("Web Task approval scan rate-limited retry_in=%.1fs", sleep_seconds)
                 else:
-                    sleep_seconds = min(
-                        sleep_seconds * (2 ** min(consecutive_failures - 1, 3)),
-                        _WATCHER_MAX_BACKOFF_SECONDS,
+                    consecutive_failures += 1
+                    consecutive_rate_limits = 0
+                    is_managed_auth_error = isinstance(error, ClientAuthenticationRequired)
+                    is_auth_error = is_managed_auth_error or type(error).__name__ == "AuthError"
+                    is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
+                    active_busy = _has_active_gateway_requests()
+                    # Metadata failures do not establish a broken shared transport.
+                    # The client manager owns authentication recovery and its retry gate;
+                    # new verified credentials already bypass that gate without a reset.
+                    should_recover = (
+                        not active_busy
+                        and not is_managed_auth_error
+                        and not is_context_hiccup
+                        and (is_auth_error or consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD)
                     )
-        await asyncio.sleep(sleep_seconds)
+                    logger.warning(
+                        "Web Task approval scan unavailable error_type=%s failures=%d recover=%s",
+                        type(error).__name__,
+                        consecutive_failures,
+                        should_recover,
+                    )
+                    if should_recover:
+
+                        async def recover_if_idle() -> None:
+                            # The deadline helper schedules a task. A request may
+                            # become active after the first probe but before it runs.
+                            if not _has_active_gateway_requests():
+                                await recover_client_connection(refresh_browser_cookie=is_auth_error)
+
+                        try:
+                            await await_before_deadline(
+                                recover_if_idle(),
+                                timeout=15,
+                            )
+                        except Exception as recover_error:
+                            logger.warning(
+                                "Web Task approval client recovery failed error_type=%s",
+                                type(recover_error).__name__,
+                            )
+                    mac_approved = 0
+                    if is_auth_error and mac_app_approvals_enabled():
+                        try:
+                            mac_approved = int(
+                                await await_before_deadline(
+                                    _approve_mac_gemini_app_unauthenticated_fallback(),
+                                    timeout=60,
+                                )
+                                or 0
+                            )
+                        except Exception as mac_error:
+                            logger.warning(
+                                "Mac Gemini.app auth-fallback approval failed error_type=%s",
+                                type(mac_error).__name__,
+                            )
+                    if mac_approved > 0 or (is_context_hiccup and connection.failures == consecutive_failures == 3):
+                        sleep_seconds = _approval_poll_seconds()
+                    elif is_auth_error and mac_app_approvals_enabled():
+                        sleep_seconds = min(
+                            sleep_seconds * (2 ** min(consecutive_failures - 1, 1)),
+                            10.0,
+                        )
+                    else:
+                        sleep_seconds = min(
+                            sleep_seconds * (2 ** min(consecutive_failures - 1, 3)),
+                            _WATCHER_MAX_BACKOFF_SECONDS,
+                        )
+            await asyncio.sleep(sleep_seconds)
     finally:
-      watcher.cancel_inflight_mac_approvals()
-      await connection.close()
+        watcher.cancel_inflight_mac_approvals()
+        await connection.close()

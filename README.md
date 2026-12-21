@@ -25,7 +25,7 @@ Because `gemini-web-core` and `gemini-auto-approver` are packaged independently,
 
 - `gemini_web_core.cookie_manager` / `cookie_browser_discovery` / `cookie_types` / `browser_session_cache` / `client_manager` / `client_manager_health` / `client_wrapper` — cookie auth, discovery, session cache, refresh & client lifecycle
 - `gemini_web_core.thinking_client` / `thinking_client_options` / `thinking_request_options` — Thinking/Learning, request option injection & Web RPC transport
-- `gemini_web_core.infrastructure.rpc_contracts` / `rpc_parsers` / `media_companions` / `account_identity` / `model_policy_store` / `sdk_auth_logging` / `webchannel` / `rfb` — reverse-engineered wire codecs & account/policy stores
+- `gemini_web_core.infrastructure.rpc_contracts` / `rpc_contracts_account` / `rpc_contracts_account_codec` / `rpc_contracts_chat` / `rpc_parsers` / `rpc_parsers_account` / `rpc_parsers_chat` / `rpc_parsers_chat_chunks` / `rpc_parsers_chat_stream` / `media_companions` / `account_identity` / `model_policy_store` / `webchannel` / `rfb` and `gemini_web_core.sdk_auth_logging` — reverse-engineered wire codecs & account/policy stores
 - `gemini_web_core.services.process_session_transport` / `cleanup_scope` / `macos_ax` / `model_policy` / `quota` / `resilience` / `streams` / `web_task_approvals` / `web_task_approval_actions` / `web_task_approval_cards` — shared runtime services
 - `gemini_web_core.remote_chat_cleanup_manager` / `infrastructure.operation_store` / `domain.results` — SQLite ledgers, domain result types & owned-chat cleanup
 

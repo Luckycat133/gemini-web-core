@@ -22,7 +22,9 @@ class ModelPolicyStore:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         with open_sqlite_regular_nofollow(self.path, timeout=10) as db:
             try:
-                db.execute("CREATE TABLE IF NOT EXISTS flash_quota_evidence (account_key TEXT PRIMARY KEY, observed_at REAL NOT NULL, expires_at REAL NOT NULL)")
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS flash_quota_evidence (account_key TEXT PRIMARY KEY, observed_at REAL NOT NULL, expires_at REAL NOT NULL)"
+                )
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS quota_reset_snapshots ("
                     "account_key TEXT PRIMARY KEY, quota_window TEXT NOT NULL, reset_at TEXT NOT NULL, "
@@ -81,7 +83,9 @@ class ModelPolicyStore:
             return False
         now = self.clock()
         with self._connect() as db:
-            row = db.execute("SELECT observed_at, expires_at FROM flash_quota_evidence WHERE account_key=?", (account_key,)).fetchone()
+            row = db.execute(
+                "SELECT observed_at, expires_at FROM flash_quota_evidence WHERE account_key=?", (account_key,)
+            ).fetchone()
             return bool(row and row[0] <= now < row[1])
 
     def clear_flash_exhausted(self, account_key: str | None, *, observed_before: float | None = None) -> None:
@@ -90,5 +94,7 @@ class ModelPolicyStore:
                 if observed_before is None:
                     db.execute("DELETE FROM flash_quota_evidence WHERE account_key=?", (account_key,))
                 else:
-                    db.execute("DELETE FROM flash_quota_evidence WHERE account_key=? AND observed_at<=?",
-                               (account_key, observed_before))
+                    db.execute(
+                        "DELETE FROM flash_quota_evidence WHERE account_key=? AND observed_at<=?",
+                        (account_key, observed_before),
+                    )
