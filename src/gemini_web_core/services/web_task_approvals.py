@@ -635,7 +635,7 @@ async def watch_web_task_approvals() -> None:
     try:
       while web_task_approvals_enabled():
         if _YIELD_TO_LOCAL_GATEWAY.get():
-            if local_gateway_running():
+            if await _local_gateway_running_async():
                 gateway_absent_checks = 0
                 await asyncio.sleep(30.0)
                 continue

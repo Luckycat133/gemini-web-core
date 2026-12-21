@@ -479,12 +479,14 @@ async def _approve_mac_gemini_app_unparsed_task(client: Any, owner: str, chat_id
         with _MAC_STATE_LOCK:
             if getattr(parent, "_MAC_APP_AX_BUSY", False) or _MAC_APP_AX_BUSY:
                 return False
-            _MAC_APP_AX_BUSY = parent._MAC_APP_AX_BUSY = True
+            _MAC_APP_AX_BUSY = True
+            setattr(parent, "_MAC_APP_AX_BUSY", True)
         try:
             return (await still_waiting() and bool(await getattr(parent, "_approve_mac_gemini_app_unauthenticated_fallback_impl", _approve_mac_gemini_app_unauthenticated_fallback_impl)(target_chat_id=chat_id, before_click=still_waiting)))
         finally:
             with _MAC_STATE_LOCK:
-                _MAC_APP_AX_BUSY = parent._MAC_APP_AX_BUSY = False
+                _MAC_APP_AX_BUSY = False
+                setattr(parent, "_MAC_APP_AX_BUSY", False)
 
 async def _press_mac_unparsed_card(
     pid: int, wid: int, chat_id: str, found: tuple[str, str], before_click: Callable[[], Awaitable[bool]],
