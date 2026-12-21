@@ -754,6 +754,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
         fresh_env = os.environ.get("GEMINI_API_FRESH_INIT", "").strip().lower() in {"1", "true", "yes"}
         auto_refresh = bool(kwargs.get("auto_refresh", True))
         already_used_cache = bool(getattr(self, "_bootstrap_cache_used", False))
+        pre_init_cookies = dict(getattr(self, "cookies", {}) or {})
         if (
             use_bootstrap_cache
             and not fresh_env
@@ -761,7 +762,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
             and not already_used_cache
             and not getattr(self, "_running", False)
         ):
-            cached = load_bootstrap_cache(getattr(self, "cookies", {}) or {})
+            cached = load_bootstrap_cache(pre_init_cookies)
             if cached is not None:
                 import random
                 import uuid
@@ -806,7 +807,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
         if isinstance(abuse, dict) and abuse.get("is_clean") is True:
             with suppress(Exception):
                 save_bootstrap_cache(
-                    getattr(self, "cookies", {}) or {},
+                    pre_init_cookies,
                     access_token=str(getattr(self, "access_token", "") or ""),
                     build_label=str(getattr(self, "build_label", "") or ""),
                     session_id=str(getattr(self, "session_id", "") or ""),

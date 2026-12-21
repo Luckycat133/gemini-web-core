@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.27 (2026-12-21)
+
+- **Fix Bootstrap Cache Cookie Fingerprint Parity (`thinking_client.py`):**
+  - Fingerprint the pre-`init()` input cookies when saving `.cli_bootstrap_cache.json` so subsequent CLI cold starts hit the warm bootstrap cache even when Google rotates response cookies during `super().init()`.
+
 ## 0.1.26 (2026-12-21)
 
 - **Short-TTL Cold-Start Bootstrap Cache (`browser_session_cache.py`, `thinking_client.py`, `client_manager.py`):**
