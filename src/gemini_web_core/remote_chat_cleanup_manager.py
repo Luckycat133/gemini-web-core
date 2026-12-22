@@ -298,9 +298,7 @@ class RemoteChatCleanupManager:
         with self._lock:
             self._timer_generation += 1
             generation = self._timer_generation
-            task = loop.create_task(
-                self._delete_after_delay(cid, delete_at, account=account, generation=generation)
-            )
+            task = loop.create_task(self._delete_after_delay(cid, delete_at, account=account, generation=generation))
             old_entry = self._scheduled_timers.get(timer_key)
             if old_entry is not None:
                 _old_gen, old_timer = old_entry
@@ -319,7 +317,9 @@ class RemoteChatCleanupManager:
         task.add_done_callback(_on_timer_done)
         return observation
 
-    async def _delete_after_delay(self, cid: str, delete_at: float, *, account: str | None = None, generation: int = 0) -> None:
+    async def _delete_after_delay(
+        self, cid: str, delete_at: float, *, account: str | None = None, generation: int = 0
+    ) -> None:
         """延迟删除任务"""
         try:
             remaining = max(0.0, delete_at - time.time())
@@ -664,6 +664,7 @@ class RemoteChatCleanupManager:
                         cid,
                         type(error).__name__,
                     )
+                    raise RuntimeError("Cleanup Task metadata deletion failed") from error
                 if await self._task_is_present(client, account, cid):
                     raise RuntimeError("Cleanup Task goal is still present")
                 absent, _details = await observe_chat_absence(
@@ -730,7 +731,9 @@ class RemoteChatCleanupManager:
             source=source,
         )
         with self._lock:
-            if account_matches(self._active_account, account) and account_matches(self._account_key_provider(), account):
+            if account_matches(self._active_account, account) and account_matches(
+                self._account_key_provider(), account
+            ):
                 self._pending_cleanup.pop(cid, None)
                 self._completed_cleanup[cid] = observation
                 self._cleanup_observations[cid] = observation
@@ -784,7 +787,9 @@ class RemoteChatCleanupManager:
             source=source,
         )
         with self._lock:
-            if account_matches(self._active_account, account) and account_matches(self._account_key_provider(), account):
+            if account_matches(self._active_account, account) and account_matches(
+                self._account_key_provider(), account
+            ):
                 pending = self._pending_cleanup.get(cid)
                 if pending is None:
                     pending = CleanupTask(delete_at=time.time(), source=source)

@@ -160,9 +160,7 @@ class CleanupStore:
                             delete_at REAL NOT NULL, source TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
                             diagnostic_id TEXT, lease_token TEXT, lease_until REAL,
                             PRIMARY KEY (account_key, chat_id))""")
-                        columns = {
-                            row["name"] for row in db.execute("PRAGMA table_info(cleanup)").fetchall()
-                        }
+                        columns = {row["name"] for row in db.execute("PRAGMA table_info(cleanup)").fetchall()}
                         if not expected_columns.issubset(columns):
                             raise sqlite3.OperationalError("cleanup table schema mismatch")
                         db.commit()
@@ -171,7 +169,10 @@ class CleanupStore:
                             db.rollback()
                         raise
                     resolved_path, stat_sig = self._resolve_db_path(db, self.path)
-                    if len(self._initialized_paths) >= self._MAX_INITIALIZED_PATHS and resolved_path not in self._initialized_paths:
+                    if (
+                        len(self._initialized_paths) >= self._MAX_INITIALIZED_PATHS
+                        and resolved_path not in self._initialized_paths
+                    ):
                         oldest_key = next(iter(self._initialized_paths))
                         self._initialized_paths.pop(oldest_key, None)
                     self._initialized_paths[resolved_path] = stat_sig
@@ -273,7 +274,9 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid, caller="reopen_verified_present")
             if resolved is None:
-                logger.debug("CleanupStore.reopen_verified_present skipped ambiguous/unresolved account=%s cid=%s", account, cid)
+                logger.debug(
+                    "CleanupStore.reopen_verified_present skipped ambiguous/unresolved account=%s cid=%s", account, cid
+                )
                 return
             account = resolved
             db.execute(
@@ -286,7 +289,9 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid, caller="record_verified_absence")
             if resolved is None:
-                logger.debug("CleanupStore.record_verified_absence skipped ambiguous/unresolved account=%s cid=%s", account, cid)
+                logger.debug(
+                    "CleanupStore.record_verified_absence skipped ambiguous/unresolved account=%s cid=%s", account, cid
+                )
                 return False
             account = resolved
             now = time.time()
@@ -303,7 +308,11 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid, caller="record_explicit_verified_absence")
             if resolved is None:
-                logger.debug("CleanupStore.record_explicit_verified_absence skipped ambiguous/unresolved account=%s cid=%s", account, cid)
+                logger.debug(
+                    "CleanupStore.record_explicit_verified_absence skipped ambiguous/unresolved account=%s cid=%s",
+                    account,
+                    cid,
+                )
                 return False
             account = resolved
             return (
@@ -332,7 +341,9 @@ class CleanupStore:
         with self._connect() as db:
             resolved = self._resolve_account(db, account, cid, caller="expedite_pending")
             if resolved is None:
-                logger.debug("CleanupStore.expedite_pending skipped ambiguous/unresolved account=%s cid=%s", account, cid)
+                logger.debug(
+                    "CleanupStore.expedite_pending skipped ambiguous/unresolved account=%s cid=%s", account, cid
+                )
                 return
             account = resolved
             db.execute(

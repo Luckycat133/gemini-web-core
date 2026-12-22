@@ -434,7 +434,8 @@ def parse_workflow_turn(
         complete
         and isinstance(text, str)
         and (
-            "[[googleusercontent.com/action_card](https://googleusercontent.com/action_card)_googleusercontent.com/action_card_content/](https://googleusercontent.com/action_card_content/)" in text
+            "[[googleusercontent.com/action_card](https://googleusercontent.com/action_card)_googleusercontent.com/action_card_content/](https://googleusercontent.com/action_card_content/)"
+            in text
             or "http://googleusercontent.com/action_card_content/" in text
             or "https://googleusercontent.com/action_card_content/" in text
         )

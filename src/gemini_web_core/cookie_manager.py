@@ -159,7 +159,10 @@ class CookieManager:
             from . import client_wrapper as _client_wrapper
 
             wrapper_fn = getattr(_client_wrapper, "list_browser_cookie_profiles", None)
-            if callable(wrapper_fn) and getattr(wrapper_fn, "__func__", wrapper_fn) is not CookieManager.list_browser_cookie_profiles:
+            if (
+                callable(wrapper_fn)
+                and getattr(wrapper_fn, "__func__", wrapper_fn) is not CookieManager.list_browser_cookie_profiles
+            ):
                 return wrapper_fn(browser, validate=validate)
             return []
 
