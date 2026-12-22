@@ -264,7 +264,8 @@ def _resolve_approval_model(client: Any, model_id: str | None) -> tuple[Any, str
                     break
         if matched is not None:
             family = model_policy_family(matched)
-            return matched, ("unspecified" if family == "auto" else "task")
+            purpose = "unspecified" if family in {"auto", "unknown"} else "task"
+            return matched, purpose
     return None
 
 
