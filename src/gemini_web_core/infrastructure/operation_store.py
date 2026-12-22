@@ -77,6 +77,29 @@ class OperationStore:
     def _initialize_schema(connection: sqlite3.Connection, *, read_only: bool = False) -> None:
         _initialize_schema_impl(connection, read_only=read_only)
 
+    @staticmethod
+    def _prune_expired_operations(
+        db: sqlite3.Connection,
+        cutoff: float,
+        *,
+        exclude_operation_id: str | None = None,
+    ) -> None:
+        if exclude_operation_id is None:
+            db.execute(
+                f"DELETE FROM operations WHERE created_at <= ? AND cleanup_protected=0 AND NOT ({_UNVERIFIED_WEB_MEDIA})",
+                (cutoff, OMNI_VIDEO_API_BACKEND),
+            )
+        else:
+            db.execute(
+                f"""DELETE FROM operations WHERE created_at <= ? AND cleanup_protected=0
+                     AND operation_id <> ? AND NOT ({_UNVERIFIED_WEB_MEDIA})""",
+                (cutoff, exclude_operation_id, OMNI_VIDEO_API_BACKEND),
+            )
+        db.execute(
+            """DELETE FROM operation_artifacts
+               WHERE NOT EXISTS (SELECT 1 FROM operations o WHERE o.operation_id = operation_artifacts.operation_id)"""
+        )
+
     def create(
         self,
         operation_id: str,
@@ -90,13 +113,7 @@ class OperationStore:
         now = self.clock()
         account = current_account_key()
         with self._connect() as db:
-            db.execute(
-                f"DELETE FROM operations WHERE created_at <= ? AND cleanup_protected=0 AND NOT ({_UNVERIFIED_WEB_MEDIA})",
-                (now - RETENTION_SECONDS, OMNI_VIDEO_API_BACKEND),
-            )
-            db.execute(
-                "DELETE FROM operation_artifacts WHERE operation_id NOT IN (SELECT operation_id FROM operations)"
-            )
+            self._prune_expired_operations(db, now - RETENTION_SECONDS)
             db.execute(
                 """INSERT INTO operations
                 (operation_id, operation, state, phase, created_at, updated_at, verification_status,
@@ -149,14 +166,7 @@ class OperationStore:
         if (source_operation_id is None) != (source_artifact_id is None):
             raise ValueError("image lineage requires both source operation and artifact IDs")
         with self._connect() as db:
-            db.execute(
-                f"""DELETE FROM operations WHERE created_at <= ? AND cleanup_protected=0
-                     AND operation_id <> ? AND NOT ({_UNVERIFIED_WEB_MEDIA})""",
-                (now - RETENTION_SECONDS, operation_id, OMNI_VIDEO_API_BACKEND),
-            )
-            db.execute(
-                "DELETE FROM operation_artifacts WHERE operation_id NOT IN (SELECT operation_id FROM operations)"
-            )
+            self._prune_expired_operations(db, now - RETENTION_SECONDS, exclude_operation_id=operation_id)
             cursor = db.execute(
                 """INSERT OR IGNORE INTO operations
                 (operation_id, operation, state, phase, created_at, updated_at, verification_status,

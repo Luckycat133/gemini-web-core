@@ -2,9 +2,7 @@
 
 ## [Unreleased]
 
-- Harden `_upload_process_session_files()` with session/push_id/account scope re-verification before and after upload, and promote `CleanupStore._initialized_paths` LRU ordering (`OrderedDict.move_to_end`).
-- Add `CookieManager.list_browser_cookie_profiles()` compatibility wrapper and harden `_upload_process_session_files()` attachment scope checks, pre-flight file validation, and reference validation.
-- Harden `CleanupStore` database stat target, `RemoteChatCleanupManager` monotonic sleep pacing, read-only `OperationStore` schema guard, and short-TTL `local_gateway_running()` probe cache.
+- Fix `CookieManager.list_browser_cookie_profiles()` recursion fallback and guard `CleanupStore._initialized_paths` with a thread lock and `OrderedDict` LRU eviction (`d65c4e7`, `0805a4e`, `1339a58`, `3d8abb3`, `6c5c1c9`, `d8c85af`).
 - Align CI `mypy` target list with `AGENTS.md`, align `README.zh-CN.md` `macos_ax` module placement, and add `.coverage`/`coverage.xml`/`.DS_Store` to `.gitignore`.
 - Add generation-token isolation for delayed cleanup timers, lease-renewal mismatch/decline logging, and `(st_dev, st_ino)` cache validation for `CleanupStore._connect()`.
 - Sync CI `mypy` target list with `AGENTS.md` (`operation_store.py`, `rpc_parsers_chat.py`, `web_task_approvals.py`) and harden `_mac_app_ax_lock()` stale loop pruning.

@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -36,7 +38,8 @@ class CleanupStore:
 
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path) if path is not None else default_cleanup_db_path()
-        self._initialized_paths: dict[Path, tuple[int, int]] = {}
+        self._initialized_paths: OrderedDict[Path, tuple[int, int]] = OrderedDict()
+        self._init_lock = threading.Lock()
 
     @staticmethod
     def _scoped_rows(db: sqlite3.Connection, account: str, cid: str | None = None) -> list[sqlite3.Row]:
@@ -146,7 +149,11 @@ class CleanupStore:
                     "lease_until",
                 }
                 resolved_path, stat_sig = self._resolve_db_path(db, self.path)
-                needs_init = self._initialized_paths.get(resolved_path) != stat_sig
+                with self._init_lock:
+                    cached_sig = self._initialized_paths.get(resolved_path)
+                    if cached_sig == stat_sig:
+                        self._initialized_paths.move_to_end(resolved_path)
+                needs_init = cached_sig != stat_sig
                 if not needs_init:
                     table_info = db.execute("PRAGMA table_info(cleanup)").fetchall()
                     columns = {row["name"] for row in table_info}
@@ -169,14 +176,13 @@ class CleanupStore:
                             db.rollback()
                         raise
                     resolved_path, stat_sig = self._resolve_db_path(db, self.path)
-                    if (
-                        len(self._initialized_paths) >= self._MAX_INITIALIZED_PATHS
-                        and resolved_path not in self._initialized_paths
-                    ):
-                        oldest_key = next(iter(self._initialized_paths))
-                        self._initialized_paths.pop(oldest_key, None)
-                    self._initialized_paths[resolved_path] = stat_sig
-                    if hasattr(self._initialized_paths, "move_to_end"):
+                    with self._init_lock:
+                        if (
+                            len(self._initialized_paths) >= self._MAX_INITIALIZED_PATHS
+                            and resolved_path not in self._initialized_paths
+                        ):
+                            self._initialized_paths.popitem(last=False)
+                        self._initialized_paths[resolved_path] = stat_sig
                         self._initialized_paths.move_to_end(resolved_path)
                 with db:
                     yield db
