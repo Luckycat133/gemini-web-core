@@ -46,9 +46,12 @@ from .operation_store_queries import (
 class OperationStore:
     """Store identifiers and state only, never prompts, reports or credentials."""
 
+    _PRUNE_INTERVAL_SECONDS = 60.0
+
     def __init__(self, path: Path | str | None = None, *, clock: Callable[[], float] = time.time):
         self.path = Path(path) if path is not None else default_operation_db_path()
         self.clock = clock
+        self._last_prune_at: float | None = None
 
     @contextmanager
     def _connect(self, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
@@ -76,6 +79,14 @@ class OperationStore:
     @staticmethod
     def _initialize_schema(connection: sqlite3.Connection, *, read_only: bool = False) -> None:
         _initialize_schema_impl(connection, read_only=read_only)
+
+    def _maybe_prune_expired_operations(
+        self, db: sqlite3.Connection, now: float, *, exclude_operation_id: str | None = None
+    ) -> None:
+        if self._last_prune_at is not None and (now - self._last_prune_at) < self._PRUNE_INTERVAL_SECONDS:
+            return
+        self._prune_expired_operations(db, now - RETENTION_SECONDS, exclude_operation_id=exclude_operation_id)
+        self._last_prune_at = now
 
     @staticmethod
     def _prune_expired_operations(
@@ -113,7 +124,7 @@ class OperationStore:
         now = self.clock()
         account = current_account_key()
         with self._connect() as db:
-            self._prune_expired_operations(db, now - RETENTION_SECONDS)
+            self._maybe_prune_expired_operations(db, now)
             db.execute(
                 """INSERT INTO operations
                 (operation_id, operation, state, phase, created_at, updated_at, verification_status,
@@ -166,7 +177,7 @@ class OperationStore:
         if (source_operation_id is None) != (source_artifact_id is None):
             raise ValueError("image lineage requires both source operation and artifact IDs")
         with self._connect() as db:
-            self._prune_expired_operations(db, now - RETENTION_SECONDS, exclude_operation_id=operation_id)
+            self._maybe_prune_expired_operations(db, now, exclude_operation_id=operation_id)
             cursor = db.execute(
                 """INSERT OR IGNORE INTO operations
                 (operation_id, operation, state, phase, created_at, updated_at, verification_status,

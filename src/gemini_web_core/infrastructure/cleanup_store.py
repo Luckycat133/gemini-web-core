@@ -38,7 +38,7 @@ class CleanupStore:
 
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path) if path is not None else default_cleanup_db_path()
-        self._initialized_paths: OrderedDict[Path, tuple[int, int]] = OrderedDict()
+        self._initialized_paths: OrderedDict[Path, tuple[int, int] | None] = OrderedDict()
         self._init_lock = threading.Lock()
 
     @staticmethod
@@ -126,10 +126,13 @@ class CleanupStore:
         return None
 
     @staticmethod
-    def _resolve_db_path(db: sqlite3.Connection, fallback: Path) -> tuple[Path, tuple[int, int]]:
+    def _resolve_db_path(db: sqlite3.Connection, fallback: Path) -> tuple[Path, tuple[int, int] | None]:
         db_file = db.execute("PRAGMA database_list").fetchone()["file"] or str(fallback)
-        st = os.stat(db_file)
         resolved_path = Path(os.path.realpath(db_file))
+        try:
+            st = os.stat(db_file)
+        except FileNotFoundError:
+            return resolved_path, None
         return resolved_path, (st.st_dev, st.st_ino)
 
     @contextmanager
@@ -151,9 +154,9 @@ class CleanupStore:
                 resolved_path, stat_sig = self._resolve_db_path(db, self.path)
                 with self._init_lock:
                     cached_sig = self._initialized_paths.get(resolved_path)
-                    if cached_sig == stat_sig:
+                    if stat_sig is not None and cached_sig == stat_sig:
                         self._initialized_paths.move_to_end(resolved_path)
-                needs_init = cached_sig != stat_sig
+                needs_init = stat_sig is None or cached_sig != stat_sig
                 if not needs_init:
                     table_info = db.execute("PRAGMA table_info(cleanup)").fetchall()
                     columns = {row["name"] for row in table_info}
@@ -176,14 +179,15 @@ class CleanupStore:
                             db.rollback()
                         raise
                     resolved_path, stat_sig = self._resolve_db_path(db, self.path)
-                    with self._init_lock:
-                        if (
-                            len(self._initialized_paths) >= self._MAX_INITIALIZED_PATHS
-                            and resolved_path not in self._initialized_paths
-                        ):
-                            self._initialized_paths.popitem(last=False)
-                        self._initialized_paths[resolved_path] = stat_sig
-                        self._initialized_paths.move_to_end(resolved_path)
+                    if stat_sig is not None:
+                        with self._init_lock:
+                            if (
+                                len(self._initialized_paths) >= self._MAX_INITIALIZED_PATHS
+                                and resolved_path not in self._initialized_paths
+                            ):
+                                self._initialized_paths.popitem(last=False)
+                            self._initialized_paths[resolved_path] = stat_sig
+                            self._initialized_paths.move_to_end(resolved_path)
                 with db:
                     yield db
             finally:
@@ -246,8 +250,9 @@ class CleanupStore:
                     diagnostic_id=CASE WHEN cleanup.state='retained' THEN NULL ELSE cleanup.diagnostic_id END,
                     lease_token=CASE WHEN cleanup.state='retained' THEN NULL ELSE cleanup.lease_token END,
                     lease_until=CASE WHEN cleanup.state='retained' THEN NULL ELSE cleanup.lease_until END
-                    WHERE cleanup.state IN ('retained','pending')""",
-                    (account, cid, delete_at, source),
+                    WHERE cleanup.state IN ('retained','pending')
+                    AND (cleanup.lease_token IS NULL OR cleanup.lease_until <= ?)""",
+                    (account, cid, delete_at, source, current_time),
                 )
             elif override_retained:
                 db.execute(
@@ -255,8 +260,10 @@ class CleanupStore:
                     (account_key,chat_id,state,delete_at,source) VALUES (?,?,'pending',?,?)
                     ON CONFLICT(account_key,chat_id) DO UPDATE SET state='pending',
                     delete_at=excluded.delete_at, source=excluded.source, diagnostic_id=NULL,
-                    lease_token=NULL, lease_until=NULL WHERE cleanup.state='retained'""",
-                    (account, cid, delete_at, source),
+                    lease_token=NULL, lease_until=NULL
+                    WHERE cleanup.state='retained'
+                    AND (cleanup.lease_token IS NULL OR cleanup.lease_until <= ?)""",
+                    (account, cid, delete_at, source, current_time),
                 )
             else:
                 db.execute(
@@ -423,7 +430,7 @@ class CleanupStore:
                 )
                 if result.rowcount == 0:
                     existing = db.execute(
-                        "SELECT 1 FROM cleanup WHERE account_key=? AND chat_id=?",
+                        "SELECT state, lease_token, lease_until FROM cleanup WHERE account_key=? AND chat_id=?",
                         (account, cid),
                     ).fetchone()
                     if existing is None:
@@ -432,6 +439,15 @@ class CleanupStore:
                             (account_key, chat_id, state, source, attempts, delete_at, lease_token, lease_until)
                             VALUES (?, ?, 'pending', 'defer_protected', 0, ?, NULL, NULL)""",
                             (account, cid, now + 60),
+                        )
+                    elif existing["state"] == "pending" and (
+                        existing["lease_token"] is None or (existing["lease_until"] or 0) <= now
+                    ):
+                        db.execute(
+                            """UPDATE cleanup SET delete_at=MAX(delete_at, ?)
+                            WHERE account_key=? AND chat_id=? AND state='pending'
+                            AND (lease_token IS NULL OR lease_until<=?)""",
+                            (now + 60, account, cid, now),
                         )
             else:
                 db.execute(

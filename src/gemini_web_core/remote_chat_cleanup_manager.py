@@ -9,12 +9,15 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from pathlib import Path
 
 from .constants import DEFAULT_CHAT_RETENTION_SECONDS
 from .infrastructure.cleanup_store import CleanupStore
 from .infrastructure.account_identity import account_matches, current_account_key
+
+if TYPE_CHECKING:
+    from .infrastructure.operation_store import OperationStore
 from .domain import (
     CleanupObservation,
     CleanupState,
@@ -72,6 +75,8 @@ class RemoteChatCleanupManager:
         self._client_provider = client_provider
         self._retention_provider = retention_provider
         self._store = CleanupStore(store_path)
+        self._operation_store: OperationStore | None = None
+        self._operation_store_path: Path | None = None
         self._account_key_provider = account_key_provider or default_account_key
         self._cleanup_guard = cleanup_guard or (
             lambda cid: default_cleanup_guard(
@@ -80,6 +85,16 @@ class RemoteChatCleanupManager:
             )
         )
         self._active_account: str | None = None
+
+    def _get_operation_store(self) -> "OperationStore":
+        from .infrastructure.operation_store import OperationStore
+        from .infrastructure.operation_schema import default_operation_db_path
+
+        path = default_operation_db_path()
+        if self._operation_store is None or self._operation_store_path != path:
+            self._operation_store = OperationStore(path)
+            self._operation_store_path = path
+        return self._operation_store
 
     def _cancel_scheduled_timers_locked(self) -> None:
         for _gen, timer in self._scheduled_timers.values():
@@ -488,11 +503,10 @@ class RemoteChatCleanupManager:
                 self._cleanup_observations.pop(cid, None)
         return await self.delete_chat_result(cid, client=client, _expected_account=account)
 
-    @staticmethod
-    def _is_known_task(account: str, cid: str, source: str) -> bool:
-        from .infrastructure.operation_store import OperationStore
-
-        return source.partition(":")[0] == "gemini_run_task" or OperationStore().has_owned_task_chat(account, cid)
+    def _is_known_task(self, account: str, cid: str, source: str) -> bool:
+        return source.partition(":")[0] == "gemini_run_task" or self._get_operation_store().has_owned_task_chat(
+            account, cid
+        )
 
     async def _task_is_present(self, client: Any, account: str, cid: str) -> bool:
         from .services.web_context_transport import fetch_task_metadata
