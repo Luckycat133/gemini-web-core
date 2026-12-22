@@ -480,9 +480,9 @@ def discover_browser_cookies(
 
     for reason in (
         "BROWSER_COOKIE_ACCESS_TIMEOUT",
+        "BROWSER_COOKIE_ACCESS_DENIED",
         "BROWSER_COOKIE_AUTH_UNVERIFIED",
         "BROWSER_COOKIE_AUTH_REJECTED",
-        "BROWSER_COOKIE_ACCESS_DENIED",
         "BROWSER_COOKIE_ACCOUNT_MISMATCH",
     ):
         if reason in reasons:
