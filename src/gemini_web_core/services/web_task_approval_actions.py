@@ -1,3 +1,4 @@
+# fmt: off
 """Approval dispatchers for Web Task cards (browser RPC, DOM click, and macOS AX)."""
 
 from __future__ import annotations
@@ -848,3 +849,4 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                             },
                         )
     return approved_count
+# fmt: on

@@ -200,9 +200,7 @@ def read_firefox_profile_cookies(cookie_db: Path, cookie_names: set[str]) -> Dic
         return {
             row[0]: row[1]
             for row in cur
-            if row[0] in cookie_names
-            and row[0] not in {_GOOGLE_ACCOUNTS_COOKIE, _GEMINI_SESSION_COOKIE}
-            and row[1]
+            if row[0] in cookie_names and row[0] not in {_GOOGLE_ACCOUNTS_COOKIE, _GEMINI_SESSION_COOKIE} and row[1]
         }
     finally:
         conn.close()
@@ -385,8 +383,7 @@ def discover_browser_cookies(
         attempt_browsers = [browser]
     else:
         fallback_browsers = [
-            name for name in _SUPPORTED_BROWSERS
-            if name != browser and (name != "safari" or sys.platform == "darwin")
+            name for name in _SUPPORTED_BROWSERS if name != browser and (name != "safari" or sys.platform == "darwin")
         ]
         attempt_browsers = [browser, *fallback_browsers]
     reasons: set[str] = set()

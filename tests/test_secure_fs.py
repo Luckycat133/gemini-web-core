@@ -46,7 +46,7 @@ def test_read_bounded_regular_bytes_and_fifo(tmp_path: Path) -> None:
 
 def test_write_atomic_private_bytes_and_sqlite(tmp_path: Path) -> None:
     target = tmp_path / "sub" / "atomic.json"
-    assert secure_fs.write_atomic_private_bytes(target, b"{\"ok\":true}", mode=0o600) is True
+    assert secure_fs.write_atomic_private_bytes(target, b'{"ok":true}', mode=0o600) is True
     assert target.read_bytes() == b'{"ok":true}'
     if os.name == "posix":
         assert stat.S_IMODE(target.stat().st_mode) == 0o600

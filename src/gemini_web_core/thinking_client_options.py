@@ -114,9 +114,7 @@ def build_web_request_options(
         learning_mode_id=(
             int(learning_config["id"]) if learning_config is not None else None  # type: ignore[call-overload]
         ),
-        learning_x9b_field=(
-            str(learning_config["x9b_field"]) if learning_config is not None else None
-        ),
+        learning_x9b_field=(str(learning_config["x9b_field"]) if learning_config is not None else None),
         learning_x9b_value=(
             int(learning_config["x9b_value"]) if learning_config is not None else None  # type: ignore[call-overload]
         ),
@@ -170,11 +168,14 @@ def resolve_media_companion_options(catalog: Any, options: WebRequestOptions) ->
         if formats:
             wanted_id = 64 if is_gif else 65
             img_choices = [
-                choice for group in formats for choice in group.options
-                if choice.id == wanted_id and choice.available
+                choice for group in formats for choice in group.options if choice.id == wanted_id and choice.available
             ]
             if len(img_choices) == 1:
-                selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
+                selected = [
+                    item
+                    for item in selected
+                    if item not in {choice.id for group in formats for choice in group.options}
+                ]
                 selected.append(wanted_id)
             elif wanted_id == 64:
                 raise ModelPolicyError("GIF image format is unavailable in the current Web catalog.")
@@ -182,10 +183,7 @@ def resolve_media_companion_options(catalog: Any, options: WebRequestOptions) ->
             raise ModelPolicyError("GIF image format is unavailable in the current Web catalog.")
         if is_gif:
             disabled_group_option_ids = {
-                choice.id
-                for group in groups_14
-                if group.id in {22, 23}
-                for choice in group.options
+                choice.id for group in groups_14 if group.id in {22, 23} for choice in group.options
             } | {61, 60, 62}
             selected = [item for item in selected if item not in disabled_group_option_ids]
         if options.image_aspect_ratio:
@@ -194,11 +192,16 @@ def resolve_media_companion_options(catalog: Any, options: WebRequestOptions) ->
                 group = aspects[0]
                 target_ratio = options.image_aspect_ratio.strip()
                 matches = [
-                    choice for choice in group.options
+                    choice
+                    for choice in group.options
                     if choice.available and (choice.title.strip() == target_ratio or target_ratio in choice.title)
                 ]
                 if len(matches) == 1:
-                    selected = [item for item in selected if item not in {choice.id for group in aspects for choice in group.options}]
+                    selected = [
+                        item
+                        for item in selected
+                        if item not in {choice.id for group in aspects for choice in group.options}
+                    ]
                     selected.append(matches[0].id)
         if options.image_resolution:
             target_res = options.image_resolution.strip().upper()
@@ -209,12 +212,15 @@ def resolve_media_companion_options(catalog: Any, options: WebRequestOptions) ->
                 raise ModelPolicyError("Image resolution is unavailable in the current Web catalog.")
             group = resolutions[0]
             matches = [
-                choice for choice in group.options
-                if choice.available and choice.title.strip().upper() == target_res
+                choice for choice in group.options if choice.available and choice.title.strip().upper() == target_res
             ]
             if len(matches) != 1:
                 raise ModelPolicyError(f"Image resolution '{target_res}' is unavailable in the current Web catalog.")
-            selected = [item for item in selected if item not in {choice.id for group in resolutions for choice in group.options}]
+            selected = [
+                item
+                for item in selected
+                if item not in {choice.id for group in resolutions for choice in group.options}
+            ]
             selected.append(matches[0].id)
         return tuple(dict.fromkeys(selected))
     if mode == 11:
@@ -226,13 +232,17 @@ def resolve_media_companion_options(catalog: Any, options: WebRequestOptions) ->
         if formats:
             wanted_video_id = 66 if is_video_gif else 67
             video_choices = [
-                choice for group in formats for choice in group.options
+                choice
+                for group in formats
+                for choice in group.options
                 if choice.id == wanted_video_id and choice.available
             ]
             if len(video_choices) != 1:
                 label = "GIF video format" if wanted_video_id == 66 else "Video format"
                 raise ModelPolicyError(f"{label} is unavailable in the current Web catalog.")
-            selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
+            selected = [
+                item for item in selected if item not in {choice.id for group in formats for choice in group.options}
+            ]
             selected.append(video_choices[0].id)
         elif is_video_gif:
             raise ModelPolicyError("GIF video format is unavailable in the current Web catalog.")
@@ -247,19 +257,29 @@ def resolve_media_companion_options(catalog: Any, options: WebRequestOptions) ->
                 raise ModelPolicyError("The requested video option is unavailable in the current Web catalog.")
             group = groups[0]
             matches = [
-                choice for choice in group.options if choice.available and (
-                    re.search(rf"(?<![0-9]){requested}(?![0-9])", choice.title) if group_id == 11
+                choice
+                for choice in group.options
+                if choice.available
+                and (
+                    re.search(rf"(?<![0-9]){requested}(?![0-9])", choice.title)
+                    if group_id == 11
                     else str(requested) in choice.title
                 )
             ]
             if len(matches) != 1:
                 raise ModelPolicyError("The requested video option is unavailable in the current Web catalog.")
-            selected = [item for item in selected if item not in {choice.id for group in groups for choice in group.options}]
+            selected = [
+                item for item in selected if item not in {choice.id for group in groups for choice in group.options}
+            ]
             selected.append(matches[0].id)
         return tuple(dict.fromkeys(selected))
     if mode == 21:
         music_groups = catalog.by_mode.get(21, ())
-        for group_id, requested in ((16, options.music_duration), (17, options.music_vocals), (18, options.music_genre)):
+        for group_id, requested in (
+            (16, options.music_duration),
+            (17, options.music_vocals),
+            (18, options.music_genre),
+        ):
             if not requested:
                 continue
             groups = [group for group in music_groups if group.id == group_id and group.available]
@@ -268,11 +288,12 @@ def resolve_media_companion_options(catalog: Any, options: WebRequestOptions) ->
             group = groups[0]
             allowed = _MUSIC_TITLES.get((group_id, requested), {requested.lower()})
             matches = [
-                choice for choice in group.options
-                if choice.available and choice.title.strip().lower() in allowed
+                choice for choice in group.options if choice.available and choice.title.strip().lower() in allowed
             ]
             if len(matches) == 1:
-                selected = [item for item in selected if item not in {choice.id for group in groups for choice in group.options}]
+                selected = [
+                    item for item in selected if item not in {choice.id for group in groups for choice in group.options}
+                ]
                 selected.append(matches[0].id)
     return tuple(dict.fromkeys(selected))
 
@@ -295,15 +316,25 @@ def decode_candidate_payload(
         candidate_gifs = extract_animated_gif_artifacts(candidate_data)
         if candidate_gifs:
             extra = build_animated_gif_images(
-                candidate_gifs, result[3], cid=cid, rid=rid, rcid=rcid,
+                candidate_gifs,
+                result[3],
+                cid=cid,
+                rid=rid,
+                rcid=rcid,
             )
             if extra:
                 result = (*result[:3], [*result[3], *extra], *result[4:])
     if (
-        options and options.learning_mode_id == 8 and isinstance(candidate_data, list)
-        and len(candidate_data) > 30 and isinstance(candidate_data[30], list)
-        and candidate_data[30] and isinstance(candidate_data[30][0], list)
-        and isinstance(result, tuple) and len(result) >= 1 and isinstance(result[0], str)
+        options
+        and options.learning_mode_id == 8
+        and isinstance(candidate_data, list)
+        and len(candidate_data) > 30
+        and isinstance(candidate_data[30], list)
+        and candidate_data[30]
+        and isinstance(candidate_data[30][0], list)
+        and isinstance(result, tuple)
+        and len(result) >= 1
+        and isinstance(result[0], str)
     ):
         doc = candidate_data[30][0]
         if len(doc) <= 3 or not doc[3]:
@@ -332,8 +363,10 @@ def apply_thinking_stream_headers(headers: dict[str, Any], request: WebRequestOp
             try:
                 model_header = orjson.loads(raw_header)
                 if (
-                    not isinstance(model_header, list) or len(model_header) < 17
-                    or type(model_header[-3]) is not int or type(model_header[-2]) is not int
+                    not isinstance(model_header, list)
+                    or len(model_header) < 17
+                    or type(model_header[-3]) is not int
+                    or type(model_header[-2]) is not int
                     or not isinstance(model_header[-1], str)
                 ):
                     raise ValueError
