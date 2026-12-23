@@ -47,36 +47,51 @@ class TaskScheduleGuardStore:
         owner, scope = self._current_scope(account_key)
         if not chat_id:
             raise ValueError("Schedule references require the current account and Task.")
-        if any(not isinstance(sid, str) or not sid for sid in schedule_ids) or len(set(schedule_ids)) != len(schedule_ids):
+        if any(not isinstance(sid, str) or not sid for sid in schedule_ids) or len(set(schedule_ids)) != len(
+            schedule_ids
+        ):
             raise ValueError("Invalid schedule references.")
         with self._connect() as db:
             self._require_current(owner)
-            slots = ','.join('?' for _ in scope)
-            db.execute(f"DELETE FROM task_schedule_guards WHERE account_key IN ({slots}) AND chat_id=?", (*scope, chat_id))
+            slots = ",".join("?" for _ in scope)
+            db.execute(
+                f"DELETE FROM task_schedule_guards WHERE account_key IN ({slots}) AND chat_id=?", (*scope, chat_id)
+            )
             if schedule_ids:
-                ids = ','.join('?' for _ in schedule_ids)
-                db.execute(f"DELETE FROM task_schedule_guards WHERE account_key IN ({slots}) AND schedule_id IN ({ids})",
-                           (*scope, *schedule_ids))
-            db.executemany("INSERT OR REPLACE INTO task_schedule_guards VALUES (?,?,?,?)",
-                           [(owner, sid, chat_id, time.time()) for sid in schedule_ids])
+                ids = ",".join("?" for _ in schedule_ids)
+                db.execute(
+                    f"DELETE FROM task_schedule_guards WHERE account_key IN ({slots}) AND schedule_id IN ({ids})",
+                    (*scope, *schedule_ids),
+                )
+            db.executemany(
+                "INSERT OR REPLACE INTO task_schedule_guards VALUES (?,?,?,?)",
+                [(owner, sid, chat_id, time.time()) for sid in schedule_ids],
+            )
             self._require_current(owner)
 
     def forget_verified_absent(self, account_key: str, schedule_id: str) -> None:
         owner, scope = self._current_scope(account_key)
         with self._connect() as db:
             self._require_current(owner)
-            slots = ','.join('?' for _ in scope)
-            db.execute(f"DELETE FROM task_schedule_guards WHERE account_key IN ({slots}) AND schedule_id=?", (*scope, schedule_id))
+            slots = ",".join("?" for _ in scope)
+            db.execute(
+                f"DELETE FROM task_schedule_guards WHERE account_key IN ({slots}) AND schedule_id=?",
+                (*scope, schedule_id),
+            )
             self._require_current(owner)
 
     def chats_for_schedule(self, account_key: str, schedule_id: str) -> tuple[str, ...]:
         owner, scope = self._current_scope(account_key)
         with self._connect() as db:
             self._require_current(owner)
-            slots = ','.join('?' for _ in scope)
-            result = tuple(row[0] for row in db.execute(
-                f'SELECT DISTINCT chat_id FROM task_schedule_guards WHERE account_key IN ({slots}) AND schedule_id=?',
-                (*scope, schedule_id)))
+            slots = ",".join("?" for _ in scope)
+            result = tuple(
+                row[0]
+                for row in db.execute(
+                    f"SELECT DISTINCT chat_id FROM task_schedule_guards WHERE account_key IN ({slots}) AND schedule_id=?",
+                    (*scope, schedule_id),
+                )
+            )
             self._require_current(owner)
             return result
 
@@ -86,10 +101,12 @@ class TaskScheduleGuardStore:
             raise ValueError("Invalid schedule references.")
         with self._connect() as db:
             self._require_current(owner)
-            slots = ','.join('?' for _ in scope)
+            slots = ",".join("?" for _ in scope)
             db.execute(f"DELETE FROM task_schedule_guards WHERE account_key IN ({slots})", scope)
-            db.executemany("INSERT INTO task_schedule_guards VALUES (?,?,?,?)",
-                           [(owner, sid, cid, time.time()) for sid, cid in references])
+            db.executemany(
+                "INSERT INTO task_schedule_guards VALUES (?,?,?,?)",
+                [(owner, sid, cid, time.time()) for sid, cid in references],
+            )
             self._require_current(owner)
 
     def protects(self, chat_id: str, account_key: str | None = None) -> bool:
@@ -98,9 +115,16 @@ class TaskScheduleGuardStore:
             if not owner:
                 # Losing identity must never discard an existing reference.
                 # An empty guard table adds no protection to unrelated workflows.
-                return db.execute('SELECT 1 FROM task_schedule_guards WHERE chat_id=? LIMIT 1',
-                                  (chat_id,)).fetchone() is not None
+                return (
+                    db.execute("SELECT 1 FROM task_schedule_guards WHERE chat_id=? LIMIT 1", (chat_id,)).fetchone()
+                    is not None
+                )
             scope = account_key_scope(owner)
-            slots = ','.join('?' for _ in scope)
-            return db.execute(f"SELECT 1 FROM task_schedule_guards WHERE account_key IN ({slots}) AND chat_id=? LIMIT 1",
-                              (*scope, chat_id)).fetchone() is not None
+            slots = ",".join("?" for _ in scope)
+            return (
+                db.execute(
+                    f"SELECT 1 FROM task_schedule_guards WHERE account_key IN ({slots}) AND chat_id=? LIMIT 1",
+                    (*scope, chat_id),
+                ).fetchone()
+                is not None
+            )

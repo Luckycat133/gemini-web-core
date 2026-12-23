@@ -71,9 +71,7 @@ async def _upload_process_session_files(
     account_status = getattr(client, "account_status", None)
     status_name = getattr(account_status, "name", str(account_status or "")).upper()
     if status_name == "UNAUTHENTICATED":
-        raise ProcessSessionAttachmentError(
-            "Chat attachment upload requires an authenticated client session."
-        )
+        raise ProcessSessionAttachmentError("Chat attachment upload requires an authenticated client session.")
     _assert_attachment_scope(
         client,
         expected_account=expected_account,

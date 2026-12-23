@@ -15,9 +15,15 @@ from gemini_webapi import GeminiClient
 from gemini_webapi.types import AvailableModel
 
 from .infrastructure.rpc_contracts import (
-    VideoTransportChanged, WebWorkflowTransportChanged, apply_image_companion_options,
-    apply_image_generation_transport, apply_music_companion_options, apply_music_generation_transport,
-    apply_notebook_attachments, apply_task_generation_transport, apply_video_generation_transport,
+    VideoTransportChanged,
+    WebWorkflowTransportChanged,
+    apply_image_companion_options,
+    apply_image_generation_transport,
+    apply_music_companion_options,
+    apply_music_generation_transport,
+    apply_notebook_attachments,
+    apply_task_generation_transport,
+    apply_video_generation_transport,
 )
 from .infrastructure.rpc_parsers import (
     AnimatedGifArtifact,
@@ -29,6 +35,7 @@ from .services.model_policy import (
 )
 
 logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class WebRequestOptions:
@@ -61,10 +68,12 @@ class WebRequestOptions:
     notebooks: tuple[tuple[str, str], ...] = ()
     apply_no_hang: bool = False
 
+
 @dataclass
 class _MediaReadback:
     active: bool = True
     rate_limit: Exception | None = None
+
 
 _uncapped_generation: ContextVar[tuple[GeminiClient, asyncio.Task[Any] | None] | None] = ContextVar(
     "gemini_uncapped_generation", default=None
@@ -115,12 +124,16 @@ _mutation_dispatch_owner: ContextVar[tuple[str, Callable[[], str | None]] | None
 
 _no_hang_enabled: ContextVar[bool] = ContextVar("gemini_no_hang_enabled", default=False)
 
+
 @contextmanager
-def mutation_scope(*, owner: str | None = None,
-                   account_key_provider: Callable[[], str | None] | None = None) -> Iterator[None]:
+def mutation_scope(
+    *, owner: str | None = None, account_key_provider: Callable[[], str | None] | None = None
+) -> Iterator[None]:
     """Keep a single account and disable SDK retries during a mutation."""
     tc_mod = sys.modules.get("gemini_web_core.thinking_client")
-    default_provider = getattr(tc_mod, "current_account_key", current_account_key) if tc_mod is not None else current_account_key
+    default_provider = (
+        getattr(tc_mod, "current_account_key", current_account_key) if tc_mod is not None else current_account_key
+    )
     provider = account_key_provider or default_provider
     bound = owner or provider()
     if not bound or provider() != bound:
@@ -131,7 +144,9 @@ def mutation_scope(*, owner: str | None = None,
     finally:
         _mutation_dispatch_owner.reset(token)
 
+
 gem_mutation_scope = mutation_scope
+
 
 @contextmanager
 def _media_readback_scope() -> Iterator[None]:
@@ -146,6 +161,7 @@ def _media_readback_scope() -> Iterator[None]:
         readback.active = False
         _media_readback.reset(token)
 
+
 @contextmanager
 def strict_session_recovery_scope() -> Iterator[None]:
     """Leave incomplete session streams to identity-bound application recovery."""
@@ -155,16 +171,28 @@ def strict_session_recovery_scope() -> Iterator[None]:
     finally:
         _strict_session_recovery.reset(token)
 
-_FLASH_COMPAT_NAMES = frozenset({
-    "flash", "fast", "3.5 flash", "3.8 flash", "gemini-3-flash",
-    "gemini-3-flash-thinking", "thinking", "gemini-flash",
-})
+
+_FLASH_COMPAT_NAMES = frozenset(
+    {
+        "flash",
+        "fast",
+        "3.5 flash",
+        "3.8 flash",
+        "gemini-3-flash",
+        "gemini-3-flash-thinking",
+        "thinking",
+        "gemini-flash",
+    }
+)
+
 
 def _policy_family(model: AvailableModel) -> str:
     return model_policy_family(model)
 
+
 def _task_model_supported(model: AvailableModel) -> bool:
     return model_policy_family(model) in {"flash", "argon", "neon", "carbon"}
+
 
 def _encode_learning_x9b(field_name: str, value: int) -> list[Any]:
     """Encode the frontend X9b companion request field in JSPB array form."""
@@ -178,9 +206,11 @@ def _encode_learning_x9b(field_name: str, value: int) -> list[Any]:
         return [[[None, None, None, [value]]]]
     raise ValueError(f"unsupported Gemini learning transport field: {field_name}")
 
+
 def _encode_learning_goa(mode_id: int) -> list[Any]:
     """Encode GOa.H4 selected companion ids in JSPB array form."""
     return [[mode_id]]
+
 
 def _apply_no_hang_slots(
     inner_request: list[Any],
@@ -210,6 +240,7 @@ def _apply_no_hang_slots(
         changed = True
     return changed
 
+
 def inject_thinking_level(
     request_data: dict[str, Any],
     *,
@@ -222,6 +253,7 @@ def inject_thinking_level(
         WebRequestOptions(thinking_mode_id=mode_id, thinking_level_id=level_id),
     )
 
+
 def inject_web_request_options(
     request_data: dict[str, Any],
     options: WebRequestOptions,
@@ -230,7 +262,9 @@ def inject_web_request_options(
     f_req = request_data.get("f.req")
     if options.task_action_choice_id is not None and not options.task_generation:
         raise WebWorkflowTransportChanged("Task confirmation choice requires Task continuation.")
-    workflow = options.image_generation or options.music_generation or options.task_generation or bool(options.notebooks)
+    workflow = (
+        options.image_generation or options.music_generation or options.task_generation or bool(options.notebooks)
+    )
     if not isinstance(f_req, str):
         if workflow:
             raise WebWorkflowTransportChanged("Web workflow request is unavailable.")
@@ -277,7 +311,13 @@ def inject_web_request_options(
         return request_data
 
     if options.music_generation:
-        if options.image_generation or options.video_generation or options.task_generation or options.learning_mode_id or options.notebooks:
+        if (
+            options.image_generation
+            or options.video_generation
+            or options.task_generation
+            or options.learning_mode_id
+            or options.notebooks
+        ):
             raise WebWorkflowTransportChanged("Music generation requires an ordinary music request.")
         apply_music_generation_transport(inner_request)
 
@@ -286,10 +326,15 @@ def inject_web_request_options(
             raise WebWorkflowTransportChanged("Image generation requires an ordinary image request.")
         apply_image_generation_transport(inner_request)
 
-    if (not options.apply_no_hang
-            and len(inner_request) >= 81 and not (workflow or options.video_generation or options.learning_mode_id)
-            and type(inner_request[79]) is int and inner_request[79] > 0
-            and type(inner_request[80]) is int and inner_request[80] == options.thinking_level_id):
+    if (
+        not options.apply_no_hang
+        and len(inner_request) >= 81
+        and not (workflow or options.video_generation or options.learning_mode_id)
+        and type(inner_request[79]) is int
+        and inner_request[79] > 0
+        and type(inner_request[80]) is int
+        and inner_request[80] == options.thinking_level_id
+    ):
         # The SDK already writes low and high to the ordinary request body.
         return request_data
     if len(inner_request) < 81:
@@ -338,15 +383,14 @@ def inject_web_request_options(
     if options.task_generation:
         if options.video_generation or options.learning_mode_id:
             raise ValueError("Task mode cannot be combined with another generation feature.")
-        apply_task_generation_transport(inner_request, conversation_id=options.task_conversation_id,
-                                        action_choice_id=options.task_action_choice_id)
+        apply_task_generation_transport(
+            inner_request, conversation_id=options.task_conversation_id, action_choice_id=options.task_action_choice_id
+        )
     if options.notebooks:
         apply_notebook_attachments(inner_request, options.notebooks, use_file_reference=not options.task_generation)
     if options.apply_no_hang and not (workflow or options.video_generation or options.learning_mode_id):
         effective_mode = (
-            inner_request[79]
-            if type(inner_request[79]) is int and inner_request[79] > 0
-            else options.thinking_mode_id
+            inner_request[79] if type(inner_request[79]) is int and inner_request[79] > 0 else options.thinking_mode_id
         )
         effective_level = (
             options.thinking_level_id
