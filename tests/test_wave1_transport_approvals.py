@@ -10,6 +10,7 @@ import pytest
 from gemini_web_core.services import process_session_protocol as psp
 from gemini_web_core.services import process_session_transport as pst
 from gemini_web_core.services import web_task_approval_actions as wtaa
+from gemini_web_core.services import web_task_approval_web as wtaw
 from gemini_web_core.services import web_task_approval_cards as wtac
 from gemini_web_core.services import web_task_approvals as wta
 
@@ -112,3 +113,12 @@ def test_source_line_budgets() -> None:
     assert len((services_dir / "web_task_approvals.py").read_text().splitlines()) < 800
     assert len((services_dir / "web_task_approval_cards.py").read_text().splitlines()) < 400
     assert len((services_dir / "web_task_approval_actions.py").read_text().splitlines()) < 900
+    assert len((services_dir / "web_task_approval_web.py").read_text().splitlines()) < 450
+    for sym in (
+        "_APPROVAL_DISPATCH_TIMEOUT_SECONDS",
+        "_approve_web_task_browser",
+        "_approve_google_tasks_delete",
+        "_approve_web_task_dom_card",
+        "model_policy_scope_ctx",
+    ):
+        assert getattr(wtaa, sym) is getattr(wtaw, sym)

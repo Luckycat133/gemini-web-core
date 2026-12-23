@@ -50,6 +50,7 @@ try:
 
     COOKIE_MANAGER_AVAILABLE = True
 except ImportError:
+    CookieData = Any  # type: ignore[assignment,misc]
     COOKIE_MANAGER_AVAILABLE = False
     logger.warning("cookie_manager 模块不可用")
 
