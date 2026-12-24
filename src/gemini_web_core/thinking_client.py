@@ -653,11 +653,20 @@ class ThinkingLevelGeminiClient(GeminiClient):
         )
 
     async def init(self, *args: Any, **kwargs: Any) -> None:
-        await super().init(*args, **kwargs)
-        self._install_thinking_transport()
         from contextlib import suppress
+
+        from .browser_session_cache import persist_or_clear_bootstrap_session, try_restore_bootstrap_session
         from .services.resilience import persist_client_quota_snapshot
 
+        pre_init_cookies = dict(getattr(self, "cookies", {}) or {})
+        if try_restore_bootstrap_session(self, kwargs, pre_init_cookies):
+            self._install_thinking_transport()
+            logger.info("Reused warm bootstrap session cache (skipped redundant homepage/bootstrap RPCs).")
+            return
+
+        await super().init(*args, **kwargs)
+        self._install_thinking_transport()
+        persist_or_clear_bootstrap_session(self, pre_init_cookies)
         with suppress(Exception):
             persist_client_quota_snapshot(self)
 
