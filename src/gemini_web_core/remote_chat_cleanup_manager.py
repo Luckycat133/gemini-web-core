@@ -23,6 +23,7 @@ from .domain import (
 )
 
 logger = logging.getLogger(__name__)
+_TASK_DELETE_READBACK_DELAYS: tuple[float, ...] = (0.5, 1.0, 1.5)
 
 
 def default_account_key() -> str | None:
@@ -465,6 +466,17 @@ class RemoteChatCleanupManager:
             raise RuntimeError("Cleanup Task identity could not be verified")
         return True
 
+    async def _wait_task_absent(self, client: Any, account: str, cid: str) -> bool:
+        """Poll GetRemyGoal briefly to absorb DeleteRemyGoal eventual consistency."""
+        if not await self._task_is_present(client, account, cid):
+            return True
+        for delay in _TASK_DELETE_READBACK_DELAYS:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            if not await self._task_is_present(client, account, cid):
+                return True
+        return False
+
     def _check_cleanup_lease(self, account: str, cid: str, token: str, source: str) -> CleanupObservation | None:
         record = self._store.get(account, cid)
         if (
@@ -587,7 +599,7 @@ class RemoteChatCleanupManager:
                         await delete_task_metadata(client, cid)
                 except Exception:
                     pass  # The native request may have been sent. Only read it back.
-                if await self._task_is_present(client, account, cid):
+                if not await self._wait_task_absent(client, account, cid):
                     raise RuntimeError("Cleanup Task goal is still present")
                 absent, _details = await observe_chat_absence(
                     client,

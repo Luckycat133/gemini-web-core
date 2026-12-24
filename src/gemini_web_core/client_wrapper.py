@@ -525,14 +525,17 @@ def list_pending_remote_chat_cleanup() -> Dict[str, Dict[str, Any]]:
     }
 
 
+_GATEWAY_CLEANUP_GRACE_SECONDS = 120.0
+
+
 async def _drain_due_cleanup() -> None:
     from .services.web_task_approvals import local_gateway_running
 
     cleanup_expired_sessions()
-    if local_gateway_running():
-        return
     pending = _cleanup_manager.list_pending_cleanup()
-    if not any(task.delete_at <= time.time() for task in pending.values()):
+    grace = _GATEWAY_CLEANUP_GRACE_SECONDS if local_gateway_running() else 0.0
+    cutoff = time.time() - grace
+    if not any(task.delete_at <= cutoff for task in pending.values()):
         return
     try:
         await cleanup_due_remote_chats()
