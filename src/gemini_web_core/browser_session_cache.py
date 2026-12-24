@@ -1,4 +1,4 @@
-"""Verified browser session cache helpers for ClientManager."""
+"""Verified browser session and short-TTL bootstrap cache helpers for ClientManager."""
 
 from __future__ import annotations
 
@@ -12,10 +12,10 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from .infrastructure.secure_fs import (
     ensure_private_dir as _ensure_private_dir,
@@ -23,6 +23,7 @@ from .infrastructure.secure_fs import (
     open_regular_nofollow_read as _open_regular_nofollow_read,
     read_bounded_regular_bytes as _read_bounded_regular_bytes,
     reject_symlink as _reject_symlink,
+    write_atomic_private_bytes as _write_atomic_private_bytes,
 )
 
 logger = logging.getLogger("gemini_web_core.client_manager")
@@ -32,6 +33,17 @@ _VERIFIED_BROWSER_SESSION_TTL_SECONDS = 900.0
 _STALE_BROWSER_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60.0
 
 _VERIFIED_BROWSER_SESSION_FILENAME = ".cli_browser_session.json"
+
+_BOOTSTRAP_CACHE_FILENAME = ".cli_bootstrap_cache.json"
+_BOOTSTRAP_CACHE_TTL_SECONDS = 600.0
+_BOOTSTRAP_COOKIE_KEYS = (
+    "__Secure-1PSID",
+    "__Secure-1PSIDTS",
+    "__Secure-1PSIDCC",
+    "SAPISID",
+    "__Secure-1PAPISID",
+    "__Secure-3PAPISID",
+)
 
 _MAX_CACHE_BYTES = 4 * 1024 * 1024
 
@@ -186,9 +198,6 @@ def _save_verified_browser_session_cache(
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        # All cooperative writers serialize the final guard and replacement.
-        # Otherwise two processes can both pass a signature guard and then
-        # publish their results in the opposite order.
         if _reject_symlink(lock_path) or _has_symlink_ancestor(lock_path.parent):
             return False
         lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -220,6 +229,198 @@ def invalidate_verified_browser_session_cache() -> None:
     if cache_path is not None and not _reject_symlink(cache_path):
         with suppress(OSError):
             cache_path.unlink()
+    clear_bootstrap_cache()
+
+
+def _bootstrap_cache_ttl_seconds() -> float:
+    raw = os.environ.get("GEMINI_BOOTSTRAP_CACHE_TTL_SECONDS", "").strip()
+    if not raw:
+        return _BOOTSTRAP_CACHE_TTL_SECONDS
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return _BOOTSTRAP_CACHE_TTL_SECONDS
+    return max(0.0, parsed) if math.isfinite(parsed) else _BOOTSTRAP_CACHE_TTL_SECONDS
+
+
+def _bootstrap_cache_path() -> Optional[Path]:
+    session_path = _resolve_verified_browser_session_cache_path()
+    if session_path is None:
+        return None
+    return session_path.parent / _BOOTSTRAP_CACHE_FILENAME
+
+
+def bootstrap_cookie_fingerprint(cookies: Mapping[str, Any]) -> str:
+    """Stable SHA-256 fingerprint over auth cookies so cookie/account changes invalidate bootstrap cache."""
+    parts = [f"{k}={cookies.get(k) or ''}" for k in _BOOTSTRAP_COOKIE_KEYS]
+    return hashlib.sha256("\n".join(parts).encode("utf-8", errors="ignore")).hexdigest()[:32]
+
+
+def load_bootstrap_cache(cookies: Mapping[str, Any], *, cache_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
+    """Load verified short-TTL init tokens to avoid redundant homepage/bootstrap RPC bursts on cold starts."""
+    if os.environ.get("GEMINI_DISABLE_BOOTSTRAP_CACHE", "").strip().lower() in {"1", "true", "yes"}:
+        return None
+    ttl = _bootstrap_cache_ttl_seconds()
+    if ttl <= 0:
+        return None
+    path = cache_path if cache_path is not None else _bootstrap_cache_path()
+    if path is None:
+        return None
+    raw = _read_regular_file_bounded(path)
+    if raw is None:
+        return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    cached_at = payload.get("cached_at")
+    if isinstance(cached_at, bool) or not isinstance(cached_at, (int, float)):
+        return None
+    if time.time() - float(cached_at) >= ttl:
+        return None
+    if payload.get("cookie_fingerprint") != bootstrap_cookie_fingerprint(cookies):
+        return None
+    abuse_status = payload.get("abuse_status")
+    if not isinstance(abuse_status, dict) or abuse_status.get("is_clean") is not True:
+        return None
+    for req_key in ("access_token", "build_label", "session_id"):
+        val = payload.get(req_key)
+        if not isinstance(val, str) or not val.strip():
+            return None
+    return {
+        "access_token": payload["access_token"],
+        "build_label": payload["build_label"],
+        "session_id": payload["session_id"],
+        "language": payload.get("language") if isinstance(payload.get("language"), str) else "zh-CN",
+        "push_id": payload.get("push_id") if isinstance(payload.get("push_id"), str) else "",
+        "abuse_status": dict(abuse_status),
+    }
+
+
+def save_bootstrap_cache(
+    cookies: Mapping[str, Any],
+    *,
+    access_token: str,
+    build_label: str,
+    session_id: str,
+    language: str,
+    push_id: str,
+    abuse_status: Any,
+    cache_path: Optional[Path] = None,
+) -> bool:
+    """Persist verified clean-account bootstrap tokens atomically with 0600 permissions."""
+    if os.environ.get("GEMINI_DISABLE_BOOTSTRAP_CACHE", "").strip().lower() in {"1", "true", "yes"}:
+        return False
+    if _bootstrap_cache_ttl_seconds() <= 0:
+        return False
+    if not isinstance(abuse_status, dict) or abuse_status.get("is_clean") is not True:
+        return False
+    if not (access_token and build_label and session_id):
+        return False
+    path = cache_path if cache_path is not None else _bootstrap_cache_path()
+    if path is None:
+        return False
+    payload = json.dumps(
+        {
+            "cached_at": time.time(),
+            "cookie_fingerprint": bootstrap_cookie_fingerprint(cookies),
+            "access_token": access_token,
+            "build_label": build_label,
+            "session_id": session_id,
+            "language": language or "zh-CN",
+            "push_id": push_id or "",
+            "abuse_status": dict(abuse_status),
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return _write_atomic_private_bytes(path, payload, mode=0o600)
+
+
+def clear_bootstrap_cache(*, cache_path: Optional[Path] = None) -> None:
+    """Delete cached bootstrap tokens (called on auth recovery or non-clean abuse status)."""
+    path = cache_path if cache_path is not None else _bootstrap_cache_path()
+    if path is not None and not _reject_symlink(path):
+        with suppress(OSError):
+            path.unlink()
+
+
+def try_restore_bootstrap_session(
+    client: Any,
+    kwargs: dict[str, Any],
+    pre_init_cookies: Mapping[str, Any],
+) -> bool:
+    """Populate ThinkingGeminiClient from short-TTL bootstrap cache when eligible."""
+    use_bootstrap_cache = bool(kwargs.pop("use_bootstrap_cache", True))
+    fresh_env = os.environ.get("GEMINI_API_FRESH_INIT", "").strip().lower() in {"1", "true", "yes"}
+    auto_refresh = bool(kwargs.get("auto_refresh", True))
+    already_used_cache = bool(getattr(client, "_bootstrap_cache_used", False))
+    if (
+        not use_bootstrap_cache
+        or fresh_env
+        or auto_refresh
+        or already_used_cache
+        or getattr(client, "_running", False)
+    ):
+        return False
+    cached = load_bootstrap_cache(pre_init_cookies)
+    if cached is None:
+        return False
+    import random
+    import uuid
+
+    from curl_cffi.requests import AsyncSession
+    from gemini_webapi.constants import BROWSER_TYPE, DEFAULT_LANGUAGE, DEFAULT_PUSH_ID
+
+    timeout = float(kwargs.get("timeout", 450))
+    impersonate = kwargs.get("impersonate", BROWSER_TYPE)
+    client.verbose = bool(kwargs.get("verbose", False))
+    client.watchdog_timeout = float(kwargs.get("watchdog_timeout", 120))
+    client.impersonate = impersonate
+    client.client = AsyncSession(
+        cookies=client.cookies,
+        proxy=client.proxy,
+        timeout=timeout,
+        impersonate=impersonate,
+        verify=client.kwargs.get("verify", True),
+    )
+    client._cookie_source = "bootstrap_cache"
+    client.access_token = cached["access_token"]
+    client.build_label = cached["build_label"]
+    client.session_id = cached["session_id"]
+    client.language = cached.get("language") or DEFAULT_LANGUAGE
+    client.push_id = cached.get("push_id") or DEFAULT_PUSH_ID
+    client._abuse_status = dict(cached["abuse_status"])
+    client._running = True
+    client._sessionid = str(uuid.uuid4()).upper()
+    client._reqid = random.randint(10000, 99999)
+    client.timeout = timeout
+    client.auto_close = bool(kwargs.get("auto_close", False))
+    client.close_delay = float(kwargs.get("close_delay", 450))
+    client.auto_refresh = False
+    client.refresh_interval = float(kwargs.get("refresh_interval", 600))
+    client._bootstrap_cache_used = True
+    return True
+
+
+def persist_or_clear_bootstrap_session(client: Any, pre_init_cookies: Mapping[str, Any]) -> None:
+    """Save clean bootstrap tokens or evict bootstrap cache when abuse status is flagged."""
+    abuse = getattr(client, "_abuse_status", None)
+    if isinstance(abuse, dict) and abuse.get("is_clean") is True:
+        with suppress(Exception):
+            save_bootstrap_cache(
+                pre_init_cookies,
+                access_token=str(getattr(client, "access_token", "") or ""),
+                build_label=str(getattr(client, "build_label", "") or ""),
+                session_id=str(getattr(client, "session_id", "") or ""),
+                language=str(getattr(client, "language", "") or "zh-CN"),
+                push_id=str(getattr(client, "push_id", "") or ""),
+                abuse_status=abuse,
+            )
+    elif isinstance(abuse, dict) and abuse.get("is_clean") is False:
+        with suppress(Exception):
+            clear_bootstrap_cache()
 
 
 def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_session_cache: bool = False) -> None:

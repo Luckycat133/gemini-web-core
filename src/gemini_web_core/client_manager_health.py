@@ -45,6 +45,27 @@ def get_configured_proxy_with_cache(
     return proxy
 
 
+def extract_client_abuse_status(client: Any) -> dict[str, Any]:
+    """Return normalized Gemini Web account abuse status observed on the client."""
+    raw = getattr(client, "_abuse_status", None) if client is not None else None
+    if not isinstance(raw, dict):
+        return {"checked": False, "is_clean": None, "status_code": None, "signal": None}
+    is_clean = raw.get("is_clean")
+    return {
+        "checked": True,
+        "is_clean": bool(is_clean) if isinstance(is_clean, bool) else None,
+        "status_code": raw.get("status_code"),
+        "signal": raw.get("signal"),
+    }
+
+
+def abuse_status_snapshot_for_manager(manager: Any) -> dict[str, Any]:
+    """Return the latest observed Gemini Web account abuse status without network I/O."""
+    with manager._lock:
+        client = manager._client
+    return extract_client_abuse_status(client)
+
+
 def auth_status_snapshot_for_manager(
     manager: Any,
     explicitly_unauthenticated: Callable[[Any], bool],
