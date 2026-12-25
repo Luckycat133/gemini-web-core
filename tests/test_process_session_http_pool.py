@@ -158,10 +158,9 @@ def test_http_pool_isolates_across_event_loops() -> None:
     seen: list[_FakeSession] = []
 
     async def borrow_once() -> None:
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="acct:fp1:", force_pool=True) as (
-            sess,
-            _,
-        ):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="acct:fp1:", force_pool=True
+        ) as (sess, _):
             seen.append(sess)
         await close_process_session_http_pool()
 

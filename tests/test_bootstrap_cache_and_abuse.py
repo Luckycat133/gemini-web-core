@@ -72,19 +72,17 @@ def test_bootstrap_cache_refuses_non_clean_abuse_status_and_symlinks(tmp_path: P
     target = tmp_path / "target.json"
     target.write_text("{}", encoding="utf-8")
     cache_path.symlink_to(target)
-    assert (
-        save_bootstrap_cache(
-            cookies,
-            access_token="tok",
-            build_label="boq_test",
-            session_id="sid",
-            language="zh-CN",
-            push_id="push",
-            abuse_status={"is_clean": True, "status_code": None, "signal": None},
-            cache_path=cache_path,
-        )
-        is False
+    saved_link = save_bootstrap_cache(
+        cookies,
+        access_token="tok",
+        build_label="boq_test",
+        session_id="sid",
+        language="zh-CN",
+        push_id="push",
+        abuse_status={"is_clean": True, "status_code": None, "signal": None},
+        cache_path=cache_path,
     )
+    assert saved_link is False
     assert load_bootstrap_cache(cookies, cache_path=cache_path) is None
 
 
