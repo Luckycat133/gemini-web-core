@@ -240,7 +240,7 @@ class CookieManager:
         for cookie_name in ("__Secure-1PSID", "__Secure-1PSIDTS", "__Secure-1PSIDCC"):
             marker = f"{cookie_name}="
             if marker in redacted:
-                parts = []
+                parts: list[str] = []
                 for segment in redacted.split(marker):
                     if not parts:
                         parts.append(segment)

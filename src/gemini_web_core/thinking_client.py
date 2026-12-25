@@ -119,14 +119,14 @@ class AnimatedGeneratedImage(GeneratedImage):
     ) -> str:
         from gemini_webapi.types.image import Image as BaseImage
 
-        base_url = self.url
+        base_url: str = getattr(self, "url")
         if "=" not in base_url.rsplit("/", 1)[-1]:
-            self.url = f"{base_url}=s0"
+            setattr(self, "url", f"{base_url}=s0")
         try:
             return await BaseImage._perform_save(self, req_client, path_obj, filename, verbose)
         except Exception:
-            if self.url != base_url:
-                self.url = base_url
+            if getattr(self, "url") != base_url:
+                setattr(self, "url", base_url)
                 return await BaseImage._perform_save(self, req_client, path_obj, filename, verbose)
             raise
 
@@ -248,7 +248,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 output = getattr(turn, "model_output", None)
                 if output is None:
                     continue
-                meta = getattr(output, "metadata", ()) or ()
+                meta: tuple[Any, ...] = tuple(getattr(output, "metadata", None) or ())
                 rid = meta[1] if len(meta) > 1 and isinstance(meta[1], str) else ""
                 gifs = gif_sink.get(rid)
                 if not gifs:
