@@ -10,47 +10,38 @@ import os
 import re
 from typing import Any, AsyncGenerator, Iterator
 
+import orjson
 from gemini_webapi import GeminiClient
 from gemini_webapi.client import ChatSession
-from gemini_webapi.constants import Endpoint, GRPC, Model
+from gemini_webapi.constants import Endpoint, GRPC, Model, MODEL_HEADER_KEY
 from gemini_webapi.exceptions import UsageLimitExceededError, TimeoutError as SDKTimeoutError
 from gemini_webapi.types import AvailableModel, GeneratedImage, ModelOutput
 
 from .services.cleanup_scope import observe_upstream_identity
 
 from .constants import (
-    gemini_4_model_family,
-    is_auto_model_name,
-    is_generation_failure_reply,
+    gemini_4_model_family, is_auto_model_name, is_generation_failure_reply,
     resolve_learning_mode_config,
     resolve_thinking_level_id,
+    resolve_thinking_mode_id,
+    supported_learning_modes,
 )
 from .domain.results import classify_exception
 from .infrastructure.rpc_contracts import (
-    VIDEO_FORMAT_CODES,
-    VideoTransportChanged,
-    WebWorkflowTransportChanged,
+    VIDEO_FORMAT_CODES, VideoTransportChanged, WebWorkflowTransportChanged,
 )
 from .infrastructure.rpc_parsers import (
     AnimatedGifArtifact,
+    extract_animated_gif_artifacts,
     extract_turn_animated_gifs_from_rpc,
+    parse_candidate_attribution_sources,
 )
-from .infrastructure.media_companions import parse_media_companions
+from .infrastructure.media_companions import MediaCompanionCatalog, parse_media_companions
 from .infrastructure.account_identity import current_account_key
 from .infrastructure.model_policy_store import ModelPolicyStore
 from .services.model_policy import (
-    ModelPolicyError,
-    ModelSelection,
-    account_model_tier,
-    current_model_policy,
-    membership_restriction,
-    model_policy_family,
-)
-from .thinking_client_options import (
-    apply_thinking_stream_headers,
-    build_web_request_options,
-    decode_candidate_payload,
-    resolve_media_companion_options,
+    ModelPolicyError, ModelSelection, account_model_tier, current_model_policy,
+    membership_restriction, model_policy_family,
 )
 
 from .thinking_request_options import (
@@ -97,6 +88,22 @@ __all__ = [
 ]
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 class _ObservedChatSession(ChatSession):
     """Expose SDK metadata as it arrives, including before its first output."""
 
@@ -119,14 +126,14 @@ class AnimatedGeneratedImage(GeneratedImage):
     ) -> str:
         from gemini_webapi.types.image import Image as BaseImage
 
-        base_url: str = getattr(self, "url")
+        base_url = self.url
         if "=" not in base_url.rsplit("/", 1)[-1]:
-            setattr(self, "url", f"{base_url}=s0")
+            self.url = f"{base_url}=s0"
         try:
             return await BaseImage._perform_save(self, req_client, path_obj, filename, verbose)
         except Exception:
-            if getattr(self, "url") != base_url:
-                setattr(self, "url", base_url)
+            if self.url != base_url:
+                self.url = base_url
                 return await BaseImage._perform_save(self, req_client, path_obj, filename, verbose)
             raise
 
@@ -248,7 +255,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 output = getattr(turn, "model_output", None)
                 if output is None:
                     continue
-                meta: tuple[Any, ...] = tuple(getattr(output, "metadata", None) or ())
+                meta = getattr(output, "metadata", ()) or ()
                 rid = meta[1] if len(meta) > 1 and isinstance(meta[1], str) else ""
                 gifs = gif_sink.get(rid)
                 if not gifs:
@@ -277,32 +284,18 @@ class ThinkingLevelGeminiClient(GeminiClient):
         # inside the SDK retry decorator could start the generation twice.
         kwargs["current_retry"] = 0
         if not self._running:
-            await self.init(
-                timeout=self.timeout,
-                auto_close=self.auto_close,
-                close_delay=self.close_delay,
-                auto_refresh=self.auto_refresh,
-                refresh_interval=self.refresh_interval,
-                verbose=self.verbose,
-                watchdog_timeout=self.watchdog_timeout,
-            )
+            await self.init(timeout=self.timeout, auto_close=self.auto_close, close_delay=self.close_delay,
+                            auto_refresh=self.auto_refresh, refresh_interval=self.refresh_interval,
+                            verbose=self.verbose, watchdog_timeout=self.watchdog_timeout)
         if not self._running:
             raise ModelPolicyError("The model registry is unavailable before generation.")
         if not getattr(self, "_model_registry", None):
             try:
-                await self.init(
-                    timeout=self.timeout,
-                    auto_close=self.auto_close,
-                    close_delay=self.close_delay,
-                    auto_refresh=self.auto_refresh,
-                    refresh_interval=self.refresh_interval,
-                    verbose=self.verbose,
-                    watchdog_timeout=self.watchdog_timeout,
-                )
+                await self.init(timeout=self.timeout, auto_close=self.auto_close, close_delay=self.close_delay,
+                                auto_refresh=self.auto_refresh, refresh_interval=self.refresh_interval,
+                                verbose=self.verbose, watchdog_timeout=self.watchdog_timeout)
             except Exception as err:
-                if type(err).__name__ in {"AuthError", "ClientAuthenticationRequired"} or isinstance(
-                    err, PermissionError
-                ):
+                if type(err).__name__ in {"AuthError", "ClientAuthenticationRequired"} or isinstance(err, PermissionError):
                     raise
                 logger.warning("Cold-start model registry refresh failed: %s", err)
             if not self._running:
@@ -345,32 +338,15 @@ class ThinkingLevelGeminiClient(GeminiClient):
         if family == "lite" and not exhausted:
             raise ModelPolicyError("Flash-Lite model unavailable without verified Flash quota exhaustion.")
         options = _web_request.get()
-        plain_chat = (
-            policy.purpose in {"query", "unspecified"}
-            and not kwargs.get("deep_research")
-            and not kwargs.get("req_file_data")
-            and not _notebook_context.get()
-            and not (
-                options
-                and (
-                    options.learning_mode_id
-                    or options.image_generation
-                    or options.music_generation
-                    or options.video_generation
-                )
-            )
-        )
-        explicit_helium = requested_name.strip().lower() not in _FLASH_COMPAT_NAMES and any(
-            gemini_4_model_family(label) == "helium" for label in (selected.model_name, selected.display_name)
-        )
-        if (
-            family == "flash"
-            and exhausted
-            and policy.purpose == "query"
-            and policy.allow_fallback
-            and plain_chat
-            and not explicit_helium
-        ):
+        plain_chat = (policy.purpose in {"query", "unspecified"} and not kwargs.get("deep_research")
+                      and not kwargs.get("req_file_data") and not _notebook_context.get()
+                      and not (options and (options.learning_mode_id or options.image_generation
+                                           or options.music_generation or options.video_generation)))
+        explicit_helium = (requested_name.strip().lower() not in _FLASH_COMPAT_NAMES
+                           and any(gemini_4_model_family(label) == "helium"
+                                   for label in (selected.model_name, selected.display_name)))
+        if (family == "flash" and exhausted and policy.purpose == "query" and policy.allow_fallback
+                and plain_chat and not explicit_helium):
             selected = self._resolve_policy_model("gemini-flash-lite")
             if _policy_family(selected) != "lite":
                 raise ModelPolicyError("The requested fallback model is unavailable.")
@@ -412,28 +388,14 @@ class ThinkingLevelGeminiClient(GeminiClient):
             if options is not None:
                 options = replace(options, thinking_mode_id=None, thinking_level_id=None, thinking_level_name=None)
         no_hang_enabled = os.getenv("GEMINI_WEB_NO_HANG_SLOTS", "1").strip().lower() not in {"0", "false", "no", "off"}
-        if (
-            _no_hang_enabled.get()
-            and no_hang_enabled
-            and tier in {"plus", "pro", "ultra"}
-            and not kwargs.get("deep_research")
-        ):
-            options = (
-                replace(options, apply_no_hang=True) if options is not None else WebRequestOptions(apply_no_hang=True)
-            )
+        if _no_hang_enabled.get() and no_hang_enabled and tier in {"plus", "pro", "ultra"} and not kwargs.get("deep_research"):
+            options = replace(options, apply_no_hang=True) if options is not None else WebRequestOptions(apply_no_hang=True)
         token = _web_request.set(options)
-        selection = ModelSelection(
-            requested_model=requested_name,
-            effective_model=selected.model_name,
-            fallback_reason=reason,
-            thinking_selectable=selectable,
-            effective_thinking_level=(
-                (options.thinking_level_name if options else None)
-                or ("extended" if kwargs.get("extended_thinking") else "standard")
-            )
-            if selectable
-            else None,
-        )
+        selection = ModelSelection(requested_model=requested_name, effective_model=selected.model_name,
+                                   fallback_reason=reason, thinking_selectable=selectable,
+                                   effective_thinking_level=((options.thinking_level_name if options else None)
+                                   or ("extended" if kwargs.get("extended_thinking") else "standard"))
+                                   if selectable else None)
         completed = False
         observed_success = False
         basic_thinking = (options is None or options.thinking_level_id in (None, 1)) and not kwargs.get(
@@ -444,7 +406,8 @@ class ThinkingLevelGeminiClient(GeminiClient):
         # Scope that override to this generator task so other calls keep their limits.
         if policy.purpose == "research" or kwargs.get("deep_research"):
             kwargs["timeout"] = 0
-        wait_token = _uncapped_generation.set((self, asyncio.current_task())) if kwargs.get("timeout") == 0 else None
+        wait_token = (_uncapped_generation.set((self, asyncio.current_task()))
+                      if kwargs.get("timeout") == 0 else None)
         raw_scoped_timeout = kwargs.get("timeout")
         scoped_token = (
             _scoped_generation_timeout.set((self, asyncio.current_task(), float(raw_scoped_timeout)))
@@ -462,17 +425,12 @@ class ThinkingLevelGeminiClient(GeminiClient):
             completed = True
         except UsageLimitExceededError as error:
             setattr(error, "code", "UPSTREAM_LIMIT_EXCEEDED")
-            if (
-                family == "flash"
-                and policy.purpose == "query"
-                and account
-                and current_account_key() == account
-                and not kwargs.get("deep_research")
-                and basic_thinking
-                and not kwargs.get("req_file_data")
-                and not (options and options.learning_mode_id)
-                and not _video_generation.get()
-            ):
+            if (family == "flash" and policy.purpose == "query" and account
+                    and current_account_key() == account and not kwargs.get("deep_research")
+                    and basic_thinking
+                    and not kwargs.get("req_file_data")
+                    and not (options and options.learning_mode_id)
+                    and not _video_generation.get()):
                 store.record_flash_exhausted(account)
             raise
         finally:
@@ -481,19 +439,10 @@ class ThinkingLevelGeminiClient(GeminiClient):
             if wait_token is not None:
                 _uncapped_generation.reset(wait_token)
             _web_request.reset(token)
-            if (
-                completed
-                and observed_success
-                and family == "flash"
-                and policy.purpose == "query"
-                and not kwargs.get("deep_research")
-                and basic_thinking
-                and not kwargs.get("req_file_data")
-                and not (options and options.learning_mode_id)
-                and not _video_generation.get()
-                and account
-                and current_account_key() == account
-            ):
+            if (completed and observed_success and family == "flash" and policy.purpose == "query"
+                    and not kwargs.get("deep_research") and basic_thinking
+                    and not kwargs.get("req_file_data") and not (options and options.learning_mode_id)
+                    and not _video_generation.get() and account and current_account_key() == account):
                 store.clear_flash_exhausted(account, observed_before=request_started)
 
     @staticmethod
@@ -505,7 +454,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
         for item in raw_files:
             if str(item).strip().lower().endswith(video_exts):
                 return True
-        for entry in kwargs.get("req_file_data") or ():
+        for entry in (kwargs.get("req_file_data") or ()):
             if isinstance(entry, (list, tuple)) and len(entry) >= 2 and isinstance(entry[1], str):
                 if entry[1].strip().lower().endswith(video_exts):
                     return True
@@ -519,11 +468,8 @@ class ThinkingLevelGeminiClient(GeminiClient):
         registry = getattr(self, "_model_registry", {})
         if not isinstance(selected, AvailableModel) or not isinstance(registry, dict):
             raise ModelPolicyError("The requested model is unavailable in the discovered registry.")
-        matches = [
-            model
-            for model in registry.values()
-            if isinstance(model, AvailableModel) and model.model_id == selected.model_id
-        ]
+        matches = [model for model in registry.values() if isinstance(model, AvailableModel)
+                   and model.model_id == selected.model_id]
         if len(matches) != 1 or not matches[0].is_available:
             raise ModelPolicyError("The requested model is unavailable in the discovered registry.")
         return matches[0]
@@ -566,21 +512,13 @@ class ThinkingLevelGeminiClient(GeminiClient):
         if canonical is None:
             if is_auto_model_name(normalized):
                 return self._unique_discovered_model(
-                    [model for model in models if model.is_available and model_policy_family(model) == "auto"], name
-                )
+                    [model for model in models if model.is_available and model_policy_family(model) == "auto"], name)
             family = gemini_4_model_family(normalized)
             if family:
                 return self._resolve_gemini_4_family(models, family)
-            exact_matches = [
-                model
-                for model in models
-                if normalized
-                in {
-                    model.model_id.lower(),
-                    model.model_name.lower(),
-                    model.display_name.lower(),
-                }
-            ]
+            exact_matches = [model for model in models if normalized in {
+                model.model_id.lower(), model.model_name.lower(), model.display_name.lower(),
+            }]
             aliases = [model for model in models if normalized in {alias.lower() for alias in model.aliases}]
             return self._unique_discovered_model(exact_matches or aliases, name)
         for exact in (normalized, canonical):
@@ -590,8 +528,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
             if len(matches) > 1:
                 raise ValueError(f"Ambiguous discovered model: {name}")
         alias_matches = [
-            model
-            for model in models
+            model for model in models
             if normalized in {str(alias).lower() for alias in model.aliases}
             and re.sub(r"^gemini-(?:\d+(?:\.\d+)?-)?", "", model.model_name.lower())
             == canonical.removeprefix("gemini-")
@@ -637,36 +574,252 @@ class ThinkingLevelGeminiClient(GeminiClient):
 
     def _media_companion_options(self, options: WebRequestOptions) -> tuple[int, ...]:
         catalog = getattr(self, "_mcp_media_companions", None)
-        return resolve_media_companion_options(catalog, options)
+        if not isinstance(catalog, MediaCompanionCatalog):
+            return ()
+        mode = 11 if options.video_generation else 14 if options.image_generation else 21
+        selected = list(catalog.default_option_ids(mode))
+        if mode == 14:
+            groups_14 = catalog.by_mode.get(14, ())
+            is_gif = (options.image_format or "").strip().lower() == "gif"
+            if is_gif:
+                if options.image_resolution:
+                    raise ModelPolicyError("Image resolution is not supported for GIF format.")
+                if options.image_aspect_ratio and options.image_aspect_ratio.strip() not in {"9:16", "16:9"}:
+                    raise ModelPolicyError("GIF image format only supports '9:16' or '16:9' aspect_ratio.")
+            formats = [group for group in groups_14 if group.id == 20 and group.available]
+            if formats:
+                wanted_id = 64 if is_gif else 65
+                img_choices = [choice for group in formats for choice in group.options if choice.id == wanted_id and choice.available]
+                if len(img_choices) == 1:
+                    selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
+                    selected.append(wanted_id)
+                elif wanted_id == 64:
+                    raise ModelPolicyError("GIF image format is unavailable in the current Web catalog.")
+            elif is_gif:
+                raise ModelPolicyError("GIF image format is unavailable in the current Web catalog.")
+            if is_gif:
+                # Live GetUserStatus option 64 disables groups 22/23 and non-9:16/16:9 ratios (61, 60, 62).
+                disabled_group_option_ids = {
+                    choice.id
+                    for group in groups_14
+                    if group.id in {22, 23}
+                    for choice in group.options
+                } | {61, 60, 62}
+                selected = [item for item in selected if item not in disabled_group_option_ids]
+            if options.image_aspect_ratio:
+                aspects = [group for group in groups_14 if group.id == 19 and group.available]
+                if len(aspects) == 1:
+                    group = aspects[0]
+                    target_ratio = options.image_aspect_ratio.strip()
+                    matches = [
+                        choice for choice in group.options
+                        if choice.available and (choice.title.strip() == target_ratio or target_ratio in choice.title)
+                    ]
+                    if len(matches) == 1:
+                        selected = [item for item in selected if item not in {choice.id for choice in group.options}]
+                        selected.append(matches[0].id)
+            if options.image_resolution:
+                target_res = options.image_resolution.strip().upper()
+                if target_res not in {"1K", "2K"}:
+                    raise ModelPolicyError("Image resolution must be '1K' or '2K'.")
+                resolutions = [group for group in groups_14 if group.id == 23 and group.available]
+                if len(resolutions) != 1:
+                    raise ModelPolicyError("Image resolution is unavailable in the current Web catalog.")
+                group = resolutions[0]
+                matches = [
+                    choice for choice in group.options
+                    if choice.available and choice.title.strip().upper() == target_res
+                ]
+                if len(matches) != 1:
+                    raise ModelPolicyError(f"Image resolution '{target_res}' is unavailable in the current Web catalog.")
+                selected = [item for item in selected if item not in {choice.id for choice in group.options}]
+                selected.append(matches[0].id)
+            return tuple(dict.fromkeys(selected))
+        if mode == 11:
+            is_video_gif = (options.video_format or "").strip().lower() == "gif"
+            if is_video_gif and options.video_duration_seconds is not None:
+                raise ModelPolicyError("Video duration_seconds is not supported for GIF format.")
+            groups_11 = catalog.by_mode.get(mode, ())
+            formats = [group for group in groups_11 if group.id == 21 and group.available]
+            if formats:
+                wanted_video_id = 66 if is_video_gif else 67
+                video_choices = [choice for group in formats for choice in group.options if choice.id == wanted_video_id and choice.available]
+                if len(video_choices) != 1:
+                    label = "GIF video format" if wanted_video_id == 66 else "Video format"
+                    raise ModelPolicyError(f"{label} is unavailable in the current Web catalog.")
+                selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
+                selected.append(video_choices[0].id)
+            elif is_video_gif:
+                raise ModelPolicyError("GIF video format is unavailable in the current Web catalog.")
+            if is_video_gif:
+                # Live GetUserStatus option 66 disables duration group 11.
+                duration_ids = {choice.id for group in groups_11 if group.id == 11 for choice in group.options}
+                selected = [item for item in selected if item not in duration_ids]
+            for group_id, requested in ((11, options.video_duration_seconds), (12, options.video_aspect_ratio)):
+                if requested is None:
+                    continue
+                groups = [group for group in groups_11 if group.id == group_id and group.available]
+                if len(groups) != 1:
+                    raise ModelPolicyError("The requested video option is unavailable in the current Web catalog.")
+                group = groups[0]
+                matches = [choice for choice in group.options if choice.available and (
+                    re.search(rf"(?<![0-9]){requested}(?![0-9])", choice.title) if group_id == 11
+                    else str(requested) in choice.title)]
+                if len(matches) != 1:
+                    raise ModelPolicyError("The requested video option is unavailable in the current Web catalog.")
+                selected = [item for item in selected if item not in {choice.id for choice in group.options}]
+                selected.append(matches[0].id)
+            return tuple(dict.fromkeys(selected))
+        if mode == 21:
+            music_groups = catalog.by_mode.get(21, ())
+            _music_titles = {
+                (16, "short"): {"短版", "short"},
+                (16, "standard"): {"标准", "standard"},
+                (17, "instrumental"): {"纯音乐", "instrumental"},
+                (17, "vocals"): {"开启人声", "人声", "vocals", "with vocals"},
+                (17, "auto"): {"自定义", "auto", "custom"},
+                (18, "auto"): {"自定义", "auto", "custom"},
+                (18, "pop"): {"流行", "pop"},
+                (18, "hip_hop"): {"嘻哈与说唱", "hip hop & rap", "hip-hop & rap", "hip hop"},
+                (18, "rock"): {"摇滚", "rock"},
+                (18, "kpop"): {"韩国流行音乐", "k-pop", "kpop"},
+                (18, "latin"): {"拉丁", "latin"},
+                (18, "electronic"): {"电子", "electronic"},
+                (18, "rnb"): {"r&b", "r & b"},
+                (18, "country"): {"乡村", "country"},
+                (18, "afrobeats"): {"非洲节拍", "afrobeats"},
+                (18, "reggae"): {"雷鬼", "reggae"},
+                (18, "jazz_blues"): {"爵士与布鲁斯", "jazz & blues", "jazz and blues"},
+                (18, "classical"): {"古典", "classical"},
+                (18, "folk"): {"民谣", "folk"},
+                (18, "lofi"): {"低保真", "lo-fi", "lofi"},
+                (18, "acoustic"): {"原声", "acoustic"},
+                (18, "cinematic"): {"电影配乐", "cinematic"},
+                (18, "ambient"): {"氛围音乐", "ambient"},
+            }
+            for group_id, requested in ((16, options.music_duration), (17, options.music_vocals), (18, options.music_genre)):
+                if not requested:
+                    continue
+                groups = [group for group in music_groups if group.id == group_id and group.available]
+                if len(groups) != 1:
+                    continue
+                group = groups[0]
+                allowed = _music_titles.get((group_id, requested), {requested.lower()})
+                matches = [
+                    choice for choice in group.options
+                    if choice.available and choice.title.strip().lower() in allowed
+                ]
+                if len(matches) == 1:
+                    selected = [item for item in selected if item not in {choice.id for choice in group.options}]
+                    selected.append(matches[0].id)
+        return tuple(dict.fromkeys(selected))
 
     def _parse_candidate(self, candidate_data: list[Any], cid: str, rid: str, rcid: str) -> Any:
         result = super()._parse_candidate(candidate_data, cid, rid, rcid)
-        return decode_candidate_payload(
-            result,
-            candidate_data,
-            cid,
-            rid,
-            rcid,
-            evidence=_candidate_evidence.get(),
-            options=_web_request.get(),
-            build_animated_gif_images=self._build_animated_gif_images,
-        )
+        evidence = _candidate_evidence.get()
+        if evidence is not None:
+            evidence[rcid] = parse_candidate_attribution_sources(candidate_data)
+        if isinstance(result, tuple) and len(result) >= 4 and isinstance(result[3], list):
+            candidate_gifs = extract_animated_gif_artifacts(candidate_data)
+            if candidate_gifs:
+                extra = self._build_animated_gif_images(
+                    candidate_gifs, result[3], cid=cid, rid=rid, rcid=rcid,
+                )
+                if extra:
+                    result = (*result[:3], [*result[3], *extra], *result[4:])
+        options = _web_request.get()
+        if (options and options.learning_mode_id == 8 and isinstance(candidate_data, list)
+                and len(candidate_data) > 30 and isinstance(candidate_data[30], list)
+                and candidate_data[30] and isinstance(candidate_data[30][0], list)
+                and isinstance(result, tuple) and len(result) >= 1 and isinstance(result[0], str)):
+            doc = candidate_data[30][0]
+            if len(doc) <= 3 or not doc[3]:
+                doc_title = doc[2] if len(doc) > 2 and isinstance(doc[2], str) else ""
+                doc_body = ""
+                if len(doc) > 4 and isinstance(doc[4], str) and doc[4].strip():
+                    doc_body = doc[4]
+                elif len(doc) > 17 and isinstance(doc[17], list) and doc[17] and isinstance(doc[17][0], str):
+                    doc_body = doc[17][0]
+                if doc_body.strip() and doc_body.strip() not in result[0]:
+                    header = f"## {doc_title.strip()}\n\n" if doc_title.strip() else ""
+                    merged = f"{result[0].rstrip()}\n\n{header}{doc_body}".strip()
+                    result = (merged, *result[1:])
+        return result
 
     async def init(self, *args: Any, **kwargs: Any) -> None:
         from contextlib import suppress
+        from .browser_session_cache import clear_bootstrap_cache, load_bootstrap_cache, save_bootstrap_cache
 
-        from .browser_session_cache import persist_or_clear_bootstrap_session, try_restore_bootstrap_session
-        from .services.resilience import persist_client_quota_snapshot
-
+        use_bootstrap_cache = bool(kwargs.pop("use_bootstrap_cache", True))
+        fresh_env = os.environ.get("GEMINI_API_FRESH_INIT", "").strip().lower() in {"1", "true", "yes"}
+        auto_refresh = bool(kwargs.get("auto_refresh", True))
+        already_used_cache = bool(getattr(self, "_bootstrap_cache_used", False))
         pre_init_cookies = dict(getattr(self, "cookies", {}) or {})
-        if try_restore_bootstrap_session(self, kwargs, pre_init_cookies):
-            self._install_thinking_transport()
-            logger.info("Reused warm bootstrap session cache (skipped redundant homepage/bootstrap RPCs).")
-            return
+        if (
+            use_bootstrap_cache
+            and not fresh_env
+            and not auto_refresh
+            and not already_used_cache
+            and not getattr(self, "_running", False)
+        ):
+            cached = load_bootstrap_cache(pre_init_cookies)
+            if cached is not None:
+                import random
+                import uuid
+                from curl_cffi.requests import AsyncSession
+                from gemini_webapi.constants import BROWSER_TYPE, DEFAULT_LANGUAGE, DEFAULT_PUSH_ID
+
+                timeout = float(kwargs.get("timeout", 450))
+                impersonate = kwargs.get("impersonate", BROWSER_TYPE)
+                self.verbose = bool(kwargs.get("verbose", False))
+                self.watchdog_timeout = float(kwargs.get("watchdog_timeout", 120))
+                self.impersonate = impersonate
+                self.client = AsyncSession(
+                    cookies=self.cookies,
+                    proxy=self.proxy,
+                    timeout=timeout,
+                    impersonate=impersonate,
+                    verify=self.kwargs.get("verify", True),
+                )
+                self._cookie_source = "bootstrap_cache"
+                self.access_token = cached["access_token"]
+                self.build_label = cached["build_label"]
+                self.session_id = cached["session_id"]
+                self.language = cached.get("language") or DEFAULT_LANGUAGE
+                self.push_id = cached.get("push_id") or DEFAULT_PUSH_ID
+                self._abuse_status = dict(cached["abuse_status"])
+                self._running = True
+                self._sessionid = str(uuid.uuid4()).upper()
+                self._reqid = random.randint(10000, 99999)
+                self.timeout = timeout
+                self.auto_close = bool(kwargs.get("auto_close", False))
+                self.close_delay = float(kwargs.get("close_delay", 450))
+                self.auto_refresh = False
+                self.refresh_interval = float(kwargs.get("refresh_interval", 600))
+                self._bootstrap_cache_used = True
+                self._install_thinking_transport()
+                logger.info("Reused warm bootstrap session cache (skipped redundant homepage/bootstrap RPCs).")
+                return
 
         await super().init(*args, **kwargs)
         self._install_thinking_transport()
-        persist_or_clear_bootstrap_session(self, pre_init_cookies)
+        abuse = getattr(self, "_abuse_status", None)
+        if isinstance(abuse, dict) and abuse.get("is_clean") is True:
+            with suppress(Exception):
+                save_bootstrap_cache(
+                    pre_init_cookies,
+                    access_token=str(getattr(self, "access_token", "") or ""),
+                    build_label=str(getattr(self, "build_label", "") or ""),
+                    session_id=str(getattr(self, "session_id", "") or ""),
+                    language=str(getattr(self, "language", "") or "zh-CN"),
+                    push_id=str(getattr(self, "push_id", "") or ""),
+                    abuse_status=abuse,
+                )
+        elif isinstance(abuse, dict) and abuse.get("is_clean") is False:
+            with suppress(Exception):
+                clear_bootstrap_cache()
+        from .services.resilience import persist_client_quota_snapshot
+
         with suppress(Exception):
             persist_client_quota_snapshot(self)
 
@@ -730,10 +883,8 @@ class ThinkingLevelGeminiClient(GeminiClient):
     def _apply_native_thinking_level(kwargs: dict[str, Any], thinking_level: str | None) -> None:
         """Keep the SDK model-header selector aligned with the active project level."""
         options = _web_request.get()
-        level = (
-            resolve_thinking_level_id(thinking_level)
-            if thinking_level is not None
-            else (options.thinking_level_id if options else None)
+        level = resolve_thinking_level_id(thinking_level) if thinking_level is not None else (
+            options.thinking_level_id if options else None
         )
         if level is not None:
             kwargs["extended_thinking"] = level == 2
@@ -745,11 +896,54 @@ class ThinkingLevelGeminiClient(GeminiClient):
         learning_mode: str | None,
     ):
         previous = _web_request.get()
-        should_set, options = build_web_request_options(
-            previous,
-            model,
-            thinking_level,
-            learning_mode,
+        if thinking_level is None and learning_mode is None and previous:
+            if _video_generation.get() and previous.learning_mode_id:
+                raise ValueError("Video generation cannot use a learning mode")
+            if _video_generation.get():
+                return _web_request.set(replace(
+                    previous,
+                    video_generation=True,
+                    video_duration_seconds=_video_duration_seconds.get(),
+                    video_aspect_ratio=_video_aspect_ratio.get(),
+                    video_format=_video_format.get(),
+                ))
+            return _web_request.set(previous)
+
+        level_id = resolve_thinking_level_id(thinking_level)
+        if thinking_level is not None and level_id is None:
+            raise ValueError("thinking_level 仅支持 low/medium/high 或 standard/extended。")
+
+        learning_config = resolve_learning_mode_config(learning_mode)
+        if learning_mode is not None and learning_config is None:
+            raise ValueError(f"learning_mode 仅支持 {supported_learning_modes()}。")
+        if _video_generation.get() and learning_config is not None:
+            raise ValueError("Video generation cannot use a learning mode")
+
+        mode_id = resolve_thinking_mode_id(model)
+        options = WebRequestOptions(
+            thinking_mode_id=mode_id,
+            thinking_level_id=level_id,
+            thinking_level_name=({"低": "low", "中": "medium", "高": "high", "标准": "standard",
+                                  "扩展": "extended"}.get(thinking_level.strip().lower(),
+                                                        thinking_level.strip().lower())
+                                 if thinking_level is not None else None),
+            learning_mode_id=(
+                int(learning_config["id"]) if learning_config is not None else None  # type: ignore[call-overload]
+            ),
+            learning_x9b_field=(
+                str(learning_config["x9b_field"]) if learning_config is not None else None
+            ),
+            learning_x9b_value=(
+                int(learning_config["x9b_value"]) if learning_config is not None else None  # type: ignore[call-overload]
+            ),
+            image_generation=bool(previous and previous.image_generation),
+            image_aspect_ratio=(previous.image_aspect_ratio if previous else None),
+            image_resolution=(previous.image_resolution if previous else None),
+            image_format=(previous.image_format if previous else None),
+            music_generation=bool(previous and previous.music_generation),
+            music_duration=(previous.music_duration if previous else None),
+            music_vocals=(previous.music_vocals if previous else None),
+            music_genre=(previous.music_genre if previous else None),
             video_generation=_video_generation.get(),
             video_duration_seconds=_video_duration_seconds.get(),
             video_aspect_ratio=_video_aspect_ratio.get(),
@@ -759,8 +953,18 @@ class ThinkingLevelGeminiClient(GeminiClient):
             task_action_choice_id=_task_action_choice.get(),
             notebooks=_notebook_context.get(),
         )
-        if not should_set:
-            return _web_request.set(previous)
+        if not any(
+            (
+                options.thinking_level_id,
+                options.learning_mode_id,
+                options.image_generation,
+                options.music_generation,
+                options.video_generation,
+                options.task_generation,
+                options.notebooks,
+            )
+        ):
+            return _web_request.set(None)
         return _web_request.set(options)
 
     @contextmanager
@@ -790,15 +994,13 @@ class ThinkingLevelGeminiClient(GeminiClient):
         output_format: str | None = None,
     ) -> Iterator[None]:
         """Select the Web image tool for this request (resolution: '1K'|'2K', output_format: 'image'|'gif')."""
-        token = _web_request.set(
-            replace(
-                _web_request.get() or WebRequestOptions(),
-                image_generation=True,
-                image_aspect_ratio=aspect_ratio,
-                image_resolution=resolution,
-                image_format=output_format,
-            )
-        )
+        token = _web_request.set(replace(
+            _web_request.get() or WebRequestOptions(),
+            image_generation=True,
+            image_aspect_ratio=aspect_ratio,
+            image_resolution=resolution,
+            image_format=output_format,
+        ))
         try:
             yield
         finally:
@@ -813,15 +1015,13 @@ class ThinkingLevelGeminiClient(GeminiClient):
         music_genre: str | None = None,
     ) -> Iterator[None]:
         """Select the Web Create music tool independently of chat thinking."""
-        token = _web_request.set(
-            replace(
-                _web_request.get() or WebRequestOptions(),
-                music_generation=True,
-                music_duration=music_duration,
-                music_vocals=music_vocals,
-                music_genre=music_genre,
-            )
-        )
+        token = _web_request.set(replace(
+            _web_request.get() or WebRequestOptions(),
+            music_generation=True,
+            music_duration=music_duration,
+            music_vocals=music_vocals,
+            music_genre=music_genre,
+        ))
         try:
             yield
         finally:
@@ -849,9 +1049,8 @@ class ThinkingLevelGeminiClient(GeminiClient):
             _video_generation.reset(token)
 
     @contextmanager
-    def task_generation_scope(
-        self, conversation_id: str | None = None, *, action_choice_id: str | None = None
-    ) -> Iterator[None]:
+    def task_generation_scope(self, conversation_id: str | None = None, *,
+                              action_choice_id: str | None = None) -> Iterator[None]:
         """Select the observed Task workflow without changing model or preferences."""
         token = _task_generation.set(True)
         context_token = _task_conversation.set(conversation_id)
@@ -911,25 +1110,39 @@ class ThinkingLevelGeminiClient(GeminiClient):
         def stream_with_thinking(method: str, url: str, *args: Any, **kwargs: Any):
             request = _web_request.get()
             data = kwargs.get("data")
-            if (
-                request
-                and (
-                    request.image_generation or request.music_generation or request.task_generation or request.notebooks
-                )
-                and url == Endpoint.GENERATE
-                and not isinstance(data, dict)
-            ):
+            if (request and (request.image_generation or request.music_generation or request.task_generation or request.notebooks) and url == Endpoint.GENERATE
+                    and not isinstance(data, dict)):
                 raise WebWorkflowTransportChanged("Web workflow request is unavailable.")
             if request and request.video_generation and url == Endpoint.GENERATE and not isinstance(data, dict):
                 raise VideoTransportChanged("Video generation transport request is unavailable")
             if request and url == Endpoint.GENERATE and isinstance(data, dict):
                 kwargs["data"] = inject_web_request_options(data, request)
-                kwargs["headers"] = apply_thinking_stream_headers(kwargs.get("headers") or {}, request)
+                headers = dict(kwargs.get("headers") or {})
+                if request.thinking_level_id is not None:
+                    raw_header = headers.get(MODEL_HEADER_KEY)
+                    if raw_header is None:
+                        if request.thinking_level_id == 4:
+                            raise ValueError("Thinking-level model header is unavailable.")
+                    else:
+                        try:
+                            model_header = orjson.loads(raw_header)
+                            # The SDK appends thinking level and session ID to
+                            # model headers with either capacity layout.
+                            if (not isinstance(model_header, list) or len(model_header) < 17
+                                    or type(model_header[-3]) is not int or type(model_header[-2]) is not int
+                                    or not isinstance(model_header[-1], str)):
+                                raise ValueError
+                            if model_header[-2] != request.thinking_level_id:
+                                model_header[-2] = request.thinking_level_id
+                                headers[MODEL_HEADER_KEY] = orjson.dumps(model_header).decode()
+                        except (ValueError, TypeError):
+                            raise ValueError("Thinking-level model header has changed.") from None
+                headers["x-goog-ext-73010990-jspb"] = "[0,0,0]"
+                kwargs["headers"] = headers
             return stream(method, url, *args, **kwargs)
 
         session.stream = stream_with_thinking
         session._mcp_thinking_stream = True
-
 
 from .thinking_request_options import (  # noqa: F401, E402
     Callable as Callable,

@@ -66,15 +66,13 @@ def test_http_pool_reuses_warm_session_with_aenter_lifecycle_and_isolates_by_key
 def test_http_pool_exclusive_concurrent_checkout_and_unhealthy_retire() -> None:
     async def run() -> None:
         _FakeSession.created = 0
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="acct:fp1:", force_pool=True) as (
-            s1,
-            mark_bad_1,
-        ):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="acct:fp1:", force_pool=True
+        ) as (s1, mark_bad_1):
             # Concurrent borrower gets its OWN exclusive session (zero cookie-jar sharing!)
-            async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="acct:fp1:", force_pool=True) as (
-                s2,
-                _,
-            ):
+            async with borrow_process_session_http(
+                _FakeSession, lambda: {}, pool_key="acct:fp1:", force_pool=True
+            ) as (s2, _):
                 assert s2 is not s1
                 assert _FakeSession.created == 2
                 mark_bad_1()
@@ -84,10 +82,9 @@ def test_http_pool_exclusive_concurrent_checkout_and_unhealthy_retire() -> None:
         # s1 exited unhealthy -> closed immediately via __aexit__
         assert s1.closed and s1.exited
         # Next borrow reuses warm s2 (no 3rd session needed)
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="acct:fp1:", force_pool=True) as (
-            s3,
-            _,
-        ):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="acct:fp1:", force_pool=True
+        ) as (s3, _):
             assert s3 is s2
             assert _FakeSession.created == 2
         await close_process_session_http_pool()
@@ -99,22 +96,19 @@ def test_http_pool_exclusive_concurrent_checkout_and_unhealthy_retire() -> None:
 def test_http_pool_invalidate_prefix_and_in_flight_retirement() -> None:
     async def run() -> None:
         _FakeSession.created = 0
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="acctA:fp1:", force_pool=True) as (
-            s_idle_a,
-            _,
-        ):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="acctA:fp1:", force_pool=True
+        ) as (s_idle_a, _):
             pass
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="acctB:fp1:", force_pool=True) as (
-            s_idle_b,
-            _,
-        ):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="acctB:fp1:", force_pool=True
+        ) as (s_idle_b, _):
             pass
         assert not s_idle_a.closed and not s_idle_b.closed
 
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="acctA:fp2:", force_pool=True) as (
-            s_inflight_a,
-            _,
-        ):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="acctA:fp2:", force_pool=True
+        ) as (s_inflight_a, _):
             # Invalidate only acctA:* -> closes idle acctA session and marks in-flight acctA retired
             invalidate_process_session_http_pool("acctA:")
             await asyncio.sleep(0)
@@ -138,19 +132,27 @@ def test_http_pool_ttl_and_max_size_eviction(monkeypatch) -> None:
         monkeypatch.setattr(pool_mod, "_POOL_IDLE_TTL_SECONDS", 10.0)
         monkeypatch.setattr(pool_mod, "_POOL_MAX_TOTAL_IDLE", 2)
 
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="k1", force_pool=True) as (s1, _):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="k1", force_pool=True
+        ) as (s1, _):
             pass
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="k2", force_pool=True) as (s2, _):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="k2", force_pool=True
+        ) as (s2, _):
             pass
         # Adding k3 overflows _POOL_MAX_TOTAL_IDLE=2 -> oldest idle k1 is evicted and closed
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="k3", force_pool=True) as (s3, _):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="k3", force_pool=True
+        ) as (s3, _):
             pass
         assert s1.closed
         assert not s2.closed and not s3.closed
 
         # Advance past TTL -> k2 and k3 expire and close on next borrow
         fake_now[0] += 15.0
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="k2", force_pool=True) as (s4, _):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="k2", force_pool=True
+        ) as (s4, _):
             assert s4 is not s2
             assert s2.closed and s3.closed
         await close_process_session_http_pool()
@@ -164,10 +166,9 @@ def test_http_pool_isolates_across_event_loops() -> None:
     seen: list[_FakeSession] = []
 
     async def borrow_once() -> None:
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="acct:fp1:", force_pool=True) as (
-            sess,
-            _,
-        ):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="acct:fp1:", force_pool=True
+        ) as (sess, _):
             seen.append(sess)
         await close_process_session_http_pool()
 
@@ -181,11 +182,15 @@ def test_http_pool_isolates_across_event_loops() -> None:
 def test_http_pool_bypasses_non_curl_cffi_test_doubles_by_default() -> None:
     async def run() -> None:
         _FakeSession.created = 0
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="acct:fp1:") as (s1, _):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="acct:fp1:"
+        ) as (s1, _):
             assert not s1.closed
         # Non-curl_cffi double must be closed per call (not pooled)
         assert s1.closed
-        async with borrow_process_session_http(_FakeSession, lambda: {}, pool_key="acct:fp1:") as (s2, _):
+        async with borrow_process_session_http(
+            _FakeSession, lambda: {}, pool_key="acct:fp1:"
+        ) as (s2, _):
             assert s2 is not s1
         assert s2.closed
 

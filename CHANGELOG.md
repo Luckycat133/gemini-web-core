@@ -5,6 +5,27 @@
 - Harden `browser_session_cache.py` with `0o700` directory modes, symlink rejection on cache/lock files, `0o600` temp file permissions via `os.fchmod`, and exception cleanup.
 - Add `'refactor/*'` to CI push branches.
 
+## 0.1.27 (2026-12-21)
+
+- **Fix Bootstrap Cache Cookie Fingerprint Parity (`thinking_client.py`):**
+  - Fingerprint the pre-`init()` input cookies when saving `.cli_bootstrap_cache.json` so subsequent CLI cold starts hit the warm bootstrap cache even when Google rotates response cookies during `super().init()`.
+
+## 0.1.26 (2026-12-21)
+
+- **Short-TTL Cold-Start Bootstrap Cache (`browser_session_cache.py`, `thinking_client.py`, `client_manager.py`):**
+  - Cache verified clean-account bootstrap tokens (`access_token`, `build_label`, `session_id`, `language`, `push_id`, `abuse_status`) atomically (`0600`, 10-minute default TTL, keyed by auth-cookie SHA-256 fingerprint) so short-lived CLI/MCP cold starts skip redundant homepage HTML and 8 bootstrap RPC fetches.
+  - Automatically bypass and clear bootstrap cache on auth recovery (`restore_auth=True`), `GEMINI_API_FRESH_INIT=1`, `auto_refresh=True`, cookie/account changes, or any non-clean `abuse_status`.
+- **Account Abuse Status Inspection (`client_manager.py`):**
+  - Expose `extract_client_abuse_status(client)` and `ClientManager.abuse_status_snapshot()` so downstream gateways can immediately circuit-break when Google reports a non-clean account status.
+
+## 0.1.25 (2026-12-20)
+
+- **Persistent HTTP/2 + TLS Connection Pool for `/v1/processSession` (`process_session_http_pool.py`, `process_session_transport.py`):**
+  - Add an event-loop-scoped, exclusive-checkout `curl_cffi.requests.AsyncSession` pool keyed by `(account, cookie_fingerprint, proxy)` with explicit `__aenter__`/`__aexit__` lifecycle, 300s idle TTL, bounded idle capacity, and tracked close-task teardown.
+  - Reuse warm TLS/HTTP2 sockets across sequential turns while guaranteeing zero cross-request cookie-jar sharing under concurrency, and retire sessions immediately on 400/401/403 or GET/POST transport errors.
+- **Modular RPC & Approval Cleanup:**
+  - Extract `rpc_parsers_base.py`, `rpc_parsers_media_remy.py`, and `rpc_contracts_payloads.py` with zero circular imports and full facade parity, and fix Linux AX monkeypatch parity in `web_task_approvals.py`.
+
 ## 0.1.24 (2026-12-19)
 
 - Prevent cumulative `/v1/processSession` streams from flipping `StreamTextAccumulator` into `DELTA` mode on full-buffer upstream error replacements (`ProcessSessionChunk.is_cumulative=True`), deduplicate unchanged non-final frames in `stream_process_session()` and repeated failure parts in `_extract_candidate()`, and recognize repeated upstream failure phrases (including `"I seem to be encountering an error. Can I try something else for you?"` × N) in `constants.is_generation_failure_reply()`.

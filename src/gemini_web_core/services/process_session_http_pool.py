@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import time
-import weakref
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+import os
+import time
 from typing import Any
+import weakref
 
 _POOL_MAX_IDLE_PER_KEY = 6
 _POOL_MAX_TOTAL_IDLE = 8
@@ -34,7 +34,9 @@ class _LoopPoolState:
     closed: bool = False
 
 
-_POOLS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopPoolState] = weakref.WeakKeyDictionary()
+_POOLS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopPoolState] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _pool_enabled() -> bool:
