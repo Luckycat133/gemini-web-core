@@ -430,11 +430,7 @@ def parse_workflow_turn(
     if not isinstance(candidate_id, str) or not candidate_id or (text is not None and not isinstance(text, str)):
         return RPCParseResult("changed_shape")
     complete = type(state) is int and state == 2 and isinstance(text, str) and bool(text.strip())
-    input_required = (
-        complete
-        and isinstance(text, str)
-        and "[googleusercontent.com/action_card_content/](https://googleusercontent.com/action_card_content/)" in text
-    )
+    input_required = complete and isinstance(text, str) and "googleusercontent.com/action_card_content/" in text
     confirmation: dict[str, Any] = {"input_options": []}
     clarification = native_clarification_card(candidate) if isinstance(candidate, list) else None
     card = native_confirmation_card(candidate) if isinstance(candidate, list) else None

@@ -8,6 +8,7 @@ import inspect
 import json
 import math
 import os
+import tempfile as tempfile  # noqa: F401 (monkeypatched by tests via client_manager.tempfile)
 import socket  # noqa: F401 (monkeypatched by tests via client_manager.socket)
 import threading
 import logging

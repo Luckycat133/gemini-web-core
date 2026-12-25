@@ -40,6 +40,7 @@ from .operation_schema import (
 
 from .secure_fs import open_sqlite_regular_nofollow
 from .operation_store_queries import (
+    execute_observe_task_deletion,
     query_cleanup_repair_candidates,
     query_disposable_task_records,
     query_has_active_worker,
@@ -1482,6 +1483,8 @@ class OperationStore:
 
     def cleanup_repair_candidates(self, account_key: str) -> tuple[OperationRecord, ...]:
         """Find observed conversations belonging to this account for queue reconciliation."""
+        if not account_key:
+            return ()
         with self._connect() as db:
             return query_cleanup_repair_candidates(db, account_key)
 
@@ -1493,26 +1496,42 @@ class OperationStore:
 
     def recoverable_media(self, *, limit: int = 20) -> tuple[OperationRecord, ...]:
         self.reap_stale_workers()
+        api_owner = omni_video_owner(omni_video_api_key())
+        web_owner = current_account_key()
         now = self.clock()
         with self._connect() as db:
-            return query_recoverable_media(db, now=now, limit=limit)
+            return query_recoverable_media(db, now=now, limit=limit, api_owner=api_owner, web_owner=web_owner)
 
     def recoverable_web_workflows(self, *, limit: int = 20) -> tuple[OperationRecord, ...]:
         """Resume exact reply observation or result cleanup; prompts are never replayed."""
+        account = current_account_key()
         now = self.clock()
         with self._connect() as db:
-            return query_recoverable_web_workflows(db, now=now, limit=limit)
+            return query_recoverable_web_workflows(db, now=now, limit=limit, account_key=account)
 
     def recoverable_research(self, *, limit: int = 20) -> tuple[OperationRecord, ...]:
         """Original owned CIDs eligible for read-only report observation, never submission."""
+        account = current_account_key()
+        if not account:
+            return ()
         now = self.clock()
         with self._connect() as db:
-            return query_recoverable_research(db, now=now, limit=limit)
+            return query_recoverable_research(db, now=now, limit=limit, account_key=account)
 
     def disposable_task_records(self, chat_id: str) -> tuple[OperationRecord, ...]:
         """Only MCP-owned Tasks whose verified answer already permits cleanup."""
+        account = current_account_key()
         with self._connect() as db:
-            return query_disposable_task_records(db, chat_id)
+            return query_disposable_task_records(db, chat_id, account_key=account)
+
+    def observe_task_deletion(self, chat_id: str) -> int:
+        """Reconcile exact verified Task absence without removing saved answer files."""
+        owner = current_account_key()
+        if not owner:
+            raise ValueError("Task deletion reconciliation requires an account.")
+        now = self.clock()
+        with self._connect() as db:
+            return execute_observe_task_deletion(db, chat_id, owner=owner, now=now)
 
     def finish_worker(
         self,
