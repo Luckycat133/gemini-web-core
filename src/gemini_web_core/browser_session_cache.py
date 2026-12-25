@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -15,6 +16,14 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Dict, Optional
+
+from .infrastructure.secure_fs import (
+    ensure_private_dir as _ensure_private_dir,
+    has_symlink_ancestor as _has_symlink_ancestor,
+    open_regular_nofollow_read as _open_regular_nofollow_read,
+    read_bounded_regular_bytes as _read_bounded_regular_bytes,
+    reject_symlink as _reject_symlink,
+)
 
 logger = logging.getLogger("gemini_web_core.client_manager")
 
@@ -34,6 +43,8 @@ _BOOTSTRAP_COOKIE_KEYS = (
     "__Secure-1PAPISID",
     "__Secure-3PAPISID",
 )
+
+_MAX_CACHE_BYTES = 4 * 1024 * 1024
 
 def _default_verified_browser_session_dir() -> Path:
     return Path.home() / ".local" / "state" / "gemini-web-mcp" / "cookies"
@@ -67,35 +78,49 @@ def _proactive_browser_refresh_seconds() -> float:
         return 2700.0
     return max(0.0, parsed) if math.isfinite(parsed) else 2700.0
 
+def _enforce_dir_mode(path: Path, mode: int = 0o700) -> bool:
+    return _ensure_private_dir(path, mode=mode)
+
+
+def _read_regular_file_bounded(path: Path, *, max_bytes: int = _MAX_CACHE_BYTES) -> Optional[bytes]:
+    return _read_bounded_regular_bytes(path, max_bytes=max_bytes)
+
+
 def _verified_browser_session_cache_stat() -> Optional[tuple[int, int]]:
     cache_path = _resolve_verified_browser_session_cache_path()
-    if cache_path is None:
+    if cache_path is None or _reject_symlink(cache_path) or _has_symlink_ancestor(cache_path.parent):
+        return None
+    fd = _open_regular_nofollow_read(cache_path)
+    if fd is None:
         return None
     try:
-        st = cache_path.stat()
+        st = os.fstat(fd)
+        return (st.st_mtime_ns, st.st_size)
     except OSError:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    finally:
+        with suppress(OSError):
+            os.close(fd)
 
 def _verified_browser_session_cache_signature() -> Optional[str]:
     cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is None:
         return None
-    try:
-        raw = cache_path.read_bytes()
-    except OSError:
+    raw = _read_regular_file_bounded(cache_path)
+    if raw is None:
         return None
-    import hashlib
-
     return hashlib.sha256(raw).hexdigest()
 
 def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Optional[tuple[Dict[str, str], str]]:
     cache_path = _resolve_verified_browser_session_cache_path()
-    if cache_path is None or not cache_path.is_file():
+    if cache_path is None:
+        return None
+    raw = _read_regular_file_bounded(cache_path)
+    if raw is None:
         return None
     try:
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -133,9 +158,17 @@ def _save_verified_browser_session_cache(
     cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is None or not source.startswith("browser_") or not cookies.get("__Secure-1PSID"):
         return False
+    if _reject_symlink(cache_path) or _has_symlink_ancestor(cache_path.parent):
+        return False
+    lock_path = cache_path.with_suffix(".lock")
+    if _reject_symlink(lock_path):
+        return False
     temporary_path: Path | None = None
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
+        if _has_symlink_ancestor(cache_path.parent):
+            return False
+        _enforce_dir_mode(cache_path.parent, 0o700)
         payload = json.dumps(
             {
                 "verified_at": time.time(),
@@ -147,6 +180,9 @@ def _save_verified_browser_session_cache(
         )
         fd, temporary_name = tempfile.mkstemp(prefix=".cli_browser_session.", suffix=".tmp", dir=cache_path.parent)
         temporary_path = Path(temporary_name)
+        with suppress(OSError):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
             handle.flush()
@@ -154,9 +190,15 @@ def _save_verified_browser_session_cache(
         # All cooperative writers serialize the final guard and replacement.
         # Otherwise two processes can both pass a signature guard and then
         # publish their results in the opposite order.
-        lock_fd = os.open(cache_path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        if _reject_symlink(lock_path) or _has_symlink_ancestor(lock_path.parent):
+            return False
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
+            if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+                return False
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            if _reject_symlink(cache_path) or _has_symlink_ancestor(cache_path.parent):
+                return False
             if guard is not None and not guard():
                 return False
             os.replace(temporary_path, cache_path)
