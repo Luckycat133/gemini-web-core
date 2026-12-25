@@ -776,9 +776,12 @@ from .web_task_approval_cards import (  # noqa: F401, E402
 from .web_task_approval_actions import (  # noqa: F401, E402
     Awaitable as Awaitable,
     Path as Path,
-    files as files,
     mac as mac,
     native_macos_ax_available as native_macos_ax_available,
     run_native_ax_tool as run_native_ax_tool,
+)
+
+from .web_task_approval_web import (  # noqa: F401, E402
+    files as files,
     run_task_approval_browser as run_task_approval_browser,
 )

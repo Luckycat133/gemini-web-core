@@ -356,13 +356,7 @@ def try_restore_bootstrap_session(
     fresh_env = os.environ.get("GEMINI_API_FRESH_INIT", "").strip().lower() in {"1", "true", "yes"}
     auto_refresh = bool(kwargs.get("auto_refresh", True))
     already_used_cache = bool(getattr(client, "_bootstrap_cache_used", False))
-    if (
-        not use_bootstrap_cache
-        or fresh_env
-        or auto_refresh
-        or already_used_cache
-        or getattr(client, "_running", False)
-    ):
+    if not use_bootstrap_cache or fresh_env or auto_refresh or already_used_cache or getattr(client, "_running", False):
         return False
     cached = load_bootstrap_cache(pre_init_cookies)
     if cached is None:
