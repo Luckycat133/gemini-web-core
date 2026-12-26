@@ -61,6 +61,30 @@ class TestOperationStoreEdgeCases:
         with pytest.raises(RuntimeError, match="newer than supported"):
             store.get("op_1")
 
+    def test_recoverable_media_accepts_owners_and_filters(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        store = OperationStore(tmp_path / "ops.sqlite3")
+        monkeypatch.setattr(
+            "gemini_web_core.infrastructure.operation_store.omni_video_owner",
+            lambda _key: "api_owner_1",
+        )
+        monkeypatch.setattr(
+            "gemini_web_core.infrastructure.operation_store.current_account_key",
+            lambda: "web_owner_1",
+        )
+        store.create("op_vid", "gemini_generate_video")
+        # Age updated_at past the 60s recovery cutoff and populate recoverable media fields.
+        with store._connect() as db:
+            db.execute(
+                """UPDATE operations SET media_type = ?, account_key = ?, upstream_chat_id = ?,
+                   upstream_response_id = ?, upstream_candidate_id = ?, state = ?, updated_at = ?
+                   WHERE operation_id = ?""",
+                ("video", "web_owner_1", "chat_1", "resp_1", "cand_1", "running", store.clock() - 120.0, "op_vid"),
+            )
+            db.commit()
+
+        records = store.recoverable_media()
+        assert [r.operation_id for r in records] == ["op_vid"]
+
 
 class TestCleanupStoreEdgeCases:
     def test_schedule_and_claim_lifecycle(self, tmp_path) -> None:

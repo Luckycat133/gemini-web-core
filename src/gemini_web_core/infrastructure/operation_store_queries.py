@@ -35,9 +35,16 @@ def query_has_active_worker(db: sqlite3.Connection, cutoff: float) -> bool:
     return row is not None
 
 
-def query_recoverable_media(db: sqlite3.Connection, *, now: float, limit: int = 20) -> tuple[OperationRecord, ...]:
-    resolved_api = omni_video_owner(omni_video_api_key())
-    resolved_web = current_account_key()
+def query_recoverable_media(
+    db: sqlite3.Connection,
+    *,
+    now: float,
+    limit: int = 20,
+    api_owner: str | None | _UnsetType = _UNSET,
+    web_owner: str | None | _UnsetType = _UNSET,
+) -> tuple[OperationRecord, ...]:
+    resolved_api = omni_video_owner(omni_video_api_key()) if isinstance(api_owner, _UnsetType) else api_owner
+    resolved_web = current_account_key() if isinstance(web_owner, _UnsetType) else web_owner
     cutoff = now - 60
     return tuple(
         _record_from_row(row)

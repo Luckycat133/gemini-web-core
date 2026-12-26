@@ -22,6 +22,7 @@ from ..infrastructure.macos_ax import (
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.task_confirmation import prefer_conversation_allow
 from .deadlines import await_before_deadline
+from .model_policy import model_policy_scope as model_policy_scope
 from .web_context_transport import fetch_recent_task_turns, fetch_task_metadata_page, fetch_task_progress_turn
 from .web_task_approval_actions import (
     _APPROVAL_DISPATCH_TIMEOUT_SECONDS as _APPROVAL_DISPATCH_TIMEOUT_SECONDS,
