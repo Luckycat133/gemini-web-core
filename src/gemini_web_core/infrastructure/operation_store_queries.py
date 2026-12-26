@@ -90,6 +90,8 @@ def query_recoverable_web_workflows(
 ) -> tuple[OperationRecord, ...]:
     """Resume exact reply observation or result cleanup; prompts are never replayed."""
     resolved_account = current_account_key() if isinstance(account_key, _UnsetType) else account_key
+    if not resolved_account:
+        return ()
     scope = _account_parameters(resolved_account)
     cutoff = now - 60
     return tuple(
@@ -141,10 +143,12 @@ def query_recoverable_research(
 
 
 def query_disposable_task_records(
-    db: sqlite3.Connection, chat_id: str, account_key: str | None = None
+    db: sqlite3.Connection,
+    chat_id: str,
+    account_key: str | None | _UnsetType = _UNSET,
 ) -> tuple[OperationRecord, ...]:
     """Only MCP-owned Tasks whose verified answer already permits cleanup."""
-    resolved_account = account_key if account_key is not None else current_account_key()
+    resolved_account = current_account_key() if isinstance(account_key, _UnsetType) else account_key
     return tuple(
         _record_from_row(row)
         for row in db.execute(

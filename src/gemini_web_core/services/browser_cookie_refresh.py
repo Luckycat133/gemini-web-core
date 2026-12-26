@@ -250,7 +250,8 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
     try:
         deadline = time.monotonic() + 95
         status_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        lock_fd = os.open(status_path.parent / "request.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        lock_fd = os.open(status_path.parent / "request.lock", os.O_CREAT | os.O_RDWR | nofollow, 0o600)
         while time.monotonic() < deadline:
             cached_result = fresh_cache()
             if cached_result is not None:
