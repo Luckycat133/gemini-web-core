@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 from ..constants import OMNI_VIDEO_API_BACKEND
-from .account_identity import current_account_key, omni_video_api_key, omni_video_owner
+from .account_identity import _UNSET, _UnsetType, current_account_key, omni_video_api_key, omni_video_owner
 from .operation_schema import OperationRecord, _account_parameters, _record_from_row
 
 
@@ -36,8 +36,8 @@ def query_has_active_worker(db: sqlite3.Connection, cutoff: float) -> bool:
 
 
 def query_recoverable_media(db: sqlite3.Connection, *, now: float, limit: int = 20) -> tuple[OperationRecord, ...]:
-    api_owner = omni_video_owner(omni_video_api_key())
-    web_owner = current_account_key()
+    resolved_api = omni_video_owner(omni_video_api_key())
+    resolved_web = current_account_key()
     cutoff = now - 60
     return tuple(
         _record_from_row(row)
@@ -104,7 +104,13 @@ def query_recoverable_web_workflows(
     )
 
 
-def query_recoverable_research(db: sqlite3.Connection, *, now: float, limit: int = 20) -> tuple[OperationRecord, ...]:
+def query_recoverable_research(
+    db: sqlite3.Connection,
+    *,
+    now: float,
+    limit: int = 20,
+    account_key: str | None | _UnsetType = _UNSET,
+) -> tuple[OperationRecord, ...]:
     """Original owned CIDs eligible for read-only report observation, never submission."""
     account = current_account_key() if isinstance(account_key, _UnsetType) else account_key
     if not account:

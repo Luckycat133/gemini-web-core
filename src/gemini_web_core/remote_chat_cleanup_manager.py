@@ -691,7 +691,7 @@ class RemoteChatCleanupManager:
                         type(error).__name__,
                     )
                     raise RuntimeError("Cleanup Task metadata deletion failed") from error
-                if await self._task_is_present(client, account, cid):
+                if not await self._wait_task_absent(client, account, cid):
                     raise RuntimeError("Cleanup Task goal is still present")
                 absent, _details = await observe_chat_absence(
                     client,

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+import hashlib
+from importlib.resources import files
 import json
 import logging
 import os
@@ -23,22 +25,21 @@ from ..infrastructure.task_confirmation import (
     native_clarification_card,
     native_confirmation_card,
 )
+from ..infrastructure.task_approval_browser import run_task_approval_browser
 from ..infrastructure.task_setup import parse_app_setup_card
-from .web_context_transport import fetch_task_progress_turn
+from .deadlines import await_before_deadline
+from .web_context_transport import fetch_recent_task_turns, fetch_task_progress_turn
 from .web_task_approval_cards import (
     PendingWebTaskCard,
+    _card_option,
+    _delete_rules,
+    _resolve_approval_model,
     pending_web_task_card,
-)
-from .web_task_approval_web import (
-    _APPROVAL_DISPATCH_TIMEOUT_SECONDS as _APPROVAL_DISPATCH_TIMEOUT_SECONDS,
-    _approve_google_tasks_delete as _approve_google_tasks_delete,
-    _approve_web_task_browser as _approve_web_task_browser,
-    _approve_web_task_dom_card as _approve_web_task_dom_card,
-    model_policy_scope_ctx as model_policy_scope_ctx,
 )
 
 logger = logging.getLogger(__name__)
 
+_APPROVAL_DISPATCH_TIMEOUT_SECONDS = 12.0
 _CUA_SESSION = "gemini-web-approval"
 _MAC_AX_TIMEOUT_MS = 20000
 _MAC_AX_MAX_ELEMENTS = 2000
@@ -119,9 +120,9 @@ def mac_app_ax_backend_status() -> str:
     if sys.platform != "darwin":
         return "unsupported"
     pref = os.environ.get("GEMINI_MAC_APP_AX_BACKEND", "auto").strip().lower()
-    if pref != "cua-driver" and native_avail_fn():
+    if pref != "cua-driver" and native_macos_ax_available():
         return "native"
-    if pref != "native" and cua_bin_fn():
+    if pref != "native" and _cua_driver_bin():
         return "cua-driver"
     return "unavailable"
 

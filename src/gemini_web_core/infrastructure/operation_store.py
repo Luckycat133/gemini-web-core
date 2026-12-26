@@ -34,7 +34,6 @@ from .operation_store_migrations import (
 )
 from .secure_fs import open_sqlite_regular_nofollow
 from .operation_store_queries import (
-    execute_observe_task_deletion,
     query_cleanup_repair_candidates,
     query_disposable_task_records,
     query_has_active_worker,
@@ -1488,7 +1487,6 @@ class OperationStore:
 
     def disposable_task_records(self, chat_id: str) -> tuple[OperationRecord, ...]:
         """Only MCP-owned Tasks whose verified answer already permits cleanup."""
-        account = current_account_key()
         with self._connect() as db:
             return query_disposable_task_records(db, chat_id, account_key=current_account_key())
 

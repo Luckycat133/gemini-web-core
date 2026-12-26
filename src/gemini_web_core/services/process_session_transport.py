@@ -33,7 +33,6 @@ from ..infrastructure.rpc_contracts import process_session_file_attachment
 from .cleanup_scope import observe_upstream_identity
 from .process_session_http_pool import (
     borrow_process_session_http,
-    close_process_session_http_pool,
     invalidate_process_session_http_pool,
 )
 from .process_session_protocol import (
@@ -516,6 +515,9 @@ async def stream_process_session(
     recovered_rid: str | None = None
     recovered_rcid: str | None = None
     recovery_identity_confirmed = False
+
+    def mark_http_unhealthy() -> None:
+        return None
 
     async with AsyncSession(**_session_kwargs(cookies)) as session:
 
