@@ -3,6 +3,7 @@ Cookie 管理模块 - 自动刷新、监控和浏览器Cookie获取
 """
 
 import asyncio
+import errno
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ from .cookie_types import (
     _GOOGLE_ACCOUNTS_COOKIE,
     _GOOGLE_ACCOUNTS_HOST,
     _GOOGLE_CHALLENGE_COOKIE,
+    _SUPPORTED_BROWSERS,
     gemini_cookie_jar,
 )
 from .cookie_browser_discovery import (
@@ -146,6 +148,125 @@ class CookieManager:
         }
 
     @staticmethod
+    def _browser_cookie_access_error_row(browser: str, exc: Exception) -> dict[str, Any]:
+        if isinstance(exc, _BrowserCookieAccessTimeout):
+            return {
+                "browser": browser,
+                "error": "Browser cookie access timed out while waiting for macOS Keychain.",
+                "error_code": "BROWSER_COOKIE_ACCESS_TIMEOUT",
+            }
+        if isinstance(exc, PermissionError):
+            return {
+                "browser": browser,
+                "error": "Browser cookie access denied.",
+                "error_code": "BROWSER_COOKIE_ACCESS_DENIED",
+            }
+        logger.debug(
+            "Failed to read browser cookie profiles browser=%s error_type=%s",
+            browser,
+            type(exc).__name__,
+        )
+        return {
+            "browser": browser,
+            "error": "Failed to read browser cookie profiles.",
+            "error_code": "BROWSER_COOKIE_ACCESS_FAILED",
+            "error_type": type(exc).__name__,
+        }
+
+    @staticmethod
+    def list_browser_cookie_profiles(
+        browser: str = "chrome",
+        validate: bool = False,
+        timeout_seconds: Optional[float] = None,
+    ) -> list[dict[str, Any]]:
+        if browser not in _SUPPORTED_BROWSERS:
+            return [
+                {
+                    "browser": browser,
+                    "error": f"Unsupported browser: {browser}",
+                    "error_code": "BROWSER_COOKIE_NOT_FOUND",
+                }
+            ]
+        reasons: set[str] = set()
+        try:
+            candidates = CookieManager._read_browser_candidates(
+                browser,
+                timeout_seconds,
+                reasons,
+                require_psid=False,
+            )
+        except (Exception, _BrowserCookieAccessTimeout) as exc:
+            return [CookieManager._browser_cookie_access_error_row(browser, exc)]
+
+        selected_profile = CookieManager._chrome_selected_profile_directory() if browser == "chrome" else ""
+        profiles: list[dict[str, Any]] = []
+        if candidates:
+            for profile_name, cookies in candidates:
+                profiles.append(
+                    {
+                        "browser": browser,
+                        "profile": profile_name,
+                        "selected": bool(selected_profile and profile_name == selected_profile),
+                        "has_psid": bool(cookies.get("__Secure-1PSID")),
+                        "has_psidts": bool(cookies.get("__Secure-1PSIDTS")),
+                        "cookie_count": len(cookies),
+                    }
+                )
+        else:
+            try:
+                import browser_cookie3
+
+                reader = getattr(browser_cookie3, "chrome" if browser == "chrome-beta" else browser, None)
+                if callable(reader):
+                    jar = reader(domain_name="google.com")
+                    cookies = CookieManager._read_cookie_jar(jar, CookieManager._google_cookie_names())
+                    profiles.append(
+                        {
+                            "browser": browser,
+                            "profile": "auto",
+                            "selected": False,
+                            "has_psid": bool(cookies.get("__Secure-1PSID")),
+                            "has_psidts": bool(cookies.get("__Secure-1PSIDTS")),
+                            "cookie_count": len(cookies),
+                        }
+                    )
+            except PermissionError:
+                return [CookieManager._browser_cookie_access_error_row(browser, PermissionError())]
+            except OSError as exc:
+                if exc.errno in {errno.EACCES, errno.EPERM}:
+                    return [CookieManager._browser_cookie_access_error_row(browser, PermissionError())]
+                return [CookieManager._browser_cookie_access_error_row(browser, exc)]
+            except Exception as exc:
+                return [CookieManager._browser_cookie_access_error_row(browser, exc)]
+
+        if not profiles and "BROWSER_COOKIE_ACCESS_DENIED" in reasons:
+            return [
+                {
+                    "browser": browser,
+                    "error": "Browser cookie access denied.",
+                    "error_code": "BROWSER_COOKIE_ACCESS_DENIED",
+                }
+            ]
+
+        if validate and candidates:
+            validation_rows = CookieManager._validate_cookie_candidate_profiles(candidates)
+            by_profile = {
+                str(row.get("profile")): row
+                for row in validation_rows
+                if isinstance(row, dict) and row.get("profile") is not None
+            }
+            for entry in profiles:
+                row = by_profile.get(str(entry.get("profile")))
+                if row:
+                    for key, value in row.items():
+                        if key != "profile":
+                            entry[key] = value
+            if len(profiles) == 1 and "profile" not in profiles[0]:
+                profiles[0]["profile"] = candidates[0][0]
+
+        return profiles
+
+    @staticmethod
     def get_cookies_from_browser(
         browser: str = "chrome",
         profile: str = "",
@@ -153,10 +274,32 @@ class CookieManager:
     ) -> Dict[str, str]:
         """Compatibility adapter. A named profile is a local extraction only."""
         if not profile:
-            return CookieManager.discover_browser_cookies(browser, timeout_seconds=timeout_seconds).cookies
+            discovery = CookieManager.discover_browser_cookies(browser, timeout_seconds=timeout_seconds)
+            if discovery.cookies:
+                return discovery.cookies
+            try:
+                candidates = CookieManager._read_browser_candidates(browser, timeout_seconds)
+            except (Exception, _BrowserCookieAccessTimeout) as exc:
+                logger.warning(
+                    "Failed to read browser cookie candidates browser=%s profile=%s error_type=%s",
+                    browser,
+                    profile,
+                    type(exc).__name__,
+                )
+                return {}
+            for _name, jar in candidates:
+                if jar.get("__Secure-1PSID"):
+                    return jar
+            return {}
         try:
             candidates = CookieManager._read_browser_candidates(browser, timeout_seconds)
-        except (Exception, _BrowserCookieAccessTimeout):
+        except (Exception, _BrowserCookieAccessTimeout) as exc:
+            logger.warning(
+                "Failed to read browser cookie candidates browser=%s profile=%s error_type=%s",
+                browser,
+                profile,
+                type(exc).__name__,
+            )
             return {}
         return CookieManager._select_named_cookie_candidate(candidates, profile)
 
@@ -294,18 +437,27 @@ class CookieManager:
     def _validate_browser_candidates(
         candidates: list[tuple[str, dict[str, str]]],
     ) -> BrowserCookieDiscovery:
+        verify_fn = CookieManager._verify_cookie_candidates
         result = BrowserCookieDiscovery(reason="BROWSER_COOKIE_AUTH_UNVERIFIED")
 
         def validate_worker() -> None:
             nonlocal result
             try:
-                result = asyncio.run(asyncio.wait_for(CookieManager._verify_cookie_candidates(candidates), 40))
-            except Exception as error:
+                outcome = verify_fn(candidates)
+                if isinstance(outcome, BrowserCookieDiscovery):
+                    result = outcome
+                    return
+                if asyncio.iscoroutine(outcome):
+                    result = asyncio.run(asyncio.wait_for(outcome, 40))
+            except (Exception, _BrowserCookieAccessTimeout) as error:
                 logger.debug("Browser Cookie verification unavailable error_type=%s", type(error).__name__)
 
         thread = threading.Thread(target=validate_worker, daemon=True)
         thread.start()
         thread.join(timeout=45)
+        if thread.is_alive():
+            logger.warning("Browser Cookie verification timed out after 45s")
+            return BrowserCookieDiscovery(reason="BROWSER_COOKIE_AUTH_TIMEOUT")
         return result
 
     @staticmethod

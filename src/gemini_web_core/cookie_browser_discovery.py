@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -269,7 +270,10 @@ def browser_cookie_candidates(
                         if path.is_symlink():
                             continue
                         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-                        os.close(fd)
+                        try:
+                            os.read(fd, 0)
+                        finally:
+                            os.close(fd)
                         profile_cookies = read_jar_fn(
                             (browser_cookie3.chrome if browser in {"chrome", "chrome-beta"} else cookie_function)(
                                 cookie_file=str(path),
@@ -281,12 +285,22 @@ def browser_cookie_candidates(
                         continue
                     except PermissionError:
                         logger.warning(
-                            "Browser Cookie file access denied browser=%s profile=%s path=%s",
+                            "Browser Cookie file access denied browser=%s profile=%s",
                             browser,
                             profile_name,
-                            path,
                         )
                         reasons.add("BROWSER_COOKIE_ACCESS_DENIED")
+                        continue
+                    except OSError as e:
+                        if e.errno in {errno.EACCES, errno.EPERM}:
+                            logger.warning(
+                                "Browser Cookie file access denied browser=%s profile=%s",
+                                browser,
+                                profile_name,
+                            )
+                            reasons.add("BROWSER_COOKIE_ACCESS_DENIED")
+                            continue
+                        logger.debug("Skipping %s profile Cookie error_type=%s", browser, type(e).__name__)
                         continue
                     except Exception as e:
                         logger.debug("Skipping %s profile Cookie error_type=%s", browser, type(e).__name__)
@@ -353,7 +367,24 @@ def read_browser_candidates(
             reasons=reasons,
         )
         if not candidates and browser != "chrome-beta" and "BROWSER_COOKIE_ACCESS_DENIED" not in reasons:
-            cookies = read_jar_fn(reader(domain_name="google.com"), cookie_names)
+            try:
+                cookies = read_jar_fn(reader(domain_name="google.com"), cookie_names)
+            except PermissionError:
+                reasons.add("BROWSER_COOKIE_ACCESS_DENIED")
+                cookies = {}
+            except OSError as error:
+                if error.errno in {errno.EACCES, errno.EPERM}:
+                    reasons.add("BROWSER_COOKIE_ACCESS_DENIED")
+                else:
+                    logger.debug(
+                        "Browser Cookie fallback read failed browser=%s error_type=%s", browser, type(error).__name__
+                    )
+                cookies = {}
+            except Exception as error:
+                logger.debug(
+                    "Browser Cookie fallback read failed browser=%s error_type=%s", browser, type(error).__name__
+                )
+                cookies = {}
             if cookies and (not require_psid or cookies.get("__Secure-1PSID")):
                 candidates = [("auto", cookies)]
     return candidates
@@ -408,11 +439,15 @@ def discover_browser_cookies(
         finally:
             reasons.update(browser_reasons)
 
-        candidates = [
-            (name, jar)
-            for name, jar in candidates
-            if jar.get("__Secure-1PSID") and (not profile or name.casefold() == profile.strip().casefold())
-        ]
+        if profile:
+            normalized_profile = profile.strip().casefold()
+            candidates = [
+                (name, jar)
+                for name, jar in candidates
+                if jar.get("__Secure-1PSID") and name.casefold() == normalized_profile
+            ]
+        else:
+            candidates = [(name, jar) for name, jar in candidates if jar.get("__Secure-1PSID")]
         if expected_psid is not None:
             matching = [(name, jar) for name, jar in candidates if jar["__Secure-1PSID"] == expected_psid]
             if candidates and not matching:
@@ -421,25 +456,33 @@ def discover_browser_cookies(
         if not candidates:
             continue
 
-        named = [jar for name, jar in candidates if name != "auto"]
+        named_jars = [jar for name, jar in candidates if name != "auto"]
         sources = [
             (f"browser_{attempt_browser}" + (f":{name}" if name != "auto" else ""), jar)
             for name, jar in candidates
-            if name != "auto" or jar not in named
+            if name != "auto" or not any(jar == existing for existing in named_jars)
         ]
+        if expected_psid is not None and not profile:
+            non_auto = [(source_name, jar) for source_name, jar in sources if not source_name.endswith(":auto")]
+            if non_auto:
+                sources = non_auto
+        if not sources:
+            continue
         result = validate_candidates_fn(sources)
         if result.reason == "BROWSER_COOKIE_RATE_LIMITED":
             return result
         if result.cookies:
+            if not result.source:
+                result = BrowserCookieDiscovery(cookies=result.cookies, source=sources[0][0])
             return result
         if result.reason:
             reasons.add(result.reason)
 
     for reason in (
         "BROWSER_COOKIE_ACCESS_TIMEOUT",
+        "BROWSER_COOKIE_ACCESS_DENIED",
         "BROWSER_COOKIE_AUTH_UNVERIFIED",
         "BROWSER_COOKIE_AUTH_REJECTED",
-        "BROWSER_COOKIE_ACCESS_DENIED",
         "BROWSER_COOKIE_ACCOUNT_MISMATCH",
     ):
         if reason in reasons:

@@ -46,6 +46,7 @@ from dataclasses import dataclass
 import json
 import logging
 from typing import Any, Callable, Literal, Mapping
+from urllib.parse import urlsplit
 
 
 logger = logging.getLogger(__name__)
@@ -368,8 +369,6 @@ def attribution_matches_answer(evidence: CandidateSourceEvidence, answer: str) -
 
 def parse_candidate_attribution_sources(candidate: Any) -> tuple[CandidateSourceEvidence, ...]:
     """Extract only source records linked to the observed candidate attribution block."""
-    from urllib.parse import urlsplit
-
     groups = _nested(candidate, [2, 1])
     if not isinstance(groups, list):
         return ()

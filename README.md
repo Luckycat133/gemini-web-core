@@ -13,27 +13,27 @@ Extracted from `gemini-web-mcp` so `gemini-web-gateway` (Anthropic/OpenAI HTTP p
 
 ## Installation
 
-`gemini-web-core` depends on `gemini-auto-approver>=0.1.2,<0.2`, so install the matching `gemini-auto-approver` `0.1.2` source tree or wheel alongside this package:
+`gemini-web-core` depends on `gemini-auto-approver>=0.1.2,<0.2`. Install it from your package index or local wheel alongside this repository:
 
 ```bash
-uv pip install -e ../gemini-auto-approver -e '.[dev]'
+uv pip install --no-build-isolation -e '.[dev]'
 ```
 
-Because `gemini-web-core` and `gemini-auto-approver` are packaged independently, you can also install both from two local `.whl` files.
+If you develop against a local `gemini-auto-approver` checkout, pass its path or wheel explicitly (for example, `uv pip install --no-deps --no-build-isolation /path/to/gemini_auto_approver.whl`).
 
 ## Key Modules
 
-- `gemini_web_core.cookie_manager` / `cookie_browser_discovery` / `cookie_types` / `browser_session_cache` / `client_manager` / `client_wrapper` — cookie auth, discovery, session cache, refresh & client lifecycle
-- `gemini_web_core.thinking_client` / `thinking_request_options` — Thinking/Learning, request option injection & Web RPC transport
-- `gemini_web_core.infrastructure.rpc_contracts` / `rpc_parsers` / `media_companions` / `account_identity` / `model_policy_store` / `webchannel` / `rfb` — reverse-engineered wire codecs & account/policy stores
-- `gemini_web_core.services.process_session_transport` / `cleanup_scope` / `model_policy` / `quota` / `resilience` / `streams` / `web_task_approvals` — shared runtime services
-- `gemini_web_core.remote_chat_cleanup_manager` / `infrastructure.operation_store` / `domain.results` — SQLite ledgers, domain result types & owned-chat cleanup
+- `gemini_web_core.cookie_manager` / `cookie_browser_discovery` / `cookie_types` / `browser_session_cache` / `client_manager` / `client_manager_health` / `client_wrapper` / `constants` / `session_manager` / `utils` — cookie auth, discovery, session cache, refresh & client lifecycle
+- `gemini_web_core.thinking_client` / `thinking_client_options` / `thinking_request_options` — Thinking/Learning, request option injection & Web RPC transport
+- `gemini_web_core.infrastructure.rpc_contracts` / `rpc_contracts_account` / `rpc_contracts_account_codec` / `rpc_contracts_chat` / `rpc_parsers` / `rpc_parsers_account` / `rpc_parsers_chat` / `rpc_parsers_chat_chunks` / `rpc_parsers_chat_stream` / `media_companions` / `account_identity` / `macos_ax` / `managed_skills` / `model_policy_store` / `notebook_admin` / `webchannel` / `rfb` / `secure_fs` / `task_approval_browser` / `task_confirmation` / `task_files` / `task_progress` / `task_schedule_store` / `task_setup` and `gemini_web_core.sdk_auth_logging` — reverse-engineered wire codecs, filesystem guards & account/policy/task stores
+- `gemini_web_core.services.process_session_transport` / `process_session_dispatch` / `process_session_framing` / `process_session_protocol` / `process_session_wire` / `browser_cookie_refresh` / `cleanup_scope` / `client_timeouts` / `deadlines` / `history` / `lifecycle` / `model_policy` / `quota` / `resilience` / `streams` / `web_context_transport` / `web_task_approvals` / `web_task_approval_actions` / `web_task_approval_cards` — shared runtime services
+- `gemini_web_core.remote_chat_cleanup_manager` / `infrastructure.operation_store` / `operation_schema` / `operation_store_migrations` / `operation_store_queries` / `infrastructure.cleanup_store` / `domain.results` / `domain.artifacts` / `domain.conversations` / `domain.managed_skills` / `domain.operations` / `domain.task_files` / `domain.task_progress` / `domain.web_tasks` — SQLite ledgers, domain models & owned-chat cleanup
 
 ## Task Approval Behavior
 
 Core reuses `gemini-auto-approver` for Gemini.app button recognition, conversation identification, and native macOS Accessibility (`AX`) handling while retaining the Core Web protocol and a single scheduler. Run only one approval watcher instance—do not start a second watcher in parallel.
 
-By default, active Tasks target a two-second polling interval, including time spent scanning. Scans run one at a time with at least one second between them. Set `GEMINI_TASK_APPROVAL_POLL_SECONDS` to specify a longer pause. Idle scans and rate-limit backoff keep their existing delays.
+By default, active Tasks target a two-second burst polling interval and a three-second base interval (`GEMINI_TASK_APPROVAL_POLL_SECONDS`, minimum two-second gap between scans), including time spent scanning. Scans run one at a time with at least two seconds between them. Set `GEMINI_TASK_APPROVAL_POLL_SECONDS` to specify a longer pause. Idle scans and rate-limit backoff keep their existing delays.
 
 The watcher checks for a new turn or resumed Task after sending a Web approval. It can repeat the check twice without sending the approval again. The `approved` list excludes unverified Web actions and queued Mac checks. Local Mac cards are intercepted and kept strictly on the native Gemini.app path so they never fall back to Web Task replies, requesting the window title to verify the current conversation for scheduled Tasks.
 

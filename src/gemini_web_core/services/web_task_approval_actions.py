@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import threading
 import time
 from typing import Any
 
@@ -56,7 +57,10 @@ _MAC_APP_AX_BUSY = False
 _MAC_APP_AX_LOCKS: dict[int, asyncio.Lock] = {}
 _MAC_MAX_UNVERIFIED_RETRIES = 5
 _MAC_RETRY_COOLDOWN_SECONDS = 8.0
+_MAC_STATE_LOCK = threading.Lock()
 _MAC_UNVERIFIED_RETRIES: dict[tuple[str, str, str], tuple[int, float]] = {}
+_MAC_UNVERIFIED_RETRY_OWNER: str | None = None
+_MAC_UNVERIFIED_RETRY_ENABLED: bool = True
 
 
 def _parent():
@@ -65,24 +69,54 @@ def _parent():
     return parent
 
 
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed == parsed and abs(parsed) != float("inf") else default
+
+
+def _facade_attr(name: str, fallback: Any) -> Any:
+    return getattr(sys.modules.get("gemini_web_core.services.web_task_approvals"), name, fallback)
+
+
+def _current_owner() -> str | None:
+    return _facade_attr("current_account_key", current_account_key)()
+
+
+def _get_extra_cookies() -> dict[str, str]:
+    from ..client_manager import get_extra_cookies
+
+    return _facade_attr("get_extra_cookies", get_extra_cookies)()
+
+
+async def _await_before_deadline(deadline: float | None, *args: Any, **kwargs: Any) -> None:
+    await _facade_attr("await_before_deadline", await_before_deadline)(deadline, *args, **kwargs)
+
+
 def _mac_app_ax_lock() -> asyncio.Lock:
-    loop_id = id(asyncio.get_running_loop())
+    loop = asyncio.get_running_loop()
+    loop_id = id(loop)
+    stale = [
+        k
+        for k, existing in _MAC_APP_AX_LOCKS.items()
+        if k != loop_id and (getattr(existing, "_loop", None) is not None and existing._loop.is_closed())
+    ]
+    for k in stale:
+        _MAC_APP_AX_LOCKS.pop(k, None)
     lock = _MAC_APP_AX_LOCKS.get(loop_id)
-    if lock is None:
-        if len(_MAC_APP_AX_LOCKS) > 16:
-            _MAC_APP_AX_LOCKS.clear()
+    existing_loop = getattr(lock, "_loop", None) if lock is not None else None
+    if lock is None or (existing_loop is not None and (existing_loop is not loop or existing_loop.is_closed())):
         lock = asyncio.Lock()
         _MAC_APP_AX_LOCKS[loop_id] = lock
     return lock
 
 
 def mac_app_ax_backend_status() -> str:
-    """Return active macOS Accessibility backend label for /health diagnostics."""
-    wta = sys.modules.get("gemini_web_core.services.web_task_approvals")
-    platform = getattr(getattr(wta, "sys", sys), "platform", sys.platform)
-    native_avail_fn = getattr(wta, "native_macos_ax_available", native_macos_ax_available) if wta is not None else native_macos_ax_available
-    cua_bin_fn = getattr(wta, "_cua_driver_bin", _cua_driver_bin) if wta is not None else _cua_driver_bin
-    if platform != "darwin":
+    if sys.platform != "darwin":
         return "unsupported"
     pref = os.environ.get("GEMINI_MAC_APP_AX_BACKEND", "auto").strip().lower()
     if pref != "cua-driver" and native_avail_fn():
@@ -100,8 +134,36 @@ def _cua_driver_bin() -> str | None:
     return str(candidate) if candidate.is_file() and os.access(candidate, os.X_OK) else None
 
 
+def _prune_retry_map(retry_map: dict[Any, float], now: float, *, max_entries: int = 128) -> None:
+    expired = [key for key, deadline in retry_map.items() if deadline <= now]
+    for key in expired:
+        retry_map.pop(key, None)
+    if len(retry_map) <= max_entries:
+        return
+    ordered = sorted(retry_map.items(), key=lambda item: item[1])
+    for key, _ in ordered[: len(retry_map) - max_entries]:
+        retry_map.pop(key, None)
+
+
+def _sync_mac_unverified_retries_locked(owner: str | None, enabled: bool, now: float) -> None:
+    global _MAC_UNVERIFIED_RETRY_OWNER, _MAC_UNVERIFIED_RETRY_ENABLED
+    if owner != _MAC_UNVERIFIED_RETRY_OWNER or enabled != _MAC_UNVERIFIED_RETRY_ENABLED:
+        _MAC_UNVERIFIED_RETRIES.clear()
+        _MAC_UNVERIFIED_RETRY_OWNER = owner
+        _MAC_UNVERIFIED_RETRY_ENABLED = enabled
+        return
+    deadlines = {k: v[1] for k, v in _MAC_UNVERIFIED_RETRIES.items()}
+    _prune_retry_map(deadlines, now, max_entries=128)
+    _MAC_UNVERIFIED_RETRIES.update({k: (_MAC_UNVERIFIED_RETRIES[k][0], v) for k, v in deadlines.items()})
+    for k in [k for k in _MAC_UNVERIFIED_RETRIES if k not in deadlines]:
+        del _MAC_UNVERIFIED_RETRIES[k]
+
+
+async def _run_cua_action(tool: str, payload: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any] | None:
+    return await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(tool, payload, timeout=timeout)
+
+
 async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any] | None:
-    """Execute Mac Gemini.app Accessibility operation via built-in native macOS AX (or optional cua-driver)."""
     wta = sys.modules.get("gemini_web_core.services.web_task_approvals")
     platform = getattr(getattr(wta, "sys", sys), "platform", sys.platform)
     native_fn = getattr(wta, "run_native_ax_tool", run_native_ax_tool) if wta is not None else run_native_ax_tool
@@ -111,6 +173,7 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
         try:
             native_res = await asyncio.wait_for(asyncio.to_thread(native_fn, tool, payload), timeout=timeout)
         except (asyncio.TimeoutError, TimeoutError):
+            logger.debug("Native AX tool timed out tool=%s timeout=%.1fs", tool, timeout)
             native_res = None
         if isinstance(native_res, dict):
             if tool == "list_windows" and not native_res.get("windows") and pref == "auto" and cua_bin_fn():
@@ -124,7 +187,7 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
     if not binary:
         return None
     proc = await asyncio.create_subprocess_exec(
-        binary,
+        str(binary),
         "call",
         tool,
         json.dumps(payload, ensure_ascii=False),
@@ -132,10 +195,11 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except (asyncio.TimeoutError, TimeoutError):
         proc.kill()
         await proc.wait()
+        logger.debug("cua-driver timed out tool=%s timeout=%.1fs", tool, timeout)
         return None
     except BaseException:
         if proc.returncode is None:
@@ -146,10 +210,15 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
                 pass
         raise
     if proc.returncode != 0:
+        stderr_text = stderr.decode("utf-8", errors="replace").strip()[:240] if stderr else ""
+        logger.warning("cua-driver failed tool=%s rc=%s stderr=%s", tool, proc.returncode, stderr_text)
         return None
     try:
-        parsed = json.loads(stdout.decode("utf-8", errors="replace"))
+        raw_stdout = stdout.decode("utf-8", errors="replace")
+        parsed = json.loads(raw_stdout)
     except ValueError:
+        preview = raw_stdout.strip()[:120] if stdout else ""
+        logger.debug("cua-driver invalid JSON tool=%s preview=%r", tool, preview)
         return None
     if (
         not isinstance(parsed, dict)
@@ -164,7 +233,6 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
 
 
 async def _mac_gemini_app_is_frontmost(pid: int) -> bool:
-    """Return True if Gemini.app is frontmost (or status unknown, to avoid disrupting user)."""
     listed = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)("list_apps", {})
     apps = listed.get("apps") if isinstance(listed, dict) else None
     if not isinstance(apps, list):
@@ -184,7 +252,7 @@ async def _query_mac_approval_button(
     chat_id: str | None = None,
 ) -> tuple[str, str] | None:
     parent = _parent()
-    state = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
+    state = await getattr(parent, "_run_cua_tool", _run_cua_tool)(
         "get_window_state",
         {
             "pid": pid,
@@ -208,14 +276,23 @@ async def _query_mac_approval_button(
     ):
         return None
     if chat_id is not None or parent.prefer_conversation_allow():
-        return getattr(_parent(), "_find_local_mac_app_approval_button", _find_local_mac_app_approval_button)(
+        return getattr(parent, "_find_local_mac_app_approval_button", _find_local_mac_app_approval_button)(
             tree, snapshot_id, target_chat_id=chat_id
         )
-    return getattr(_parent(), "_find_mac_app_approval_button", _find_mac_app_approval_button)(tree, snapshot_id)
+    return getattr(parent, "_find_mac_app_approval_button", _find_mac_app_approval_button)(tree, snapshot_id)
+
+
+def _model_policy_scope_ctx(purpose: str):
+    parent = _parent()
+    fn = getattr(parent, "model_policy_scope", None)
+    if callable(fn):
+        return fn(purpose)
+    from contextlib import nullcontext
+
+    return nullcontext()
 
 
 def _unparsed_mac_task(payload: Any, chat_id: str) -> bool:
-    """A waiting Task whose latest Web turn omits its native local approval card."""
     if (
         not isinstance(payload, dict)
         or payload.get("chat_id") != chat_id
@@ -235,6 +312,299 @@ def _unparsed_mac_task(payload: Any, chat_id: str) -> bool:
     )
 
 
+async def _approve_web_task_browser(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> bool:
+    from ..thinking_client import mutation_scope
+
+    parent = _parent()
+    chat_id = card.chat_id
+    option = getattr(_parent(), "_card_option", _card_option)(card.confirmation)
+    if option is None or getattr(_parent(), "current_account_key", current_account_key)() != owner:
+        return False
+    identity = (chat_id, card.response_id, card.candidate_id)
+    latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(
+        await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, chat_id)
+    )
+    if (
+        latest != card
+        or not parent.web_task_approvals_enabled()
+        or getattr(_parent(), "current_account_key", current_account_key)() != owner
+    ):
+        return False
+    effective_model_id = card.model_id
+    if effective_model_id is None:
+        try:
+            recent_turns = await getattr(parent, "fetch_recent_task_turns", fetch_recent_task_turns)(
+                client, chat_id, limit=10
+            )
+            for turn in recent_turns:
+                mid = turn.get("model_id") if isinstance(turn, dict) else None
+                if isinstance(mid, str) and mid.strip():
+                    effective_model_id = mid.strip()
+                    break
+        except Exception as exc:
+            logger.debug(
+                "Failed to fetch recent task turns for model_id lookup chat_id=%s error_type=%s",
+                chat_id,
+                type(exc).__name__,
+            )
+    resolved_model = getattr(_parent(), "_resolve_approval_model", _resolve_approval_model)(client, effective_model_id)
+    if resolved_model is None:
+        logger.warning(
+            "Refusing Web Task RPC approval without verified conversation model_id "
+            "chat_id=%s response_id=%s raw_model_id=%s; falling back to DOM click to avoid model downgrade",
+            chat_id,
+            card.response_id,
+            effective_model_id,
+        )
+        return await getattr(_parent(), "_approve_web_task_dom_card", _approve_web_task_dom_card)(
+            client, store, owner, card
+        )
+    approval_model, policy_purpose = resolved_model
+    reply = next(
+        (
+            item
+            for item in card.confirmation["input_card"]["replies"]
+            if item["input_option_id"] == option["input_option_id"]
+        ),
+        None,
+    )
+    if reply is None:
+        store.release_unmatched_web_task_approval(owner, *identity)
+        return False
+    if not store.claim_web_task_approval(owner, *identity, allow_owned=True):
+        return False
+    verified = False
+    try:
+        with (
+            client.task_generation_scope(chat_id, action_choice_id=reply["action_choice_id"]),
+            mutation_scope(owner=owner),
+            _model_policy_scope_ctx(policy_purpose),
+        ):
+            if getattr(_parent(), "current_account_key", current_account_key)() != owner:
+                store.release_unmatched_web_task_approval(owner, *identity)
+                return False
+            try:
+                await _await_before_deadline(
+                    client.generate_content(
+                        prompt=option["prompt"],
+                        model=approval_model,
+                        chat=client.start_chat(metadata=list(identity)),
+                        timeout=0,
+                    ),
+                    timeout=getattr(
+                        sys.modules.get("gemini_web_core.services.web_task_approvals"),
+                        "_APPROVAL_DISPATCH_TIMEOUT_SECONDS",
+                        _APPROVAL_DISPATCH_TIMEOUT_SECONDS,
+                    ),
+                )
+            except (asyncio.TimeoutError, TimeoutError):
+                pass
+        for delay in (0, 1.0, 2.5):
+            if delay:
+                await asyncio.sleep(delay)
+            if getattr(_parent(), "current_account_key", current_account_key)() != owner:
+                store.release_unmatched_web_task_approval(owner, *identity)
+                return False
+            observed = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, chat_id)
+            if (
+                getattr(_parent(), "current_account_key", current_account_key)() != owner
+                or not isinstance(observed, dict)
+                or observed.get("chat_id") != chat_id
+                or observed.get("latest_verified") is not True
+            ):
+                return False
+            rid = observed.get("response_id")
+            if (isinstance(rid, str) and rid.startswith("r_") and rid != card.response_id) or observed.get(
+                "upstream_status"
+            ) in {2, 3}:
+                verified = True
+                break
+    finally:
+        store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
+        log_fn = logger.info if verified else logger.warning
+        log_fn(
+            "Web Task approval dispatched chat_id=%s response_id=%s option=%s model=%s verified=%s",
+            chat_id,
+            card.response_id,
+            option["prompt"],
+            getattr(approval_model, "model_name", approval_model),
+            verified,
+        )
+    return verified
+
+
+def model_policy_scope_ctx(policy_purpose: str):
+    from .model_policy import model_policy_scope
+
+    return model_policy_scope(policy_purpose, allow_fallback=False)
+
+
+async def _approve_google_tasks_delete(
+    client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
+) -> bool:
+    from ..client_manager import get_extra_cookies
+
+    parent = _parent()
+    title = card.delete_title
+    if (
+        title is None
+        or (card.chat_id, title) not in getattr(_parent(), "_delete_rules", _delete_rules)()
+        or getattr(_parent(), "current_account_key", current_account_key)() != owner
+    ):
+        return False
+    identity = (card.chat_id, card.response_id, card.candidate_id)
+    digest = hashlib.sha256(title.encode()).hexdigest()
+    if store.has_web_task_delete_claim(owner, card.chat_id, digest):
+        return False
+    cookies = _facade_attr("get_extra_cookies", get_extra_cookies)()
+    browser_psid = cookies.get("__Secure-1PSID")
+    if not browser_psid or browser_psid != os.environ.get("GEMINI_PSID"):
+        return False
+    claimed = False
+    verified = False
+
+    async def before_execute() -> bool:
+        nonlocal claimed
+        latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(
+            await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
+        )
+        if (
+            latest != card
+            or getattr(_parent(), "current_account_key", current_account_key)() != owner
+            or not parent.web_task_approvals_enabled()
+            or os.environ.get("GEMINI_PSID") != browser_psid
+            or (card.chat_id, title) not in getattr(_parent(), "_delete_rules", _delete_rules)()
+        ):
+            return False
+        claimed = store.claim_web_task_approval(owner, *identity, title_digest=digest)
+        return claimed
+
+    try:
+        browser_script = (
+            files("gemini_web_core").joinpath("data", "task_delete_approval.js").read_text(encoding="utf-8")
+        )
+        outcome = await getattr(parent, "run_task_approval_browser", run_task_approval_browser)(
+            card.summary.url,
+            cookies,
+            browser_script,
+            {"taskId": card.chat_id.removeprefix("c_"), "responseId": card.response_id, "title": title},
+            before_execute=before_execute,
+            timeout=60,
+        )
+        status = outcome.get("status")
+        if claimed and status in ("not_matched", "skipped"):
+            store.release_unmatched_web_task_delete(owner, *identity, title_digest=digest)
+            claimed = False
+            return False
+        if not claimed or status != "activated":
+            return False
+        for delay in (0, 1, 3):
+            if delay:
+                await asyncio.sleep(delay)
+            if getattr(_parent(), "current_account_key", current_account_key)() != owner:
+                return False
+            latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(
+                client, card.chat_id
+            )
+            if (
+                getattr(_parent(), "current_account_key", current_account_key)() == owner
+                and isinstance(latest_turn, dict)
+                and latest_turn.get("chat_id") == card.chat_id
+                and latest_turn.get("latest_verified") is True
+                and isinstance(latest_turn.get("response_id"), str)
+                and latest_turn["response_id"] != card.response_id
+            ):
+                verified = True
+                break
+    finally:
+        if claimed:
+            store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
+            log_fn = logger.info if verified else logger.warning
+            log_fn(
+                "Web Task DOM approval dispatched chat_id=%s response_id=%s verified=%s",
+                card.chat_id,
+                card.response_id,
+                verified,
+            )
+    return verified
+
+
+async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> bool:
+    from ..client_manager import get_extra_cookies
+
+    parent = _parent()
+    cookies = _facade_attr("get_extra_cookies", get_extra_cookies)()
+    browser_psid = cookies.get("__Secure-1PSID")
+    env_psid = os.environ.get("GEMINI_PSID")
+    if not env_psid or not browser_psid or browser_psid != env_psid:
+        return False
+    identity = (card.chat_id, card.response_id, card.candidate_id)
+    claimed = False
+    verified = False
+
+    async def before_execute() -> bool:
+        nonlocal claimed
+        latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(
+            await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
+        )
+        if (
+            latest != card
+            or getattr(_parent(), "current_account_key", current_account_key)() != owner
+            or not parent.web_task_approvals_enabled()
+            or (env_psid and os.environ.get("GEMINI_PSID") != browser_psid)
+        ):
+            return False
+        claimed = store.claim_web_task_approval(owner, *identity, allow_owned=True)
+        return claimed
+
+    try:
+        browser_script = files("gemini_web_core").joinpath("data", "task_card_approval.js").read_text(encoding="utf-8")
+        outcome = await getattr(parent, "run_task_approval_browser", run_task_approval_browser)(
+            card.summary.url,
+            cookies,
+            browser_script,
+            {"taskId": card.chat_id.removeprefix("c_"), "responseId": card.response_id},
+            before_execute=before_execute,
+            timeout=60,
+        )
+        status = outcome.get("status")
+        if claimed and status in ("not_matched", "skipped"):
+            store.release_unmatched_web_task_approval(owner, *identity)
+            claimed = False
+            return False
+        if not claimed or status != "activated":
+            return False
+        for delay in (0, 1, 3):
+            if delay:
+                await asyncio.sleep(delay)
+            if getattr(_parent(), "current_account_key", current_account_key)() != owner:
+                return False
+            latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(
+                client, card.chat_id
+            )
+            if (
+                getattr(_parent(), "current_account_key", current_account_key)() == owner
+                and isinstance(latest_turn, dict)
+                and latest_turn.get("chat_id") == card.chat_id
+                and latest_turn.get("latest_verified") is True
+                and isinstance(latest_turn.get("response_id"), str)
+                and latest_turn["response_id"] != card.response_id
+            ):
+                verified = True
+                break
+    finally:
+        if claimed:
+            store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
+            log_fn = logger.info if verified else logger.warning
+            log_fn(
+                "Web Task DOM approval dispatched chat_id=%s response_id=%s verified=%s",
+                card.chat_id,
+                card.response_id,
+                verified,
+            )
+    return verified
+
+
 async def _approve_mac_gemini_app_unparsed_task(client: Any, owner: str, chat_id: str) -> bool:
     parent = _parent()
 
@@ -250,19 +620,30 @@ async def _approve_mac_gemini_app_unparsed_task(client: Any, owner: str, chat_id
             _parent(), "_unparsed_mac_task", _unparsed_mac_task
         )(turn, chat_id)
 
-    async with getattr(_parent(), "_mac_app_ax_lock", _mac_app_ax_lock)():
-        if not await still_waiting():
-            return False
-        return bool(
-            await getattr(
-                _parent(),
-                "_approve_mac_gemini_app_unauthenticated_fallback_impl",
-                _approve_mac_gemini_app_unauthenticated_fallback_impl,
-            )(
-                target_chat_id=chat_id,
-                before_click=still_waiting,
+    ax_lock_fn = getattr(parent, "_mac_app_ax_lock", _mac_app_ax_lock)
+    async with ax_lock_fn():
+        global _MAC_APP_AX_BUSY
+        with _MAC_STATE_LOCK:
+            if getattr(parent, "_MAC_APP_AX_BUSY", False) or _MAC_APP_AX_BUSY:
+                return False
+            _MAC_APP_AX_BUSY = True
+            if hasattr(parent, "_MAC_APP_AX_BUSY"):
+                setattr(parent, "_MAC_APP_AX_BUSY", True)
+        try:
+            if not await still_waiting():
+                return False
+            return bool(
+                await getattr(
+                    parent,
+                    "_approve_mac_gemini_app_unauthenticated_fallback_impl",
+                    _approve_mac_gemini_app_unauthenticated_fallback_impl,
+                )(target_chat_id=chat_id, before_click=still_waiting)
             )
-        )
+        finally:
+            with _MAC_STATE_LOCK:
+                _MAC_APP_AX_BUSY = False
+                if hasattr(parent, "_MAC_APP_AX_BUSY"):
+                    setattr(parent, "_MAC_APP_AX_BUSY", False)
 
 
 async def _press_mac_unparsed_card(
@@ -323,17 +704,17 @@ async def _press_mac_unparsed_card(
 async def _approve_mac_gemini_app_card(
     client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
 ) -> bool:
-    """On-demand background AXPress in Mac Gemini.app only when a local-machine card is pending."""
     parent = _parent()
-    if (
-        not parent.mac_app_approvals_enabled()
-        or getattr(_parent(), "current_account_key", current_account_key)() != owner
-    ):
-        return False
-    identity = (card.chat_id, card.response_id, card.candidate_id)
-    retry_entry = _MAC_UNVERIFIED_RETRIES.get(identity)
-    if retry_entry is not None and time.monotonic() < retry_entry[1]:
-        return False
+    enabled = bool(parent.mac_app_approvals_enabled())
+    now = time.monotonic()
+    with _MAC_STATE_LOCK:
+        _sync_mac_unverified_retries_locked(owner, enabled, now)
+        if not enabled or getattr(_parent(), "current_account_key", current_account_key)() != owner:
+            return False
+        identity = (card.chat_id, card.response_id, card.candidate_id)
+        retry_entry = _MAC_UNVERIFIED_RETRIES.get(identity)
+        if retry_entry is not None and now < retry_entry[1]:
+            return False
 
     async with getattr(_parent(), "_mac_app_ax_lock", _mac_app_ax_lock)():
         return await getattr(_parent(), "_approve_mac_gemini_app_card_locked", _approve_mac_gemini_app_card_locked)(
@@ -356,7 +737,7 @@ async def _approve_mac_gemini_app_card_locked(
         if not isinstance(win, dict) or win.get("layer") != 0:
             continue
         bounds = win.get("bounds")
-        if isinstance(bounds, dict) and float(bounds.get("width") or 0) < 300:
+        if isinstance(bounds, dict) and _safe_float(bounds.get("width")) < 300:
             continue
         pid, wid = win.get("pid"), win.get("window_id")
         if not isinstance(pid, int) or not isinstance(wid, int):
@@ -489,6 +870,8 @@ async def _approve_mac_gemini_app_card_locked(
                 for delay in (0.6, 1.8):
                     await asyncio.sleep(delay)
                     if getattr(_parent(), "current_account_key", current_account_key)() != owner:
+                        store.finish_web_task_approval(owner, *identity, continuation_verified=False)
+                        claimed = False
                         return False
                     latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(
                         client, card.chat_id
@@ -511,14 +894,19 @@ async def _approve_mac_gemini_app_card_locked(
                     not verified
                     and getattr(_parent(), "pending_web_task_card", pending_web_task_card)(latest_turn) == card
                 ):
-                    attempts = _MAC_UNVERIFIED_RETRIES.get(identity, (0, 0.0))[0] + 1
-                    if attempts < _MAC_MAX_UNVERIFIED_RETRIES:
-                        if len(_MAC_UNVERIFIED_RETRIES) > 128:
-                            _MAC_UNVERIFIED_RETRIES.clear()
-                        _MAC_UNVERIFIED_RETRIES[identity] = (
-                            attempts,
-                            time.monotonic() + _MAC_RETRY_COOLDOWN_SECONDS,
-                        )
+                    now_mono = time.monotonic()
+                    with _MAC_STATE_LOCK:
+                        _sync_mac_unverified_retries_locked(owner, bool(parent.mac_app_approvals_enabled()), now_mono)
+                        attempts = _MAC_UNVERIFIED_RETRIES.get(identity, (0, 0.0))[0] + 1
+                        if attempts < _MAC_MAX_UNVERIFIED_RETRIES:
+                            _MAC_UNVERIFIED_RETRIES[identity] = (
+                                attempts,
+                                now_mono + _MAC_RETRY_COOLDOWN_SECONDS,
+                            )
+                            should_retry = True
+                        else:
+                            should_retry = False
+                    if should_retry:
                         store.release_unmatched_web_task_approval(owner, *identity)
                         claimed = False
                         logger.warning(
@@ -530,11 +918,13 @@ async def _approve_mac_gemini_app_card_locked(
                             card.response_id,
                         )
                         return False
-                _MAC_UNVERIFIED_RETRIES.pop(identity, None)
+                with _MAC_STATE_LOCK:
+                    _MAC_UNVERIFIED_RETRIES.pop(identity, None)
                 return verified
             finally:
                 if claimed:
-                    _MAC_UNVERIFIED_RETRIES.pop(identity, None)
+                    with _MAC_STATE_LOCK:
+                        _MAC_UNVERIFIED_RETRIES.pop(identity, None)
                     store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
                     logger.info(
                         "Mac Gemini.app local card dispatched chat_id=%s response_id=%s button=%s verified=%s",
@@ -549,60 +939,66 @@ async def _approve_mac_gemini_app_card_locked(
                 and parent.mac_app_restore_tab_enabled()
                 and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(pid)
             ):
-                restore = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
-                    "get_window_state",
-                    {
-                        "pid": pid,
-                        "window_id": wid,
-                        "include_screenshot": False,
-                        "timeout_ms": 8000,
-                        "max_elements": 1500,
-                        "query": switched_from,
-                        "session": _CUA_SESSION,
-                    },
-                    timeout=12.0,
-                )
-                res_snap = restore.get("snapshot_id") if isinstance(restore, dict) else None
-                res_tree = restore.get("tree_markdown") if isinstance(restore, dict) else None
-                if isinstance(res_snap, str) and isinstance(res_tree, str):
-                    orig_rows = [
-                        r
-                        for r, _c, lbl in getattr(
-                            _parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations
-                        )(res_tree)
-                        if getattr(_parent(), "_mac_sidebar_title_matches", _mac_sidebar_title_matches)(
-                            lbl, switched_from
-                        )
-                    ]
-                    if orig_rows:
-                        await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
-                            "click",
-                            {
-                                "pid": pid,
-                                "window_id": wid,
-                                "element_token": f"{res_snap}:{orig_rows[0]}",
-                                "delivery_mode": "background",
-                                "session": _CUA_SESSION,
-                            },
-                        )
+                await getattr(_parent(), "_restore_mac_tab", _restore_mac_tab)(pid, wid, switched_from)
     return False
 
 
+async def _restore_mac_tab(pid: int, wid: int, switched_from: str) -> None:
+    restore = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
+        "get_window_state",
+        {
+            "pid": pid,
+            "window_id": wid,
+            "include_screenshot": False,
+            "timeout_ms": 6000,
+            "max_elements": 1200,
+            "query": switched_from,
+            "session": _CUA_SESSION,
+        },
+        timeout=10.0,
+    )
+    res_snap, res_tree = (
+        (restore.get("snapshot_id"), restore.get("tree_markdown")) if isinstance(restore, dict) else (None, None)
+    )
+    if isinstance(res_snap, str) and isinstance(res_tree, str):
+        orig_rows = [
+            r
+            for r, _c, lbl in getattr(_parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations)(res_tree)
+            if getattr(_parent(), "_mac_sidebar_title_matches", _mac_sidebar_title_matches)(lbl, switched_from)
+        ]
+        if orig_rows:
+            await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
+                "click",
+                {
+                    "pid": pid,
+                    "window_id": wid,
+                    "element_token": f"{res_snap}:{orig_rows[0]}",
+                    "delivery_mode": "background",
+                    "session": _CUA_SESSION,
+                },
+            )
+
+
 async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
-    """When Web RPC auth is temporarily unavailable, keep Mac Gemini.app approvals working via AX."""
     parent = _parent()
-    if not parent.mac_app_approvals_enabled() or parent._MAC_APP_AX_BUSY:
+    if not parent.mac_app_approvals_enabled():
         return 0
-    parent._MAC_APP_AX_BUSY = True
-    try:
-        async with getattr(_parent(), "_mac_app_ax_lock", _mac_app_ax_lock)():
+    ax_lock = getattr(parent, "_mac_app_ax_lock", _mac_app_ax_lock)
+    async with ax_lock():
+        global _MAC_APP_AX_BUSY
+        with _MAC_STATE_LOCK:
+            if getattr(parent, "_MAC_APP_AX_BUSY", False) or _MAC_APP_AX_BUSY:
+                return 0
+            _MAC_APP_AX_BUSY = True
+        try:
             return await getattr(
-                _parent(),
+                parent,
                 "_approve_mac_gemini_app_unauthenticated_fallback_impl",
                 _approve_mac_gemini_app_unauthenticated_fallback_impl,
             )()
-    finally:
-        parent._MAC_APP_AX_BUSY = False
+        finally:
+            with _MAC_STATE_LOCK:
+                _MAC_APP_AX_BUSY = False
 
 
 async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
@@ -623,7 +1019,7 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
         if not isinstance(win, dict) or win.get("layer") != 0:
             continue
         bounds = win.get("bounds")
-        if isinstance(bounds, dict) and float(bounds.get("width") or 0) < 300:
+        if isinstance(bounds, dict) and _safe_float(bounds.get("width")) < 300:
             continue
         pid, wid = win.get("pid"), win.get("window_id")
         if not isinstance(pid, int) or not isinstance(wid, int):
@@ -784,40 +1180,5 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                 and parent.mac_app_restore_tab_enabled()
                 and not await getattr(_parent(), "_mac_gemini_app_is_frontmost", _mac_gemini_app_is_frontmost)(pid)
             ):
-                restore = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
-                    "get_window_state",
-                    {
-                        "pid": pid,
-                        "window_id": wid,
-                        "include_screenshot": False,
-                        "timeout_ms": 6000,
-                        "max_elements": 1200,
-                        "query": switched_from,
-                        "session": _CUA_SESSION,
-                    },
-                    timeout=10.0,
-                )
-                res_snap = restore.get("snapshot_id") if isinstance(restore, dict) else None
-                res_tree = restore.get("tree_markdown") if isinstance(restore, dict) else None
-                if isinstance(res_snap, str) and isinstance(res_tree, str):
-                    orig_rows = [
-                        r
-                        for r, _c, lbl in getattr(
-                            _parent(), "_parse_sidebar_conversations", _parse_sidebar_conversations
-                        )(res_tree)
-                        if getattr(_parent(), "_mac_sidebar_title_matches", _mac_sidebar_title_matches)(
-                            lbl, switched_from
-                        )
-                    ]
-                    if orig_rows:
-                        await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(
-                            "click",
-                            {
-                                "pid": pid,
-                                "window_id": wid,
-                                "element_token": f"{res_snap}:{orig_rows[0]}",
-                                "delivery_mode": "background",
-                                "session": _CUA_SESSION,
-                            },
-                        )
+                await getattr(_parent(), "_restore_mac_tab", _restore_mac_tab)(pid, wid, switched_from)
     return approved_count

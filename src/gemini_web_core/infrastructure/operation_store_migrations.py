@@ -27,7 +27,7 @@ def read_schema_ready(connection: sqlite3.Connection) -> bool:
     if not _TABLES.issubset(tables):
         # Repair missing auxiliary tables before serving a read.
         return False
-    if {row[1] for row in connection.execute("PRAGMA table_info(operations)")} != _COLUMNS:
+    if not _COLUMNS.issubset({row[1] for row in connection.execute("PRAGMA table_info(operations)")}):
         raise RuntimeError("operation database schema is incompatible")
     return True
 

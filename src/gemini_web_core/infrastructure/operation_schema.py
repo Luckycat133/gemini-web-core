@@ -120,10 +120,21 @@ class OperationRecord:
 
 
 def _record_from_row(row: sqlite3.Row) -> OperationRecord:
-    data = dict(row)
-    data["retain_chat"] = bool(data["retain_chat"])
-    data["cleanup_protected"] = bool(data["cleanup_protected"])
-    data["account_binding_pending"] = bool(data["account_binding_pending"])
+    data = {k: v for k, v in dict(row).items() if k in OperationRecord.__dataclass_fields__}
+    for key, default in (
+        ("retain_chat", True),
+        ("cleanup_protected", True),
+        ("account_binding_pending", False),
+    ):
+        val = data.get(key)
+        if val is None:
+            data[key] = default
+        elif isinstance(val, bool):
+            data[key] = val
+        elif isinstance(val, (int, float)):
+            data[key] = bool(val)
+        else:
+            data[key] = default
     return OperationRecord(**data)
 
 

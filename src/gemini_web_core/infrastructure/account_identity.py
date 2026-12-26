@@ -30,7 +30,9 @@ def account_key_scope(account: str | None) -> tuple[str, ...]:
     if not account:
         return ()
     keys = current_account_keys()
-    return keys if account in keys else (account,)
+    if keys and account in keys:
+        return keys
+    return (account,)
 
 
 def canonical_account_key(bound: str | None) -> str | None:

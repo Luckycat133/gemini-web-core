@@ -135,6 +135,8 @@ def _bounded_macos_keychain_reader(browser_cookie3: object, timeout_seconds: flo
         setattr(browser_cookie3, "_get_osx_keychain_password", bounded_reader)
         try:
             yield
+        except subprocess.TimeoutExpired as error:
+            raise _BrowserCookieAccessTimeout from error
         finally:
             setattr(browser_cookie3, "_get_osx_keychain_password", original_reader)
 

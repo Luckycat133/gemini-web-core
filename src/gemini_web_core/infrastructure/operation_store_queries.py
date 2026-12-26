@@ -9,13 +9,6 @@ from .account_identity import current_account_key, omni_video_api_key, omni_vide
 from .operation_schema import OperationRecord, _account_parameters, _record_from_row
 
 
-class _UnsetType:
-    pass
-
-
-_UNSET = _UnsetType()
-
-
 def query_cleanup_repair_candidates(db: sqlite3.Connection, account_key: str) -> tuple[OperationRecord, ...]:
     """Find observed conversations belonging to this account for queue reconciliation."""
     if not account_key:
@@ -42,16 +35,9 @@ def query_has_active_worker(db: sqlite3.Connection, cutoff: float) -> bool:
     return row is not None
 
 
-def query_recoverable_media(
-    db: sqlite3.Connection,
-    *,
-    now: float,
-    limit: int = 20,
-    api_owner: str | None | _UnsetType = _UNSET,
-    web_owner: str | None | _UnsetType = _UNSET,
-) -> tuple[OperationRecord, ...]:
-    resolved_api = omni_video_owner(omni_video_api_key()) if isinstance(api_owner, _UnsetType) else api_owner
-    resolved_web = current_account_key() if isinstance(web_owner, _UnsetType) else web_owner
+def query_recoverable_media(db: sqlite3.Connection, *, now: float, limit: int = 20) -> tuple[OperationRecord, ...]:
+    api_owner = omni_video_owner(omni_video_api_key())
+    web_owner = current_account_key()
     cutoff = now - 60
     return tuple(
         _record_from_row(row)
@@ -118,13 +104,7 @@ def query_recoverable_web_workflows(
     )
 
 
-def query_recoverable_research(
-    db: sqlite3.Connection,
-    *,
-    now: float,
-    limit: int = 20,
-    account_key: str | None | _UnsetType = _UNSET,
-) -> tuple[OperationRecord, ...]:
+def query_recoverable_research(db: sqlite3.Connection, *, now: float, limit: int = 20) -> tuple[OperationRecord, ...]:
     """Original owned CIDs eligible for read-only report observation, never submission."""
     account = current_account_key() if isinstance(account_key, _UnsetType) else account_key
     if not account:
@@ -148,13 +128,10 @@ def query_recoverable_research(
 
 
 def query_disposable_task_records(
-    db: sqlite3.Connection,
-    chat_id: str,
-    *,
-    account_key: str | None | _UnsetType = _UNSET,
+    db: sqlite3.Connection, chat_id: str, account_key: str | None = None
 ) -> tuple[OperationRecord, ...]:
     """Only MCP-owned Tasks whose verified answer already permits cleanup."""
-    account = current_account_key() if isinstance(account_key, _UnsetType) else account_key
+    resolved_account = account_key if account_key is not None else current_account_key()
     return tuple(
         _record_from_row(row)
         for row in db.execute(
@@ -162,7 +139,7 @@ def query_disposable_task_records(
                AND operation='gemini_run_task' AND retain_chat=0 AND cleanup_protected=0
                AND verification_status='task_artifact_verified'
                AND cleanup_state NOT IN ('completed','already_completed')""",
-            (chat_id, *_account_parameters(account)),
+            (chat_id, *_account_parameters(resolved_account)),
         )
     )
 
