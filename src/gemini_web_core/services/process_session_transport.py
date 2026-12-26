@@ -20,7 +20,6 @@ import urllib.parse
 import uuid
 
 
-
 from ..infrastructure.account_identity import current_account_key
 from .cleanup_scope import observe_upstream_identity
 from .process_session_protocol import (

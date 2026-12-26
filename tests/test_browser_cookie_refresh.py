@@ -167,9 +167,7 @@ def test_refresh_skips_kickstart_during_recent_verified_success_cooldown(monkeyp
     monkeypatch.setattr(
         cm,
         "_load_verified_browser_session_cache",
-        lambda allow_stale=False: ({
-            "__Secure-1PSID": "psid-1"
-        }, "cache"),
+        lambda allow_stale=False: ({"__Secure-1PSID": "psid-1"}, "cache"),
     )
 
     result = asyncio.run(bcr.refresh_browser_cookies_on_demand("psid-1"))
@@ -219,9 +217,7 @@ def test_refresh_kickstarts_when_status_is_stale_or_failed(monkeypatch, tmp_path
     monkeypatch.setattr(
         cm,
         "_load_verified_browser_session_cache",
-        lambda allow_stale=False: ({
-            "__Secure-1PSID": "psid-1"
-        }, "cache"),
+        lambda allow_stale=False: ({"__Secure-1PSID": "psid-1"}, "cache"),
     )
 
     assert asyncio.run(bcr.refresh_browser_cookies_on_demand("psid-1")) is None

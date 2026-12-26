@@ -111,7 +111,7 @@ def _mac_app_ax_lock() -> asyncio.Lock:
     stale = [
         k
         for k, existing in _MAC_APP_AX_LOCKS.items()
-        if k != loop_id and (getattr(existing, "_loop", None) is not None and existing._loop.is_closed())
+        if k != loop_id and (getattr(existing, "_loop", None) is not None and getattr(existing, "_loop").is_closed())
     ]
     for k in stale:
         _MAC_APP_AX_LOCKS.pop(k, None)
@@ -728,6 +728,3 @@ async def _approve_mac_gemini_app_card(
         return await getattr(_parent(), "_approve_mac_gemini_app_card_locked", _approve_mac_gemini_app_card_locked)(
             client, store, owner, card
         )
-
-
-

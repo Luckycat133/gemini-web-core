@@ -204,12 +204,7 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
     if _status_has_recent_verified_success(status_path):
         cached = _load_verified_browser_session_cache()
         signature = _verified_browser_session_cache_signature()
-        if (
-            signature
-            and signature != old_signature
-            and cached
-            and cached[0].get("__Secure-1PSID") == expected_psid
-        ):
+        if signature and signature != old_signature and cached and cached[0].get("__Secure-1PSID") == expected_psid:
             return VerifiedBrowserRefresh(cached[0], cached[1], signature)
         return None
 

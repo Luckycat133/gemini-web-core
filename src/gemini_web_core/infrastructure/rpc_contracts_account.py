@@ -808,7 +808,6 @@ _CONTRACT_LIST = [
 ]
 
 
-
 RPC_CONTRACTS: Mapping[str, RPCContract] = MappingProxyType({contract.key: contract for contract in _CONTRACT_LIST})
 
 # These are the read-only probes exposed by the existing account/capability

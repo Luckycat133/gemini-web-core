@@ -11,7 +11,7 @@ import stat
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple, cast
 from urllib.parse import urlsplit
 
 
@@ -196,7 +196,7 @@ class CookieManager:
                 require_psid=False,
             )
         except (Exception, _BrowserCookieAccessTimeout) as exc:
-            return [CookieManager._browser_cookie_access_error_row(browser, exc)]
+            return [CookieManager._browser_cookie_access_error_row(browser, cast(Exception, exc))]
 
         selected_profile = CookieManager._chrome_selected_profile_directory() if browser == "chrome" else ""
         profiles: list[dict[str, Any]] = []

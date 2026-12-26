@@ -421,9 +421,7 @@ def discover_browser_cookies(
     accepts_cookie_names = False
     try:
         params = inspect.signature(read_candidates_fn).parameters.values()
-        accepts_cookie_names = any(
-            p.name == "cookie_names" or p.kind is inspect.Parameter.VAR_KEYWORD for p in params
-        )
+        accepts_cookie_names = any(p.name == "cookie_names" or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
     except (TypeError, ValueError):
         accepts_cookie_names = True
     reasons: set[str] = set()
