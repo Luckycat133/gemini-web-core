@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.30 (2026-12-26)
+
+- **Stop 35s `cookie-refresh` Kickstart Loops (`services/browser_cookie_refresh.py`):**
+  - Skip redundant `launchctl kickstart` calls in `refresh_browser_cookies_on_demand()` when `cookie-refresh/status.json` already recorded `ok=true, verified=true` within the recent cooldown window (default `60s`, configurable via `GEMINI_COOKIE_REFRESH_COOLDOWN_SECONDS`), returning a fresher on-disk verified cache if available (fixes `gemini-web-mcp` Issue #73 part 1).
+
 ## 0.1.29 (2026-12-26)
 
 - **Fix Browser Cookie Discovery `TypeError` Regression (`cookie_manager.py`, `cookie_browser_discovery.py`):**

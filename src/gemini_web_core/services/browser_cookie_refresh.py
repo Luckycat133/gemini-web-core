@@ -7,15 +7,18 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
 import sys
 import time
 from collections.abc import Iterator
+from datetime import datetime
 
 LABEL = "com.gemini-web-mcp.cookie-refresh"
 _ALLOW_REFRESH = ContextVar("allow_browser_cookie_refresh", default=True)
+_DEFAULT_RECENT_SUCCESS_COOLDOWN_SECONDS = 60.0
 
 
 def browser_cookie_refresh_allowed() -> bool:
@@ -127,6 +130,56 @@ async def _kickstart_helper() -> bool:
         raise
 
 
+def _recent_success_cooldown_seconds() -> float:
+    raw = os.environ.get("GEMINI_COOKIE_REFRESH_COOLDOWN_SECONDS", "").strip()
+    if not raw:
+        return _DEFAULT_RECENT_SUCCESS_COOLDOWN_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return _DEFAULT_RECENT_SUCCESS_COOLDOWN_SECONDS
+    if not math.isfinite(value):
+        return _DEFAULT_RECENT_SUCCESS_COOLDOWN_SECONDS
+    return max(0.0, value)
+
+
+def _parse_status_timestamp(raw: object) -> float | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    normalized = raw.strip()
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.timestamp()
+    return dt.timestamp()
+
+
+def _status_has_recent_verified_success(status_path: Path, *, now: float | None = None) -> bool:
+    cooldown = _recent_success_cooldown_seconds()
+    if cooldown <= 0:
+        return False
+    try:
+        payload = json.loads(status_path.read_text(encoding="utf-8"))
+        stat = status_path.stat()
+    except (OSError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("ok") is not True or payload.get("verified") is not True:
+        return False
+
+    observed_at = _parse_status_timestamp(payload.get("checked_at"))
+    if observed_at is None:
+        observed_at = stat.st_mtime
+    reference_now = time.time() if now is None else now
+    age = reference_now - observed_at
+    return -300.0 <= age < cooldown
+
+
 async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrowserRefresh | None:
     """Wake the existing one-shot job only for auth recovery; never restart a running job.
 
@@ -147,6 +200,18 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
     if current and current[0].get("__Secure-1PSID") != expected_psid:
         return None
     status_path = Path.home() / ".local/state/gemini-web-mcp/cookie-refresh/status.json"
+
+    if _status_has_recent_verified_success(status_path):
+        cached = _load_verified_browser_session_cache()
+        signature = _verified_browser_session_cache_signature()
+        if (
+            signature
+            and signature != old_signature
+            and cached
+            and cached[0].get("__Secure-1PSID") == expected_psid
+        ):
+            return VerifiedBrowserRefresh(cached[0], cached[1], signature)
+        return None
 
     def status_signature() -> int | None:
         try:
