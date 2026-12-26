@@ -301,7 +301,7 @@ class WebTaskApprovalWatcher:
                 current_account_key,
             )()
         )
-        task_key = (normalized_owner, identity)  # type: ignore[arg-type]
+        task_key: Any = (normalized_owner, identity)
         with self._mac_lock:
             existing = self._inflight_mac_cards.get(task_key)
             if existing is not None and not existing.done():
@@ -322,7 +322,7 @@ class WebTaskApprovalWatcher:
             if exc is not None:
                 logger.warning(
                     "Background Mac Gemini.app approval failed chat_id=%s error_type=%s",
-                    identity[0],
+                    identity[0] if isinstance(identity, (tuple, list)) else identity,
                     type(exc).__name__,
                 )
                 return
@@ -331,7 +331,13 @@ class WebTaskApprovalWatcher:
                 with _WEB_APPROVAL_TELEMETRY_LOCK:
                     _WEB_APPROVAL_TELEMETRY["approved_total"] = int(_WEB_APPROVAL_TELEMETRY["approved_total"]) + 1
                     recent_list = list(_WEB_APPROVAL_TELEMETRY["recent_approvals"])
-                    recent_list.insert(0, {"chat_id": str(identity[0]), "timestamp": now_wall})
+                    recent_list.insert(
+                        0,
+                        {
+                            "chat_id": str(identity[0] if isinstance(identity, (tuple, list)) else identity),
+                            "timestamp": now_wall,
+                        },
+                    )
                     _WEB_APPROVAL_TELEMETRY["recent_approvals"] = recent_list[:20]
 
         task.add_done_callback(_cleanup)
@@ -467,8 +473,8 @@ class WebTaskApprovalWatcher:
             with _MAC_STATE_LOCK:
                 _MAC_UNVERIFIED_RETRIES.clear()
                 if actions_mod is not None:
-                    actions_mod._MAC_UNVERIFIED_RETRY_OWNER = None
-                    actions_mod._MAC_UNVERIFIED_RETRY_ENABLED = False
+                    setattr(actions_mod, "_MAC_UNVERIFIED_RETRY_OWNER", None)
+                    setattr(actions_mod, "_MAC_UNVERIFIED_RETRY_ENABLED", False)
             self.owner, self.page_token = owner, None
             self._scanned_completed_cids.clear()
         # Always scan Page 1 (most recently updated / active Tasks) first so active cards

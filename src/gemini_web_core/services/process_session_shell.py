@@ -177,9 +177,7 @@ def process_session_models() -> frozenset[str]:
         return _DEFAULT_PS_MODELS
     alias_map = {"hydrogen": "helium", "argon": "carbon"}
     parsed = frozenset(
-        alias_map.get(item.strip().lower(), item.strip().lower())
-        for item in raw.split(",")
-        if item.strip()
+        alias_map.get(item.strip().lower(), item.strip().lower()) for item in raw.split(",") if item.strip()
     )
     return parsed & _DEFAULT_PS_MODELS
 
@@ -304,9 +302,10 @@ async def _ensure_shell_config(
         from ..client_manager import get_configured_proxy
 
         pool_key = f"{account_key}:{_cookie_fingerprint(cookies)}:{get_configured_proxy() or ''}"
-        async with borrow_process_session_http(
-            AsyncSession, lambda: _session_kwargs(cookies), pool_key=pool_key
-        ) as (session, mark_unhealthy):
+        async with borrow_process_session_http(AsyncSession, lambda: _session_kwargs(cookies), pool_key=pool_key) as (
+            session,
+            mark_unhealthy,
+        ):
             try:
                 resp = await session.get(
                     f"{GEMINI_ORIGIN}/app",

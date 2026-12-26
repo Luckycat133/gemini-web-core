@@ -126,7 +126,6 @@ def _truncate(value: object, max_chars: int) -> str:
     return text[:max_chars] + "…"
 
 
-
 def parse_public_link_entry(entry: Any) -> dict[str, Any]:
     if not isinstance(entry, list):
         return {"raw_type": type(entry).__name__}
@@ -386,11 +385,17 @@ def _result_for_items(body: Any, index: int, item_parser: Callable[[Any], Any]) 
 
 
 def parse_conversation_page(body: Any, **_: Any) -> RPCParseResult:
-    if (not isinstance(body, list) or len(body) < 3 or not isinstance(body[2], list)
-            or (body[1] is not None and not isinstance(body[1], str))):
+    if (
+        not isinstance(body, list)
+        or len(body) < 3
+        or not isinstance(body[2], list)
+        or (body[1] is not None and not isinstance(body[1], str))
+    ):
         return RPCParseResult("changed_shape", raw_type=type(body).__name__)
-    if any(not isinstance(item, list) or not item or not isinstance(item[0], str) or not item[0].strip()
-           for item in body[2]):
+    if any(
+        not isinstance(item, list) or not item or not isinstance(item[0], str) or not item[0].strip()
+        for item in body[2]
+    ):
         return RPCParseResult("changed_shape", raw_type="conversation_entry")
     return _result_for_items(body, 2, parse_conversation_metadata)
 
@@ -429,8 +434,7 @@ def parse_notebook_move(body: Any, **_: Any) -> RPCParseResult:
 
 
 def _chat_control_metadata(entry: Any) -> dict[str, Any] | None:
-    if (not isinstance(entry, list) or not entry or not isinstance(entry[0], str)
-            or not entry[0].startswith("c_")):
+    if not isinstance(entry, list) or not entry or not isinstance(entry[0], str) or not entry[0].startswith("c_"):
         return None
     pinned = entry[2] if len(entry) > 2 else None
     if isinstance(pinned, int) and not isinstance(pinned, bool) and pinned in (0, 1):
@@ -443,14 +447,17 @@ def _chat_control_metadata(entry: Any) -> dict[str, Any] | None:
 
 
 def parse_chat_metadata_page(body: Any, **_: Any) -> RPCParseResult:
-    if (not isinstance(body, list) or len(body) < 3 or not isinstance(body[2], list)
-            or (body[1] is not None and not isinstance(body[1], str))):
+    if (
+        not isinstance(body, list)
+        or len(body) < 3
+        or not isinstance(body[2], list)
+        or (body[1] is not None and not isinstance(body[1], str))
+    ):
         return RPCParseResult("changed_shape", raw_type=type(body).__name__)
     items = [_chat_control_metadata(entry) for entry in body[2]]
     if any(item is None for item in items):
         return RPCParseResult("changed_shape", warnings=("chat_identity_unavailable",))
-    return RPCParseResult("success" if items else "empty",
-                          value={"items": items, "next_page_token": body[1] or None})
+    return RPCParseResult("success" if items else "empty", value={"items": items, "next_page_token": body[1] or None})
 
 
 def parse_conversation_update(body: Any, **_: Any) -> RPCParseResult:

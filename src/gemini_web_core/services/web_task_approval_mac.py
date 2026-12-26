@@ -61,15 +61,17 @@ async def _approve_mac_gemini_app_card_locked(
             or not isinstance(tree, str)
         ):
             continue
-        orig_title = getattr(parent, "_extract_window_conversation_title", _actions._extract_window_conversation_title)(tree)
+        orig_title = getattr(parent, "_extract_window_conversation_title", _actions._extract_window_conversation_title)(
+            tree
+        )
         sidebar_rows = getattr(parent, "_parse_sidebar_conversations", _actions._parse_sidebar_conversations)(tree)
         found = getattr(parent, "_find_local_mac_app_approval_button", _actions._find_local_mac_app_approval_button)(
             tree, snap, target_chat_id=card.chat_id
         )
 
-        if not found and not await getattr(parent, "_mac_gemini_app_is_frontmost", _actions._mac_gemini_app_is_frontmost)(
-            pid
-        ):
+        if not found and not await getattr(
+            parent, "_mac_gemini_app_is_frontmost", _actions._mac_gemini_app_is_frontmost
+        )(pid):
             sb_snap: str | None = snap if sidebar_rows and isinstance(snap, str) else None
             rows = sidebar_rows
             if not rows:
@@ -90,9 +92,13 @@ async def _approve_mac_gemini_app_card_locked(
                 sb_tree = sidebar.get("tree_markdown") if isinstance(sidebar, dict) else None
                 if isinstance(sb_snap, str) and isinstance(sb_tree, str) and not sidebar.get("truncated"):
                     orig_title = orig_title or getattr(
-                        _actions._parent(), "_actions._extract_window_conversation_title", _actions._extract_window_conversation_title
+                        _actions._parent(),
+                        "_actions._extract_window_conversation_title",
+                        _actions._extract_window_conversation_title,
                     )(sb_tree)
-                    rows = getattr(parent, "_parse_sidebar_conversations", _actions._parse_sidebar_conversations)(sb_tree)
+                    rows = getattr(parent, "_parse_sidebar_conversations", _actions._parse_sidebar_conversations)(
+                        sb_tree
+                    )
             if isinstance(sb_snap, str) and rows:
                 exact = [
                     r
@@ -190,7 +196,9 @@ async def _approve_mac_gemini_app_card_locked(
                 ):
                     now_mono = time.monotonic()
                     with _actions._MAC_STATE_LOCK:
-                        _actions._sync_mac_unverified_retries_locked(owner, bool(parent.mac_app_approvals_enabled()), now_mono)
+                        _actions._sync_mac_unverified_retries_locked(
+                            owner, bool(parent.mac_app_approvals_enabled()), now_mono
+                        )
                         attempts = _actions._MAC_UNVERIFIED_RETRIES.get(identity, (0, 0.0))[0] + 1
                         if attempts < _actions._MAC_MAX_UNVERIFIED_RETRIES:
                             _actions._MAC_UNVERIFIED_RETRIES[identity] = (
@@ -231,7 +239,9 @@ async def _approve_mac_gemini_app_card_locked(
             if (
                 switched_from
                 and parent.mac_app_restore_tab_enabled()
-                and not await getattr(parent, "_mac_gemini_app_is_frontmost", _actions._mac_gemini_app_is_frontmost)(pid)
+                and not await getattr(parent, "_mac_gemini_app_is_frontmost", _actions._mac_gemini_app_is_frontmost)(
+                    pid
+                )
             ):
                 await getattr(parent, "_restore_mac_tab", _restore_mac_tab)(pid, wid, switched_from)
     return False
@@ -258,8 +268,12 @@ async def _restore_mac_tab(pid: int, wid: int, switched_from: str) -> None:
     if isinstance(res_snap, str) and isinstance(res_tree, str):
         orig_rows = [
             r
-            for r, _c, lbl in getattr(_actions._parent(), "_parse_sidebar_conversations", _actions._parse_sidebar_conversations)(res_tree)
-            if getattr(_actions._parent(), "_mac_sidebar_title_matches", _actions._mac_sidebar_title_matches)(lbl, switched_from)
+            for r, _c, lbl in getattr(
+                _actions._parent(), "_parse_sidebar_conversations", _actions._parse_sidebar_conversations
+            )(res_tree)
+            if getattr(_actions._parent(), "_mac_sidebar_title_matches", _actions._mac_sidebar_title_matches)(
+                lbl, switched_from
+            )
         ]
         if orig_rows:
             await getattr(parent, "_run_cua_tool", _actions._run_cua_tool)(

@@ -118,7 +118,7 @@ class AnimatedGeneratedImage(GeneratedImage):
     ) -> str:
         from gemini_webapi.types.image import Image as BaseImage
 
-        base_url = self.url
+        base_url = str(getattr(self, "url", ""))
         if "=" not in base_url.rsplit("/", 1)[-1]:
             self.url = f"{base_url}=s0"
         try:
@@ -248,7 +248,8 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 output = getattr(turn, "model_output", None)
                 if output is None:
                     continue
-                meta = getattr(output, "metadata", ()) or ()
+                meta_raw = getattr(output, "metadata", ()) or ()
+                meta = list(meta_raw) if isinstance(meta_raw, (list, tuple)) else []
                 rid = meta[1] if len(meta) > 1 and isinstance(meta[1], str) else ""
                 gifs = gif_sink.get(rid)
                 if not gifs:
@@ -652,9 +653,18 @@ class ThinkingLevelGeminiClient(GeminiClient):
             formats = [group for group in groups_14 if group.id == 20 and group.available]
             if formats:
                 wanted_id = 64 if is_gif else 65
-                img_choices = [choice for group in formats for choice in group.options if choice.id == wanted_id and choice.available]
+                img_choices = [
+                    choice
+                    for group in formats
+                    for choice in group.options
+                    if choice.id == wanted_id and choice.available
+                ]
                 if len(img_choices) == 1:
-                    selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
+                    selected = [
+                        item
+                        for item in selected
+                        if item not in {choice.id for group in formats for choice in group.options}
+                    ]
                     selected.append(wanted_id)
                 elif wanted_id == 64:
                     raise ModelPolicyError("GIF image format is unavailable in the current Web catalog.")
@@ -663,10 +673,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
             if is_gif:
                 # Live GetUserStatus option 64 disables groups 22/23 and non-9:16/16:9 ratios (61, 60, 62).
                 disabled_group_option_ids = {
-                    choice.id
-                    for group in groups_14
-                    if group.id in {22, 23}
-                    for choice in group.options
+                    choice.id for group in groups_14 if group.id in {22, 23} for choice in group.options
                 } | {61, 60, 62}
                 selected = [item for item in selected if item not in disabled_group_option_ids]
             if options.image_aspect_ratio:
@@ -675,7 +682,8 @@ class ThinkingLevelGeminiClient(GeminiClient):
                     group = aspects[0]
                     target_ratio = options.image_aspect_ratio.strip()
                     matches = [
-                        choice for choice in group.options
+                        choice
+                        for choice in group.options
                         if choice.available and (choice.title.strip() == target_ratio or target_ratio in choice.title)
                     ]
                     if len(matches) == 1:
@@ -690,11 +698,14 @@ class ThinkingLevelGeminiClient(GeminiClient):
                     raise ModelPolicyError("Image resolution is unavailable in the current Web catalog.")
                 group = resolutions[0]
                 matches = [
-                    choice for choice in group.options
+                    choice
+                    for choice in group.options
                     if choice.available and choice.title.strip().upper() == target_res
                 ]
                 if len(matches) != 1:
-                    raise ModelPolicyError(f"Image resolution '{target_res}' is unavailable in the current Web catalog.")
+                    raise ModelPolicyError(
+                        f"Image resolution '{target_res}' is unavailable in the current Web catalog."
+                    )
                 selected = [item for item in selected if item not in {choice.id for choice in group.options}]
                 selected.append(matches[0].id)
             return tuple(dict.fromkeys(selected))
@@ -706,11 +717,20 @@ class ThinkingLevelGeminiClient(GeminiClient):
             formats = [group for group in groups_11 if group.id == 21 and group.available]
             if formats:
                 wanted_video_id = 66 if is_video_gif else 67
-                video_choices = [choice for group in formats for choice in group.options if choice.id == wanted_video_id and choice.available]
+                video_choices = [
+                    choice
+                    for group in formats
+                    for choice in group.options
+                    if choice.id == wanted_video_id and choice.available
+                ]
                 if len(video_choices) != 1:
                     label = "GIF video format" if wanted_video_id == 66 else "Video format"
                     raise ModelPolicyError(f"{label} is unavailable in the current Web catalog.")
-                selected = [item for item in selected if item not in {choice.id for group in formats for choice in group.options}]
+                selected = [
+                    item
+                    for item in selected
+                    if item not in {choice.id for group in formats for choice in group.options}
+                ]
                 selected.append(video_choices[0].id)
             elif is_video_gif:
                 raise ModelPolicyError("GIF video format is unavailable in the current Web catalog.")
@@ -725,9 +745,16 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 if len(groups) != 1:
                     raise ModelPolicyError("The requested video option is unavailable in the current Web catalog.")
                 group = groups[0]
-                matches = [choice for choice in group.options if choice.available and (
-                    re.search(rf"(?<![0-9]){requested}(?![0-9])", choice.title) if group_id == 11
-                    else str(requested) in choice.title)]
+                matches = [
+                    choice
+                    for choice in group.options
+                    if choice.available
+                    and (
+                        re.search(rf"(?<![0-9]){requested}(?![0-9])", choice.title)
+                        if group_id == 11
+                        else str(requested) in choice.title
+                    )
+                ]
                 if len(matches) != 1:
                     raise ModelPolicyError("The requested video option is unavailable in the current Web catalog.")
                 selected = [item for item in selected if item not in {choice.id for choice in group.options}]
@@ -760,7 +787,11 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 (18, "cinematic"): {"电影配乐", "cinematic"},
                 (18, "ambient"): {"氛围音乐", "ambient"},
             }
-            for group_id, requested in ((16, options.music_duration), (17, options.music_vocals), (18, options.music_genre)):
+            for group_id, requested in (
+                (16, options.music_duration),
+                (17, options.music_vocals),
+                (18, options.music_genre),
+            ):
                 if not requested:
                     continue
                 groups = [group for group in music_groups if group.id == group_id and group.available]
@@ -769,8 +800,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 group = groups[0]
                 allowed = _music_titles.get((group_id, requested), {requested.lower()})
                 matches = [
-                    choice for choice in group.options
-                    if choice.available and choice.title.strip().lower() in allowed
+                    choice for choice in group.options if choice.available and choice.title.strip().lower() in allowed
                 ]
                 if len(matches) == 1:
                     selected = [item for item in selected if item not in {choice.id for choice in group.options}]
@@ -786,15 +816,27 @@ class ThinkingLevelGeminiClient(GeminiClient):
             candidate_gifs = extract_animated_gif_artifacts(candidate_data)
             if candidate_gifs:
                 extra = self._build_animated_gif_images(
-                    candidate_gifs, result[3], cid=cid, rid=rid, rcid=rcid,
+                    candidate_gifs,
+                    result[3],
+                    cid=cid,
+                    rid=rid,
+                    rcid=rcid,
                 )
                 if extra:
                     result = (*result[:3], [*result[3], *extra], *result[4:])
         options = _web_request.get()
-        if (options and options.learning_mode_id == 8 and isinstance(candidate_data, list)
-                and len(candidate_data) > 30 and isinstance(candidate_data[30], list)
-                and candidate_data[30] and isinstance(candidate_data[30][0], list)
-                and isinstance(result, tuple) and len(result) >= 1 and isinstance(result[0], str)):
+        if (
+            options
+            and options.learning_mode_id == 8
+            and isinstance(candidate_data, list)
+            and len(candidate_data) > 30
+            and isinstance(candidate_data[30], list)
+            and candidate_data[30]
+            and isinstance(candidate_data[30][0], list)
+            and isinstance(result, tuple)
+            and len(result) >= 1
+            and isinstance(result[0], str)
+        ):
             doc = candidate_data[30][0]
             if len(doc) <= 3 or not doc[3]:
                 doc_title = doc[2] if len(doc) > 2 and isinstance(doc[2], str) else ""
@@ -837,13 +879,14 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 self.verbose = bool(kwargs.get("verbose", False))
                 self.watchdog_timeout = float(kwargs.get("watchdog_timeout", 120))
                 self.impersonate = impersonate
-                self.client = AsyncSession(
+                client: Any = AsyncSession(
                     cookies=self.cookies,
                     proxy=self.proxy,
                     timeout=timeout,
                     impersonate=impersonate,
                     verify=self.kwargs.get("verify", True),
                 )
+                self.client = client
                 self._cookie_source = "bootstrap_cache"
                 self.access_token = cached["access_token"]
                 self.build_label = cached["build_label"]
@@ -965,13 +1008,15 @@ class ThinkingLevelGeminiClient(GeminiClient):
             if _video_generation.get() and previous.learning_mode_id:
                 raise ValueError("Video generation cannot use a learning mode")
             if _video_generation.get():
-                return _web_request.set(replace(
-                    previous,
-                    video_generation=True,
-                    video_duration_seconds=_video_duration_seconds.get(),
-                    video_aspect_ratio=_video_aspect_ratio.get(),
-                    video_format=_video_format.get(),
-                ))
+                return _web_request.set(
+                    replace(
+                        previous,
+                        video_generation=True,
+                        video_duration_seconds=_video_duration_seconds.get(),
+                        video_aspect_ratio=_video_aspect_ratio.get(),
+                        video_format=_video_format.get(),
+                    )
+                )
             return _web_request.set(previous)
 
         level_id = resolve_thinking_level_id(thinking_level)
@@ -988,16 +1033,17 @@ class ThinkingLevelGeminiClient(GeminiClient):
         options = WebRequestOptions(
             thinking_mode_id=mode_id,
             thinking_level_id=level_id,
-            thinking_level_name=({"低": "low", "中": "medium", "高": "high", "标准": "standard",
-                                  "扩展": "extended"}.get(thinking_level.strip().lower(),
-                                                        thinking_level.strip().lower())
-                                 if thinking_level is not None else None),
+            thinking_level_name=(
+                {"低": "low", "中": "medium", "高": "high", "标准": "standard", "扩展": "extended"}.get(
+                    thinking_level.strip().lower(), thinking_level.strip().lower()
+                )
+                if thinking_level is not None
+                else None
+            ),
             learning_mode_id=(
                 int(learning_config["id"]) if learning_config is not None else None  # type: ignore[call-overload]
             ),
-            learning_x9b_field=(
-                str(learning_config["x9b_field"]) if learning_config is not None else None
-            ),
+            learning_x9b_field=(str(learning_config["x9b_field"]) if learning_config is not None else None),
             learning_x9b_value=(
                 int(learning_config["x9b_value"]) if learning_config is not None else None  # type: ignore[call-overload]
             ),
@@ -1204,9 +1250,13 @@ class ThinkingLevelGeminiClient(GeminiClient):
                             model_header = orjson.loads(raw_header)
                             # The SDK appends thinking level and session ID to
                             # model headers with either capacity layout.
-                            if (not isinstance(model_header, list) or len(model_header) < 17
-                                    or type(model_header[-3]) is not int or type(model_header[-2]) is not int
-                                    or not isinstance(model_header[-1], str)):
+                            if (
+                                not isinstance(model_header, list)
+                                or len(model_header) < 17
+                                or type(model_header[-3]) is not int
+                                or type(model_header[-2]) is not int
+                                or not isinstance(model_header[-1], str)
+                            ):
                                 raise ValueError
                             if model_header[-2] != request.thinking_level_id:
                                 model_header[-2] = request.thinking_level_id
@@ -1215,10 +1265,10 @@ class ThinkingLevelGeminiClient(GeminiClient):
                             raise ValueError("Thinking-level model header has changed.") from None
                 headers["x-goog-ext-73010990-jspb"] = "[0,0,0]"
                 kwargs["headers"] = headers
-            return stream(method, url, *args, **kwargs)
+            return stream(method, url, *args, **kwargs)  # type: ignore[arg-type,no-any-return]
 
-        session.stream = stream_with_thinking
-        session._mcp_thinking_stream = True
+        session.stream = stream_with_thinking  # type: ignore[method-assign]
+        setattr(session, "_mcp_thinking_stream", True)
 
 
 from .thinking_request_options import (  # noqa: F401, E402

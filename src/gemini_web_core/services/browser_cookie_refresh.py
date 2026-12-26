@@ -204,12 +204,7 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
     if _status_has_recent_verified_success(status_path):
         cached = _load_verified_browser_session_cache()
         signature = _verified_browser_session_cache_signature()
-        if (
-            signature
-            and signature != old_signature
-            and cached
-            and cached[0].get("__Secure-1PSID") == expected_psid
-        ):
+        if signature and signature != old_signature and cached and cached[0].get("__Secure-1PSID") == expected_psid:
             return VerifiedBrowserRefresh(cached[0], cached[1], signature)
         return None
 
@@ -250,7 +245,8 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
     try:
         deadline = time.monotonic() + 95
         status_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        lock_fd = os.open(status_path.parent / "request.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        lock_fd = os.open(status_path.parent / "request.lock", os.O_CREAT | os.O_RDWR | nofollow, 0o600)
         while time.monotonic() < deadline:
             cached_result = fresh_cache()
             if cached_result is not None:

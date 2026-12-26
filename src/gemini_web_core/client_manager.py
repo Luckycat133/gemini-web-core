@@ -256,6 +256,7 @@ class ClientManager:
         jitter = 0.0
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             import random
+
             jitter = random.uniform(0.0, 5.0)
         delay = base_delay + jitter
         # Reuse the existing local browser-probe debounce, not a fabricated Retry-After.
@@ -674,6 +675,7 @@ class ClientManager:
             abuse = extract_client_abuse_status(active_client)
             if abuse.get("checked") and abuse.get("is_clean") is False:
                 from .browser_session_cache import clear_bootstrap_cache
+
                 clear_bootstrap_cache()
                 logger.error(
                     "⚠️ Gemini account abuse flag detected during init: status_code=%s signal=%s",
