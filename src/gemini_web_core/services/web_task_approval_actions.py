@@ -294,10 +294,10 @@ def _model_policy_scope_ctx(purpose: str):
     parent = _parent()
     fn = getattr(parent, "model_policy_scope", None)
     if callable(fn):
-        return fn(purpose)
-    from contextlib import nullcontext
+        return fn(purpose, allow_fallback=False)
+    from .model_policy import model_policy_scope as model_policy_scope_ctx
 
-    return nullcontext()
+    return model_policy_scope_ctx(purpose)
 
 
 def _unparsed_mac_task(payload: Any, chat_id: str) -> bool:
