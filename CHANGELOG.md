@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.29 (2026-12-26)
+
+- **Fix Browser Cookie Discovery `TypeError` Regression (`cookie_manager.py`, `cookie_browser_discovery.py`):**
+  - Accept optional `cookie_names: set[str] | None = None` on `CookieManager._read_browser_candidates()` and inspect callback compatibility in `cookie_browser_discovery.discover_browser_cookies()` so real browser cookie discovery no longer raises and swallows `TypeError` as `BROWSER_COOKIE_NOT_FOUND`.
+
 ## 0.1.28 (2026-12-26)
 
 - **Prevent Background RPCs from Closing the Shared Client (`thinking_client.py`, `services/quota.py`):**

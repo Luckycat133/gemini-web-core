@@ -495,3 +495,58 @@ def test_client_wrapper_error_paths_without_live_network(monkeypatch):
     with pytest.raises(client_wrapper.ClientAuthenticationRequired):
         client_wrapper.validate_config()
     assert client_wrapper._session_data_to_dict(None) is None
+
+
+def test_discover_browser_cookies_forwards_through_real_read_browser_candidates(monkeypatch):
+    """回归测试：discover_browser_cookies 经真实 _read_browser_candidates 链条不应触发 TypeError。"""
+    import types
+    import sys
+    from gemini_web_core.cookie_types import BrowserCookieDiscovery
+
+    fake_bc3 = types.SimpleNamespace(chrome=lambda **kwargs: [])
+    monkeypatch.setitem(sys.modules, "browser_cookie3", fake_bc3)
+
+    observed_cookie_names: list[set[str]] = []
+
+    def fake_browser_cookie_candidates(_bc3, browser, _reader, cookie_names, *, require_psid=True, reasons=None):
+        if browser != "chrome":
+            return []
+        observed_cookie_names.append(set(cookie_names))
+        return [("Default", {"__Secure-1PSID": "psid-real", "__Secure-1PSIDTS": "ts-real"})]
+
+    def fake_validate(sources):
+        source_name, jar = sources[0]
+        return BrowserCookieDiscovery(cookies=jar, source=source_name)
+
+    monkeypatch.setattr(CookieManager, "_browser_cookie_candidates", staticmethod(fake_browser_cookie_candidates))
+    monkeypatch.setattr(CookieManager, "_validate_browser_candidates", staticmethod(fake_validate))
+
+    discovery = CookieManager.discover_browser_cookies("chrome")
+    assert discovery.reason is None
+    assert discovery.source == "browser_chrome:Default"
+    assert discovery.cookies["__Secure-1PSID"] == "psid-real"
+    assert observed_cookie_names and "__Secure-1PSID" in observed_cookie_names[0]
+
+
+def test_discover_browser_cookies_supports_legacy_3arg_read_candidates_fn(monkeypatch):
+    """兼容仅接受 3 参 (browser, timeout, reasons) 的自定义/mock read_candidates_fn。"""
+    import types
+    import sys
+    from gemini_web_core.cookie_browser_discovery import discover_browser_cookies
+    from gemini_web_core.cookie_types import BrowserCookieDiscovery
+
+    monkeypatch.setitem(sys.modules, "browser_cookie3", types.SimpleNamespace())
+
+    def legacy_reader(browser, timeout_seconds, reasons):
+        if browser == "chrome":
+            return [("Default", {"__Secure-1PSID": "psid-legacy"})]
+        return []
+
+    res = discover_browser_cookies(
+        "chrome",
+        cookie_names={"__Secure-1PSID"},
+        read_candidates_fn=legacy_reader,
+        validate_candidates_fn=lambda sources: BrowserCookieDiscovery(cookies=sources[0][1], source=sources[0][0]),
+    )
+    assert res.reason is None
+    assert res.cookies == {"__Secure-1PSID": "psid-legacy"}

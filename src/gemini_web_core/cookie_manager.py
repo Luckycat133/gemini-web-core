@@ -328,13 +328,14 @@ class CookieManager:
         reasons: set[str] | None = None,
         *,
         require_psid: bool = True,
+        cookie_names: set[str] | None = None,
     ) -> list[tuple[str, dict[str, str]]]:
         return _discovery_read_browser_candidates(
             browser,
             timeout_seconds,
             reasons,
             require_psid=require_psid,
-            cookie_names=CookieManager._google_cookie_names(),
+            cookie_names=cookie_names if cookie_names is not None else CookieManager._google_cookie_names(),
             candidates_fn=CookieManager._browser_cookie_candidates,
             read_jar_fn=CookieManager._read_cookie_jar,
         )

@@ -47,3 +47,35 @@ def test_chrome_selected_profile_directory_reads_local_state(tmp_path: Path):
         read_file_fn=discovery.read_regular_file_bounded,
     )
     assert selected == "Profile 2"
+
+
+def test_discover_browser_cookies_forwards_cookie_names_to_read_candidates(monkeypatch):
+    import sys
+
+    seen: list[set[str] | None] = []
+
+    def fake_read_candidates(
+        browser,
+        timeout_seconds,
+        reasons=None,
+        *,
+        require_psid=True,
+        cookie_names=None,
+        candidates_fn=None,
+        read_jar_fn=None,
+    ):
+        seen.append(cookie_names)
+        return [("Default", {"__Secure-1PSID": "psid-1", "__Secure-1PSIDTS": "ts-1"})]
+
+    monkeypatch.setitem(sys.modules, "browser_cookie3", SimpleNamespace())
+    monkeypatch.setattr(cookie_manager, "_discovery_read_browser_candidates", fake_read_candidates)
+    monkeypatch.setattr(
+        cookie_manager.CookieManager,
+        "_validate_browser_candidates",
+        staticmethod(lambda sources: discovery.BrowserCookieDiscovery(cookies=sources[0][1], source=sources[0][0])),
+    )
+
+    result = cookie_manager.CookieManager.discover_browser_cookies(browser="chrome", profile="Default")
+    assert result.cookies == {"__Secure-1PSID": "psid-1", "__Secure-1PSIDTS": "ts-1"}
+    assert result.source == "browser_chrome:Default"
+    assert seen and "__Secure-1PSID" in (seen[0] or set())

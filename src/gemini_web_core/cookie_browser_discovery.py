@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import inspect
 import json
 import logging
 import os
@@ -417,16 +418,31 @@ def discover_browser_cookies(
             name for name in _SUPPORTED_BROWSERS if name != browser and (name != "safari" or sys.platform == "darwin")
         ]
         attempt_browsers = [browser, *fallback_browsers]
+    accepts_cookie_names = False
+    try:
+        params = inspect.signature(read_candidates_fn).parameters.values()
+        accepts_cookie_names = any(
+            p.name == "cookie_names" or p.kind is inspect.Parameter.VAR_KEYWORD for p in params
+        )
+    except (TypeError, ValueError):
+        accepts_cookie_names = True
     reasons: set[str] = set()
     for attempt_browser in attempt_browsers:
         browser_reasons: set[str] = set()
         try:
-            candidates = read_candidates_fn(
-                attempt_browser,
-                timeout_seconds,
-                browser_reasons,
-                cookie_names=cookie_names,
-            )
+            if accepts_cookie_names:
+                candidates = read_candidates_fn(
+                    attempt_browser,
+                    timeout_seconds,
+                    browser_reasons,
+                    cookie_names=cookie_names,
+                )
+            else:
+                candidates = read_candidates_fn(
+                    attempt_browser,
+                    timeout_seconds,
+                    browser_reasons,
+                )
         except _BrowserCookieAccessTimeout:
             reasons.add("BROWSER_COOKIE_ACCESS_TIMEOUT")
             break
