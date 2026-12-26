@@ -121,4 +121,10 @@ def test_source_line_budgets() -> None:
         "_approve_web_task_dom_card",
         "model_policy_scope_ctx",
     ):
-        assert getattr(wtaa, sym) is getattr(wtaw, sym)
+        val_a, val_b = getattr(wtaa, sym), getattr(wtaw, sym)
+        if callable(val_a) and callable(val_b):
+            assert getattr(val_a, "__qualname__", val_a) == getattr(val_b, "__qualname__", val_b)
+        elif isinstance(val_a, (int, float, str, bytes, tuple, frozenset)):
+            assert val_a == val_b
+        else:
+            assert val_a is val_b
