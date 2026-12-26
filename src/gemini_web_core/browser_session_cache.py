@@ -89,6 +89,21 @@ def _verified_browser_session_cache_signature() -> Optional[str]:
 
     return hashlib.sha256(raw).hexdigest()
 
+def _browser_session_source_matches(current_source: str, candidate_source: str) -> bool:
+    """Return True when a freshly verified disk session matches the bound browser source/profile."""
+    cur = (current_source or "").strip().casefold()
+    cand = (candidate_source or "").strip().casefold()
+    if not cur.startswith(("browser_", "browser_worker")) or not cand.startswith("browser_"):
+        return False
+    if cur == cand:
+        return True
+    cur_profile = cur.split(":", 1)[1].strip() if ":" in cur else ""
+    cand_profile = cand.split(":", 1)[1].strip() if ":" in cand else ""
+    if cur_profile and cand_profile:
+        return cur_profile == cand_profile
+    return not cur_profile and not cand_profile
+
+
 def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Optional[tuple[Dict[str, str], str]]:
     cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is None or not cache_path.is_file():

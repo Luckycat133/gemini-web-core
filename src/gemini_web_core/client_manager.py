@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 from .sdk_auth_logging import suppress_sdk_auth_logs
 
 from .browser_session_cache import (
+    _browser_session_source_matches,
     _load_verified_browser_session_cache,
     _proactive_browser_refresh_seconds,
     _save_verified_browser_session_cache,
@@ -500,12 +501,27 @@ class ClientManager:
                             ):
                                 disk_cached = _load_verified_browser_session_cache(allow_stale=True)
                                 bound_psid = os.environ.get("GEMINI_PSID", "")
-                                if (
-                                    disk_cached is not None
-                                    and bound_psid
-                                    and disk_cached[0].get("__Secure-1PSID") == bound_psid
-                                    and disk_cached[0].get("__Secure-1PSIDTS", "") != os.environ.get("GEMINI_PSIDTS", "")
-                                ):
+                                should_reload_disk = False
+                                if disk_cached is not None and bound_psid:
+                                    disk_psid = disk_cached[0].get("__Secure-1PSID", "")
+                                    if (
+                                        disk_psid == bound_psid
+                                        and disk_cached[0].get("__Secure-1PSIDTS", "") != os.environ.get("GEMINI_PSIDTS", "")
+                                    ):
+                                        should_reload_disk = True
+                                    elif disk_psid and disk_psid != bound_psid:
+                                        fresh_disk = _load_verified_browser_session_cache(allow_stale=False)
+                                        try:
+                                            bound_source = str(getattr(get_cookie_manager().get_cookie(), "source", "") or "")
+                                        except Exception:
+                                            bound_source = ""
+                                        if (
+                                            fresh_disk is not None
+                                            and fresh_disk[0].get("__Secure-1PSID") == disk_psid
+                                            and _browser_session_source_matches(bound_source, fresh_disk[1])
+                                        ):
+                                            should_reload_disk = True
+                                if should_reload_disk:
                                     retried_browser_reload = True
                                     self._initialized = False
                                     need_auth_restore = True
@@ -758,8 +774,11 @@ class ClientManager:
         cookies: Dict[str, str] = {}
         resolved_source = "browser_chrome"
         from_disk_cache = False
+        rotated_from_disk_cache = False
+        target_psid = old_psid
         disk_sig = _verified_browser_session_cache_signature()
         published_payload: tuple[Dict[str, str], str] | None = None
+        current_cookie_source = str(getattr(manager.get_cookie(), "source", "") or "")
 
         def generation_current() -> bool:
             with self._lock:
@@ -767,7 +786,7 @@ class ClientManager:
                            and os.environ.get("GEMINI_PSID", "") == old_psid)
             cached = _load_verified_browser_session_cache(allow_stale=True)
             cached_psid = cached[0].get("__Secure-1PSID", "") if cached else ""
-            return (current and (not cached_psid or cached_psid == old_psid)
+            return (current and (not cached_psid or cached_psid == target_psid)
                     and (published_payload is None or cached == published_payload)
                     and _verified_browser_session_cache_signature() == disk_sig)
 
@@ -789,6 +808,29 @@ class ClientManager:
                 resolved_source = disk_source
                 from_disk_cache = True
                 logger.info("Reloading fresher verified browser session cache from disk source=%s", resolved_source)
+            elif (
+                disk_psid
+                and disk_psid != old_psid
+                and disk_sig is not None
+                and disk_sig != self._rejected_stale_cache_sig
+                and disk_sig != self._loaded_cache_sig
+                and _browser_session_source_matches(current_cookie_source, disk_source)
+            ):
+                fresh_disk = _load_verified_browser_session_cache(allow_stale=False)
+                if (
+                    fresh_disk is not None
+                    and fresh_disk[0].get("__Secure-1PSID") == disk_psid
+                    and _browser_session_source_matches(current_cookie_source, fresh_disk[1])
+                ):
+                    cookies = fresh_disk[0]
+                    resolved_source = fresh_disk[1]
+                    from_disk_cache = True
+                    rotated_from_disk_cache = True
+                    target_psid = disk_psid
+                    logger.info(
+                        "Reloading rotated verified browser session cache from disk source=%s",
+                        resolved_source,
+                    )
         if not from_disk_cache:
             from .services.browser_cookie_refresh import refresh_browser_cookies_on_demand
             cookie_source = str(getattr(manager.get_cookie(), "source", "") or "")
@@ -818,7 +860,7 @@ class ClientManager:
             cookies = discovery.cookies
             resolved_source = discovery.source or "browser_chrome"
         psid = cookies.get("__Secure-1PSID")
-        if psid != old_psid or os.environ.get("GEMINI_PSID", "") != old_psid:
+        if psid != target_psid or os.environ.get("GEMINI_PSID", "") != old_psid:
             self.browser_auth_reason = (
                 "BROWSER_COOKIE_ACCOUNT_MISMATCH" if from_disk_cache else (discovery.reason or "BROWSER_COOKIE_ACCOUNT_MISMATCH")
             )
@@ -891,6 +933,8 @@ class ClientManager:
                 with suppress(Exception):
                     await asyncio.wait_for(target.close(), timeout=5.0)
             raise ClientInitializationResetError("client reset during initialization")
+        if rotated_from_disk_cache or psid != old_psid:
+            os.environ["GEMINI_PSID"] = psid
         new_psidts = cookies.get("__Secure-1PSIDTS", "")
         if new_psidts:
             os.environ["GEMINI_PSIDTS"] = new_psidts

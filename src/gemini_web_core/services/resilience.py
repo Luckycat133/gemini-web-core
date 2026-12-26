@@ -116,8 +116,13 @@ def _refresh_account_current(manager: Any, bound_psid: str) -> bool:
     ))
 
 
-async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, bound_psid: str) -> bool:
-    """Verify and publish a same-account candidate without invalidating the old session."""
+async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, bound_psid: str) -> str | None:
+    """Verify and publish a browser session candidate without invalidating the old session.
+
+    Returns the verified active ``__Secure-1PSID`` (which may be a rotated PSID when
+    reloaded from a fresh verified same-profile disk cache) or ``None`` on failure.
+    """
+    from ..browser_session_cache import _browser_session_source_matches
     from ..client_manager import (
         _configured_browser_profile,
         _load_verified_browser_session_cache,
@@ -127,13 +132,17 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
 
     generation = getattr(client_manager, "_generation", None)
     previous_signature = _verified_browser_session_cache_signature()
+    current_source = str(getattr(manager.get_cookie(), "source", "") or "")
+    target_psid = bound_psid
+    from_fresh_disk_cache = False
 
     def external_owner_current() -> bool:
         current = _load_verified_browser_session_cache(allow_stale=True)
         cache_psid = current[0].get("__Secure-1PSID", "") if current else ""
         return (
             getattr(client_manager, "_generation", None) == generation
-            and all(not value or value == bound_psid for value in (os.environ.get("GEMINI_PSID", ""), cache_psid))
+            and (not os.environ.get("GEMINI_PSID", "") or os.environ.get("GEMINI_PSID", "") == bound_psid)
+            and (not cache_psid or cache_psid == target_psid)
         )
 
     def owner_current() -> bool:
@@ -141,8 +150,6 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
         current_psid = str(getattr(info, "psid", "") or "")
         return (not current_psid or current_psid == bound_psid) and external_owner_current()
 
-    if not owner_current():
-        return False
     cached = _load_verified_browser_session_cache()
     helper_published = False
     if (
@@ -150,10 +157,20 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
         and previous_signature != getattr(client_manager, "_loaded_cache_sig", None)
     ):
         cached_cookies, cached_source = cached
-        if cached_cookies.get("__Secure-1PSID") != bound_psid:
-            return False
+        cached_psid = cached_cookies.get("__Secure-1PSID", "")
+        if cached_psid == bound_psid:
+            from_fresh_disk_cache = True
+        elif cached_psid and _browser_session_source_matches(current_source, cached_source):
+            target_psid = cached_psid
+            from_fresh_disk_cache = True
+        else:
+            return None
+        if not owner_current():
+            return None
         discovery = await manager._verify_cookie_candidates([(cached_source, cached_cookies)])
     else:
+        if not owner_current():
+            return None
         from .browser_cookie_refresh import refresh_browser_cookies_on_demand
         refreshed = await refresh_browser_cookies_on_demand(bound_psid)
         if refreshed is not None:
@@ -166,8 +183,8 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
                 manager.discover_browser_cookies, expected_psid=bound_psid, **_configured_browser_profile(),
             )
     cookies = discovery.cookies
-    if not cookies or cookies.get("__Secure-1PSID") != bound_psid or not owner_current():
-        return False
+    if not cookies or cookies.get("__Secure-1PSID") != target_psid or not owner_current():
+        return None
     source = discovery.source or "browser_refresh"
 
     def publish_current() -> bool:
@@ -175,30 +192,34 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
         return owner_current() and _verified_browser_session_cache_signature() == previous_signature
 
     if helper_published and not publish_current():
-        return False
+        return None
     if not helper_published and not _save_verified_browser_session_cache(cookies, source, guard=publish_current):
-        return False
+        return None
     published = _load_verified_browser_session_cache()
     if published != (cookies, source) or not owner_current():
-        return False
+        return None
     if not manager.update_cookie(
-        bound_psid, cookies.get("__Secure-1PSIDTS", ""), source=source, extra_cookies=cookies,
+        target_psid, cookies.get("__Secure-1PSIDTS", ""), source=source, extra_cookies=cookies,
         notify=False, expected_psid=bound_psid, guard=external_owner_current,
-    ) or not owner_current():
-        return False
-    os.environ["GEMINI_PSID"] = bound_psid
+    ):
+        return None
+    if not from_fresh_disk_cache and not owner_current():
+        return None
+    os.environ["GEMINI_PSID"] = target_psid
     if cookies.get("__Secure-1PSIDTS"):
         os.environ["GEMINI_PSIDTS"] = cookies["__Secure-1PSIDTS"]
     else:
         os.environ.pop("GEMINI_PSIDTS", None)
-    return True
+    return target_psid
 
 
 async def try_auto_refresh_auth(error: BaseException) -> bool:
     """Refresh verified same-account credentials before retiring only the transport."""
+    from ..browser_session_cache import _browser_session_source_matches
     from ..client_manager import (
         COOKIE_MANAGER_AVAILABLE,
         ClientAuthenticationRequired,
+        _load_verified_browser_session_cache,
         _verified_browser_session_cache_signature,
         browser_cookie_auto_load_enabled,
         get_cookie_manager,
@@ -235,7 +256,13 @@ async def try_auto_refresh_auth(error: BaseException) -> bool:
 
         waited = state.lock.locked()
         async with state.lock:
-            if not _refresh_account_current(manager, bound_psid):
+            cached_for_lock = _load_verified_browser_session_cache()
+            fresh_rotated_disk = (
+                cached_for_lock is not None
+                and cached_for_lock[0].get("__Secure-1PSID", "") not in ("", bound_psid)
+                and _browser_session_source_matches(source, cached_for_lock[1])
+            )
+            if not fresh_rotated_disk and not _refresh_account_current(manager, bound_psid):
                 return False
             inputs = refresh_inputs()
             if (waited and state.recovered and state.completed_inputs == inputs
@@ -247,13 +274,14 @@ async def try_auto_refresh_auth(error: BaseException) -> bool:
                 check_retry()
             recovered = False
             try:
-                if await _refresh_verified_browser_cookies(manager, _client_manager, bound_psid):
+                active_psid = await _refresh_verified_browser_cookies(manager, _client_manager, bound_psid)
+                if active_psid:
                     # reset_client_async clears active sessions and may delete their
                     # remote chats. Authentication recovery owns only this client.
                     await _client_manager.reset_async()
-                    if _refresh_account_current(manager, bound_psid):
+                    if _refresh_account_current(manager, active_psid):
                         await initialize_client()
-                        recovered = _refresh_account_current(manager, bound_psid)
+                        recovered = _refresh_account_current(manager, active_psid)
             finally:
                 state.inputs = inputs
                 state.completed_inputs = refresh_inputs() if recovered else None
