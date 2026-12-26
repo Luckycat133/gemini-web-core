@@ -170,6 +170,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
             # Scoped mutations and media observers own retries. During init,
             # the SDK could close and reenter init while holding the same lock.
             kwargs["current_retry"] = 0
+        kwargs.setdefault("close_on_error", False)
         if readback is not None:
             kwargs["close_on_error"] = False
         try:

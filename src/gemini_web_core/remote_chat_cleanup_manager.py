@@ -71,6 +71,7 @@ class RemoteChatCleanupManager:
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._scheduled_timers: dict[tuple[str | None, str], tuple[int, asyncio.Task[Any]]] = {}
         self._timer_generation = 0
+        self._recent_rate_limit_keys: dict[tuple[str, str], float] = {}
         self._lock = threading.Lock()
         self._default_retention = default_retention_seconds
         self._client_provider = client_provider
@@ -622,6 +623,8 @@ class RemoteChatCleanupManager:
                     return
 
         renew_task = asyncio.create_task(renew())
+        with self._lock:
+            self._recent_rate_limit_keys.pop((account, cid), None)
         try:
             if client is None:
                 if client_initializer is not None:
@@ -724,6 +727,11 @@ class RemoteChatCleanupManager:
             self._store.finish(account, cid, token, verified=False, diagnostic_id=None)
             raise
         except Exception as error:  # noqa: BLE001 - persist arbitrary upstream failure evidence
+            if self._is_rate_limit_error(error):
+                with self._lock:
+                    if len(self._recent_rate_limit_keys) >= 128:
+                        self._recent_rate_limit_keys.clear()
+                    self._recent_rate_limit_keys[(account, cid)] = time.monotonic()
             failure = self._record_failure(
                 cid,
                 attempts=attempts,
@@ -895,9 +903,19 @@ class RemoteChatCleanupManager:
 
         if client is None:
             if client_initializer is not None:
-                client = client_initializer()
-                if inspect.isawaitable(client):
-                    client = await client
+                try:
+                    client = client_initializer()
+                    if inspect.isawaitable(client):
+                        client = await client
+                except Exception as error:
+                    if self._is_rate_limit_error(error):
+                        logger.warning(
+                            "Deferring due remote chat cleanup during rate-limit cooldown due=%d error_type=%s",
+                            len(due_cids),
+                            type(error).__name__,
+                        )
+                        return ()
+                    raise
             elif self._client_provider is not None:
                 client = self._client_provider()
 
@@ -905,8 +923,29 @@ class RemoteChatCleanupManager:
         for cid in due_cids:
             if not account_matches(self._account_key_provider(), account):
                 break
-            results.append(await self.delete_chat_result(cid, client=client, _expected_account=account))
+            observation = await self.delete_chat_result(cid, client=client, _expected_account=account)
+            results.append(observation)
+            if observation.state is CleanupState.FAILED and self._observation_is_rate_limited(account, cid):
+                break
         return tuple(results)
+
+    @staticmethod
+    def _is_rate_limit_error(error: BaseException) -> bool:
+        from .client_manager import ClientRateLimited
+        from .domain.results import classify_exception
+
+        if isinstance(error, ClientRateLimited):
+            return True
+        if type(error).__name__ == "TemporarilyBlockedError":
+            return True
+        return classify_exception(error).error_code == "RATE_LIMITED"
+
+    def _observation_is_rate_limited(self, account: str, cid: str) -> bool:
+        with self._lock:
+            if (account, cid) in self._recent_rate_limit_keys:
+                self._recent_rate_limit_keys.pop((account, cid), None)
+                return True
+        return False
 
     def list_pending_cleanup(self) -> dict[str, CleanupTask]:
         """返回待自动删除的远端 chat。"""

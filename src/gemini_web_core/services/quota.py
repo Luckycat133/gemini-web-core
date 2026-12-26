@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+import inspect
 import logging
 from typing import Any
 
@@ -172,6 +173,14 @@ def _usage_info_from_cached(client: Any) -> dict[str, Any] | None:
     }
 
 
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
 async def fetch_quota_summary(client: Any) -> DomainResult[dict[str, Any]]:
     """Fetch 5-hour and weekly Gemini Web compute quotas directly from GET_USAGE_INFO."""
     try:
@@ -179,9 +188,12 @@ async def fetch_quota_summary(client: Any) -> DomainResult[dict[str, Any]]:
         parse_results = getattr(client, "_parse_rpc_results", None)
         parsed: dict[str, Any] | None = None
         if callable(batch_execute) and callable(parse_results):
+            batch_kwargs: dict[str, Any] = {"source_path": "/usage"}
+            if _accepts_kwarg(batch_execute, "close_on_error"):
+                batch_kwargs["close_on_error"] = False
             response = await batch_execute(
                 [RPCData(rpcid=GRPC.GET_USAGE_INFO, payload="[]")],
-                source_path="/usage",
+                **batch_kwargs,
             )
             bodies = list(parse_results(response.text, GRPC.GET_USAGE_INFO))
             parsed = parse_usage_info_bodies(bodies)
@@ -245,12 +257,16 @@ def format_quota_markdown(payload: Mapping[str, Any], *, compact: bool = False) 
 async def fetch_initialized_quota_summary(
     client_provider: Callable[[], Any],
     client_initializer: Callable[[], Any],
+    *,
+    wait_on_cooldown: bool = True,
 ) -> DomainResult[dict[str, Any]]:
     try:
         try:
             try:
                 await client_initializer()
             except ClientRateLimited as error:
+                if not wait_on_cooldown:
+                    raise
                 delay = error.retry_after_seconds
                 if error.quota_window != "browser_probe_cooldown" or type(delay) is not int or not 1 <= delay <= 30:
                     raise

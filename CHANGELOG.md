@@ -1,14 +1,17 @@
 # Changelog
 
-## [Unreleased]
+## 0.1.28 (2026-12-26)
 
-- Fix `CookieManager.list_browser_cookie_profiles()` recursion fallback and guard `CleanupStore._initialized_paths` with a thread lock and `OrderedDict` LRU eviction (`d65c4e7`, `0805a4e`, `1339a58`, `3d8abb3`, `6c5c1c9`, `d8c85af`).
-- Align CI `mypy` target list with `AGENTS.md`, align `README.zh-CN.md` `macos_ax` module placement, and add `.coverage`/`coverage.xml`/`.DS_Store` to `.gitignore`.
-- Add generation-token isolation for delayed cleanup timers, lease-renewal mismatch/decline logging, and `(st_dev, st_ino)` cache validation for `CleanupStore._connect()`.
-- Sync CI `mypy` target list with `AGENTS.md` (`operation_store.py`, `rpc_parsers_chat.py`, `web_task_approvals.py`) and harden `_mac_app_ax_lock()` stale loop pruning.
-- Harden browser cookie refresh rollback, proxy probe cache concurrency/eviction, and `README.md` / `README.zh-CN.md` / `CHANGELOG.md` / CI parity.
-- Harden `browser_session_cache.py` (`0o700` dirs, symlink rejection, `0o600` temp files via `os.fchmod`) and `web_task_approval_actions.py` / `web_task_approvals.py` locking, dynamic hook lookups, and telemetry synchronization (`8a8f590`, `68c5e06`, `b6050a3`, `b7db772`, `cdbd75a`, `fe02ad6`, `87176e6`, `f6abb25`).
-- Add `'refactor/*'` to CI push branches.
+- **Prevent Background RPCs from Closing the Shared Client (`thinking_client.py`, `services/quota.py`):**
+  - Default `close_on_error=False` in `ThinkingLevelGeminiClient._batch_execute()` and pass `close_on_error=False` in `fetch_quota_summary()` (when supported) so transient non-200 errors on background `delete_chat` or `check_quota` RPCs never close the live shared `GeminiClient` (`_running=False`) or trigger full HTML `client.init()` re-initialization storms.
+- **Exponential Rate-Limit Backoff (`client_manager.py`):**
+  - Replace the flat 30s browser-probe rate-limit cooldown with an exponential backoff ladder (`30s -> 60s -> 120s -> 240s -> 300s` + jitter outside tests), expose `ClientManager.rate_limit_cooldown_remaining()`, preserve streak across `reset()`, and clear streak only on successful client initialization.
+- **Cooldown-Aware Quota & Cleanup Guards (`services/quota.py`, `remote_chat_cleanup_manager.py`):**
+  - Add `wait_on_cooldown: bool = True` to `fetch_initialized_quota_summary()` so non-interactive gateway polling can opt out of sleeping and immediately re-probing `client.init()`.
+  - Stop `RemoteChatCleanupManager.cleanup_due_chat_results()` immediately on rate-limit / `TemporarilyBlockedError` responses instead of hammering Google with remaining queued deletions.
+- **Hardening & Refactoring (PR #2):**
+  - Fix `CookieManager.list_browser_cookie_profiles()` recursion fallback and guard `CleanupStore._initialized_paths` with a thread lock and `OrderedDict` LRU eviction.
+  - Add generation-token isolation for delayed cleanup timers, lease-renewal mismatch/decline logging, `(st_dev, st_ino)` cache validation, and hardened `browser_session_cache.py` / `web_task_approval_actions.py` locking & helper extraction.
 
 ## 0.1.27 (2026-12-21)
 

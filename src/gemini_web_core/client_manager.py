@@ -185,6 +185,7 @@ class ClientManager:
         self._browser_auth_lock = threading.Lock()
         self._browser_retry_at = 0.0
         self._rate_limit_reset_timestamp = 0.0
+        self._rate_limit_streak: int = 0
         self.browser_auth_reason: str | None = None
         self._loaded_cache_sig: str | None = None
         self._loaded_cache_stat: tuple[int, int] | None = None
@@ -250,9 +251,27 @@ class ClientManager:
 
     def _remember_rate_limit(self) -> None:
         self.browser_auth_reason = "BROWSER_COOKIE_RATE_LIMITED"
+        self._rate_limit_streak += 1
+        base_delay = min(30.0 * (2 ** min(self._rate_limit_streak - 1, 4)), 300.0)
+        jitter = 0.0
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            import random
+            jitter = random.uniform(0.0, 5.0)
+        delay = base_delay + jitter
         # Reuse the existing local browser-probe debounce, not a fabricated Retry-After.
-        self._browser_retry_at = time.monotonic() + 30
-        self._rate_limit_reset_timestamp = time.time() + 30
+        self._browser_retry_at = time.monotonic() + delay
+        self._rate_limit_reset_timestamp = time.time() + delay
+        logger.warning(
+            "Browser cookie rate limit recorded streak=%d delay=%.1fs",  # noqa: G004
+            self._rate_limit_streak,
+            delay,
+        )
+
+    def rate_limit_cooldown_remaining(self) -> float:
+        """Return remaining seconds in the active browser-probe rate-limit cooldown."""
+        if self.browser_auth_reason != "BROWSER_COOKIE_RATE_LIMITED":
+            return 0.0
+        return max(0.0, self._browser_retry_at - time.monotonic())
 
     def _rate_limit_error(self) -> ClientRateLimited:
         remaining = max(1, math.ceil(self._browser_retry_at - time.monotonic()))
@@ -648,6 +667,8 @@ class ClientManager:
                 loop.call_later(60.0, self._start_retirement_task, replaced_old_client, None)
             self.browser_auth_reason = None
             self._browser_retry_at = 0.0
+            self._rate_limit_reset_timestamp = 0.0
+            self._rate_limit_streak = 0
             self._rejected_stale_cache_sig = None
             self._loaded_cache_stat = _verified_browser_session_cache_stat()
             abuse = extract_client_abuse_status(active_client)
