@@ -7,6 +7,16 @@ from functools import lru_cache
 from ..constants import OMNI_VIDEO_API_BACKEND
 
 
+class _UnsetType:
+    """Sentinel type for omitted optional account-key parameters."""
+
+    def __repr__(self) -> str:
+        return "_UNSET"
+
+
+_UNSET = _UnsetType()
+
+
 def current_account_key() -> str | None:
     psid = os.environ.get("GEMINI_PSID", "")
     return hashlib.sha256(psid.encode()).hexdigest() if psid else None
@@ -30,7 +40,9 @@ def account_key_scope(account: str | None) -> tuple[str, ...]:
     if not account:
         return ()
     keys = current_account_keys()
-    return keys if account in keys else (account,)
+    if keys and account in keys:
+        return keys
+    return (account,)
 
 
 def canonical_account_key(bound: str | None) -> str | None:

@@ -11,30 +11,30 @@
 
 ## 安装
 
-`gemini-web-core` 依赖 `gemini-auto-approver>=0.1.1,<0.2`，请配合同源或匹配的 `.whl` 包安装：
+`gemini-web-core` 依赖 `gemini-auto-approver>=0.1.2,<0.2`，可从包索引或本地 `.whl` 安装，也可在开发时显式指定本地源码路径：
 
 ```bash
-uv pip install -e ../gemini-auto-approver -e '.[dev]'
+uv pip install --no-build-isolation -e '.[dev]'
 ```
 
-由于 `gemini-web-core` 与 `gemini-auto-approver` 独立打包，也可以直接使用两个本地 `.whl` 文件安装。
+如需联调本地 `gemini-auto-approver` 副本，请显式传入对应目录或 `.whl`（例如 `uv pip install --no-deps --no-build-isolation /path/to/gemini_auto_approver.whl`）。
 
 ## 核心模块
 
-- `gemini_web_core.cookie_manager` / `client_manager` / `client_wrapper` — Cookie 认证、刷新与客户端生命周期
-- `gemini_web_core.thinking_client` — Thinking / Learning 模式与 Web RPC 传输
-- `gemini_web_core.infrastructure.rpc_contracts` / `rpc_parsers` / `webchannel` / `rfb` — 逆向协议编解码
-- `gemini_web_core.services.process_session_transport` / `quota` / `resilience` / `streams` / `web_task_approvals` — 共享运行时服务
-- `gemini_web_core.remote_chat_cleanup_manager` / `infrastructure.operation_store` — SQLite 操作账本与自有对话清理
+- `gemini_web_core.cookie_manager` / `cookie_browser_discovery` / `cookie_types` / `browser_session_cache` / `client_manager` / `client_manager_health` / `client_wrapper` / `constants` / `session_manager` / `utils` — Cookie 认证、发现、会话缓存、刷新与客户端生命周期
+- `gemini_web_core.thinking_client` / `thinking_client_options` / `thinking_request_options` — Thinking / Learning 模式、请求选项注入与 Web RPC 传输
+- `gemini_web_core.infrastructure.rpc_contracts` / `rpc_contracts_account` / `rpc_contracts_account_codec` / `rpc_contracts_chat` / `rpc_parsers` / `rpc_parsers_account` / `rpc_parsers_chat` / `rpc_parsers_chat_chunks` / `rpc_parsers_chat_stream` / `media_companions` / `account_identity` / `macos_ax` / `managed_skills` / `model_policy_store` / `notebook_admin` / `webchannel` / `rfb` / `secure_fs` / `task_approval_browser` / `task_confirmation` / `task_files` / `task_progress` / `task_schedule_store` / `task_setup` 与 `gemini_web_core.sdk_auth_logging` — 逆向协议编解码、安全文件辅助与账号/策略/Task 存储
+- `gemini_web_core.services.process_session_transport` / `process_session_dispatch` / `process_session_framing` / `process_session_protocol` / `process_session_wire` / `browser_cookie_refresh` / `cleanup_scope` / `client_timeouts` / `deadlines` / `history` / `lifecycle` / `model_policy` / `quota` / `resilience` / `streams` / `web_context_transport` / `web_task_approvals` / `web_task_approval_actions` / `web_task_approval_cards` — 共享运行时服务
+- `gemini_web_core.remote_chat_cleanup_manager` / `infrastructure.operation_store` / `operation_schema` / `operation_store_migrations` / `operation_store_queries` / `infrastructure.cleanup_store` / `domain.results` / `domain.artifacts` / `domain.conversations` / `domain.managed_skills` / `domain.operations` / `domain.task_files` / `domain.task_progress` / `domain.web_tasks` — SQLite 账本、领域模型与自有对话清理
 
 ## Task 自动批准行为
 
 Core 复用 `gemini-auto-approver` 处理 `Gemini.app` 按钮识别、对话匹配与原生 macOS Accessibility（`AX`）操作，同时保留 Core Web 协议与单调度器。同一时间请仅运行一个批准监听实例，切勿并行启动多个 watcher。
 
-- 活跃 Task 默认按约 2 秒间隔串行轮询（单次扫描间隔至少 1 秒）；可通过 `GEMINI_TASK_APPROVAL_POLL_SECONDS` 拉长间隔。
-- 发送 Web 批准后会复核是否产生新回合或恢复执行（最多复查两次且不重复点击）；本地 Mac 卡片严格走原生 `Gemini.app` 路径，不回退到 Web Task 回复。
-- 设置 `GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true` 可在已验证的权限卡片上优先选择「在此对话中允许」，无匹配项时回退到单次允许，绝不将「始终允许」视为对话级授权。
-- 连续三次 Task 元数据拉取失败时，watcher 会用同一账号建立独立连接，不中断网关主客户端，并在账号切换或停止时释放。
+- 活跃 Task 默认目标为 2 秒突发轮询间隔与 3 秒基础间隔（`GEMINI_TASK_APPROVAL_POLL_SECONDS`，单次扫描间隔至少 2 秒，含扫描耗时）；扫描串行执行且间隔至少 2 秒。可通过 `GEMINI_TASK_APPROVAL_POLL_SECONDS` 指定更长停顿；空闲扫描与限流退避保留原有延迟。
+- 发送 Web 批准后会复核是否产生新回合或恢复执行（最多复查两次且不重复发送批准）；`approved` 列表排除未验证的 Web 操作与已排队的 Mac 检查。本地 Mac 卡片会被拦截并严格留在原生 `Gemini.app` 路径，绝不回退到 Web Task 回复，并在定时 Task 中请求窗口标题以核对当前对话。
+- 设置 `GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true` 可在具备独立单次与拒绝控件的已验证权限卡片上优先选择「在此对话中允许」，使同类操作在该对话内继续；默认关闭，无匹配对话授权时使用单次选项，且绝不将「始终允许」视为对话级授权。Mac 授权还要求对话匹配及 `Gemini.app` 中的本地操作组。
+- 连续三次 Task 元数据拉取失败时，watcher 会用同一账号建立独立连接；网关主客户端保持运行，并在账号切换或 watcher 停止时丢弃该私有连接。
 
 ## 路线图、贡献与安全
 

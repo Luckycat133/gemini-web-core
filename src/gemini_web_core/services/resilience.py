@@ -95,10 +95,13 @@ def _auth_refresh_state(manager: Any) -> _AuthRefreshState | None:
     loop = asyncio.get_running_loop()
     with _AUTH_REFRESH_STATE_LOCK:
         state = _AUTH_REFRESH_STATE
+        if state is not None and (state.loop.is_closed() or (state.manager is None and not state.lock.locked())):
+            state = None
+            _AUTH_REFRESH_STATE = None
         if state is None or state.manager is not manager or state.loop is not loop:
             # Never start a second refresh against the process-wide credentials
             # while another event loop still owns a refresh transaction.
-            if state is not None and state.lock.locked():
+            if state is not None and state.lock.locked() and not state.loop.is_closed():
                 return None
             state = _AuthRefreshState(manager=manager, loop=loop, lock=asyncio.Lock())
             _AUTH_REFRESH_STATE = state
@@ -110,10 +113,14 @@ def _refresh_account_current(manager: Any, bound_psid: str) -> bool:
 
     info = manager.get_cookie()
     cached = _load_verified_browser_session_cache(allow_stale=True)
-    return all(not value or value == bound_psid for value in (
-        os.environ.get("GEMINI_PSID", ""), str(getattr(info, "psid", "") or ""),
-        cached[0].get("__Secure-1PSID", "") if cached else "",
-    ))
+    return all(
+        not value or value == bound_psid
+        for value in (
+            os.environ.get("GEMINI_PSID", ""),
+            str(getattr(info, "psid", "") or ""),
+            cached[0].get("__Secure-1PSID", "") if cached else "",
+        )
+    )
 
 
 async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, bound_psid: str) -> bool:
@@ -131,9 +138,8 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
     def external_owner_current() -> bool:
         current = _load_verified_browser_session_cache(allow_stale=True)
         cache_psid = current[0].get("__Secure-1PSID", "") if current else ""
-        return (
-            getattr(client_manager, "_generation", None) == generation
-            and all(not value or value == bound_psid for value in (os.environ.get("GEMINI_PSID", ""), cache_psid))
+        return getattr(client_manager, "_generation", None) == generation and all(
+            not value or value == bound_psid for value in (os.environ.get("GEMINI_PSID", ""), cache_psid)
         )
 
     def owner_current() -> bool:
@@ -146,7 +152,8 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
     cached = _load_verified_browser_session_cache()
     helper_published = False
     if (
-        cached is not None and previous_signature is not None
+        cached is not None
+        and previous_signature is not None
         and previous_signature != getattr(client_manager, "_loaded_cache_sig", None)
     ):
         cached_cookies, cached_source = cached
@@ -155,15 +162,19 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
         discovery = await manager._verify_cookie_candidates([(cached_source, cached_cookies)])
     else:
         from .browser_cookie_refresh import refresh_browser_cookies_on_demand
+
         refreshed = await refresh_browser_cookies_on_demand(bound_psid)
         if refreshed is not None:
             from ..cookie_manager import BrowserCookieDiscovery
+
             discovery = BrowserCookieDiscovery(cookies=refreshed.cookies, source=refreshed.source)
             previous_signature = refreshed.signature
             helper_published = True
         else:
             discovery = await asyncio.to_thread(
-                manager.discover_browser_cookies, expected_psid=bound_psid, **_configured_browser_profile(),
+                manager.discover_browser_cookies,
+                expected_psid=bound_psid,
+                **_configured_browser_profile(),
             )
     cookies = discovery.cookies
     if not cookies or cookies.get("__Secure-1PSID") != bound_psid or not owner_current():
@@ -181,16 +192,39 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
     published = _load_verified_browser_session_cache()
     if published != (cookies, source) or not owner_current():
         return False
-    if not manager.update_cookie(
-        bound_psid, cookies.get("__Secure-1PSIDTS", ""), source=source, extra_cookies=cookies,
-        notify=False, expected_psid=bound_psid, guard=external_owner_current,
-    ) or not owner_current():
+    if (
+        not manager.update_cookie(
+            bound_psid,
+            cookies.get("__Secure-1PSIDTS", ""),
+            source=source,
+            extra_cookies=cookies,
+            notify=False,
+            expected_psid=bound_psid,
+            guard=external_owner_current,
+        )
+        or not owner_current()
+    ):
         return False
+    previous_psid = os.environ.get("GEMINI_PSID")
+    previous_psid_present = "GEMINI_PSID" in os.environ
+    previous_psidts = os.environ.get("GEMINI_PSIDTS")
+    previous_psidts_present = "GEMINI_PSIDTS" in os.environ
     os.environ["GEMINI_PSID"] = bound_psid
     if cookies.get("__Secure-1PSIDTS"):
         os.environ["GEMINI_PSIDTS"] = cookies["__Secure-1PSIDTS"]
     else:
         os.environ.pop("GEMINI_PSIDTS", None)
+    if not owner_current():
+        # Restore both GEMINI_PSID and GEMINI_PSIDTS together before returning.
+        if not previous_psid_present or previous_psid is None:
+            os.environ.pop("GEMINI_PSID", None)
+        else:
+            os.environ["GEMINI_PSID"] = previous_psid
+        if not previous_psidts_present or previous_psidts is None:
+            os.environ.pop("GEMINI_PSIDTS", None)
+        else:
+            os.environ["GEMINI_PSIDTS"] = previous_psidts
+        return False
     return True
 
 
@@ -210,7 +244,8 @@ async def try_auto_refresh_auth(error: BaseException) -> bool:
         return False
     classified = classify_exception(error)
     if classified.error is None or classified.error.code not in {
-        DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED,
+        DomainErrorCode.AUTH_EXPIRED,
+        DomainErrorCode.AUTH_REQUIRED,
     }:
         return False
     check_retry = getattr(_client_manager, "_check_auth_retry", None)
@@ -226,11 +261,13 @@ async def try_auto_refresh_auth(error: BaseException) -> bool:
         state = _auth_refresh_state(_client_manager)
         if state is None:
             return False
+
         def refresh_inputs() -> tuple[str, str | None, int | None]:
             generation = getattr(_client_manager, "_generation", None)
             return (
                 hashlib.sha256(json.dumps([bound_psid, os.environ.get("GEMINI_PSIDTS", "")]).encode()).hexdigest(),
-                _verified_browser_session_cache_signature(), generation if isinstance(generation, int) else None,
+                _verified_browser_session_cache_signature(),
+                generation if isinstance(generation, int) else None,
             )
 
         waited = state.lock.locked()
@@ -238,8 +275,7 @@ async def try_auto_refresh_auth(error: BaseException) -> bool:
             if not _refresh_account_current(manager, bound_psid):
                 return False
             inputs = refresh_inputs()
-            if (waited and state.recovered and state.completed_inputs == inputs
-                    and time.monotonic() < state.retry_at):
+            if waited and state.recovered and state.completed_inputs == inputs and time.monotonic() < state.retry_at:
                 return True
             if state.inputs == inputs and time.monotonic() < state.retry_at:
                 return state.recovered
@@ -341,7 +377,6 @@ def parse_retry_after_seconds(raw: object, *, now: float) -> int | None:
                 retry_at = retry_at.replace(tzinfo=timezone.utc)
             seconds = math.ceil(retry_at.timestamp() - now)
         if seconds > 0:
-            _format_local_iso(now + seconds)
             return seconds
     except (ValueError, TypeError, OverflowError, OSError):
         pass
@@ -394,6 +429,7 @@ def resolve_rate_limit_reset(
     if client is None:
         try:
             from ..client_wrapper import get_gemini_client
+
             client = get_gemini_client()
         except Exception:
             pass
@@ -413,8 +449,13 @@ def resolve_rate_limit_reset(
                 window = cached["quota_window"]
                 current = usage.get(window) if isinstance(usage, Mapping) else None
                 remaining = cached.get("remaining_credits")
-                if (window in {"weekly", "current_5h"} and type(remaining) is int and remaining <= 0
-                        and cached["reset_timestamp"] > now and not isinstance(current, Mapping)):
+                if (
+                    window in {"weekly", "current_5h"}
+                    and type(remaining) is int
+                    and remaining <= 0
+                    and cached["reset_timestamp"] > now
+                    and not isinstance(current, Mapping)
+                ):
                     snapshot = cached
                     source = "stored_quota_snapshot"
         except Exception:
@@ -440,7 +481,8 @@ def format_rate_limit_guidance(
     retry_after = info.get("retry_after_seconds")
     message = (
         "Gemini Web limited this generation request."
-        if generation_limited else "Gemini Web temporarily limited this request."
+        if generation_limited
+        else "Gemini Web temporarily limited this request."
     )
     if source == "browser_probe_cooldown":
         message = "Gemini Web session initialization is in a short local cooldown."

@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -15,6 +16,14 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Dict, Optional
+
+from .infrastructure.secure_fs import (
+    ensure_private_dir as _ensure_private_dir,
+    has_symlink_ancestor as _has_symlink_ancestor,
+    open_regular_nofollow_read as _open_regular_nofollow_read,
+    read_bounded_regular_bytes as _read_bounded_regular_bytes,
+    reject_symlink as _reject_symlink,
+)
 
 logger = logging.getLogger("gemini_web_core.client_manager")
 
@@ -35,8 +44,12 @@ _BOOTSTRAP_COOKIE_KEYS = (
     "__Secure-3PAPISID",
 )
 
+_MAX_CACHE_BYTES = 4 * 1024 * 1024
+
+
 def _default_verified_browser_session_dir() -> Path:
     return Path.home() / ".local" / "state" / "gemini-web-mcp" / "cookies"
+
 
 def _resolve_verified_browser_session_cache_path() -> Optional[Path]:
     cm_mod = sys.modules.get("gemini_web_core.client_manager")
@@ -56,6 +69,7 @@ def _verified_browser_session_cache_path() -> Optional[Path]:
         return None
     return cache_dir / _VERIFIED_BROWSER_SESSION_FILENAME
 
+
 def _proactive_browser_refresh_seconds() -> float:
     """Proactively wake the macOS on-demand cookie helper before ~60m __Secure-1PSIDTS expiry (0 disables)."""
     raw = os.environ.get("GEMINI_BROWSER_PROACTIVE_REFRESH_SECONDS", "").strip()
@@ -67,35 +81,52 @@ def _proactive_browser_refresh_seconds() -> float:
         return 2700.0
     return max(0.0, parsed) if math.isfinite(parsed) else 2700.0
 
+
+def _enforce_dir_mode(path: Path, mode: int = 0o700) -> bool:
+    return _ensure_private_dir(path, mode=mode)
+
+
+def _read_regular_file_bounded(path: Path, *, max_bytes: int = _MAX_CACHE_BYTES) -> Optional[bytes]:
+    return _read_bounded_regular_bytes(path, max_bytes=max_bytes)
+
+
 def _verified_browser_session_cache_stat() -> Optional[tuple[int, int]]:
     cache_path = _resolve_verified_browser_session_cache_path()
-    if cache_path is None:
+    if cache_path is None or _reject_symlink(cache_path) or _has_symlink_ancestor(cache_path.parent):
+        return None
+    fd = _open_regular_nofollow_read(cache_path)
+    if fd is None:
         return None
     try:
-        st = cache_path.stat()
+        st = os.fstat(fd)
+        return (st.st_mtime_ns, st.st_size)
     except OSError:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    finally:
+        with suppress(OSError):
+            os.close(fd)
+
 
 def _verified_browser_session_cache_signature() -> Optional[str]:
     cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is None:
         return None
-    try:
-        raw = cache_path.read_bytes()
-    except OSError:
+    raw = _read_regular_file_bounded(cache_path)
+    if raw is None:
         return None
-    import hashlib
-
     return hashlib.sha256(raw).hexdigest()
+
 
 def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Optional[tuple[Dict[str, str], str]]:
     cache_path = _resolve_verified_browser_session_cache_path()
-    if cache_path is None or not cache_path.is_file():
+    if cache_path is None:
+        return None
+    raw = _read_regular_file_bounded(cache_path)
+    if raw is None:
         return None
     try:
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -112,30 +143,39 @@ def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Option
         or not source.strip()
     ):
         return None
-    normalized_cookies = {
-        k: v for k, v in cookies.items()
-        if isinstance(k, str) and isinstance(v, str) and v
-    }
+    normalized_cookies = {k: v for k, v in cookies.items() if isinstance(k, str) and isinstance(v, str) and v}
     if not normalized_cookies.get("__Secure-1PSID"):
         return None
     expected_profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip()
     if expected_profile:
         cached_profile = payload.get("profile")
-        profile_matches = isinstance(cached_profile, str) and cached_profile.strip().casefold() == expected_profile.casefold()
+        profile_matches = (
+            isinstance(cached_profile, str) and cached_profile.strip().casefold() == expected_profile.casefold()
+        )
         source_matches = source.casefold().endswith(f":{expected_profile.casefold()}")
         if not profile_matches and not source_matches:
             return None
     return normalized_cookies, source
 
+
 def _save_verified_browser_session_cache(
-    cookies: Dict[str, str], source: str, *, guard: Callable[[], bool] | None = None,
+    cookies: Dict[str, str],
+    source: str,
+    *,
+    guard: Callable[[], bool] | None = None,
 ) -> bool:
     cache_path = _resolve_verified_browser_session_cache_path()
     if cache_path is None or not source.startswith("browser_") or not cookies.get("__Secure-1PSID"):
         return False
+    if _reject_symlink(cache_path) or _has_symlink_ancestor(cache_path.parent):
+        return False
+    lock_path = cache_path.with_suffix(".lock")
+    if _reject_symlink(lock_path):
+        return False
     temporary_path: Path | None = None
     try:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        if not _ensure_private_dir(cache_path.parent, mode=0o700):
+            return False
         payload = json.dumps(
             {
                 "verified_at": time.time(),
@@ -147,16 +187,31 @@ def _save_verified_browser_session_cache(
         )
         fd, temporary_name = tempfile.mkstemp(prefix=".cli_browser_session.", suffix=".tmp", dir=cache_path.parent)
         temporary_path = Path(temporary_name)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
+        with suppress(OSError):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.fchmod(fd, 0o600)
+        stream = os.fdopen(fd, "w", encoding="utf-8")
+        with stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
         # All cooperative writers serialize the final guard and replacement.
         # Otherwise two processes can both pass a signature guard and then
         # publish their results in the opposite order.
-        lock_fd = os.open(cache_path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        if _reject_symlink(lock_path) or _has_symlink_ancestor(lock_path.parent):
+            return False
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
+            if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+                return False
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            if (
+                _reject_symlink(cache_path)
+                or _has_symlink_ancestor(cache_path.parent)
+                or _reject_symlink(lock_path)
+                or _has_symlink_ancestor(lock_path.parent)
+            ):
+                return False
             if guard is not None and not guard():
                 return False
             os.replace(temporary_path, cache_path)
@@ -171,14 +226,6 @@ def _save_verified_browser_session_cache(
         if temporary_path is not None:
             with suppress(OSError):
                 temporary_path.unlink()
-
-def invalidate_verified_browser_session_cache() -> None:
-    """Remove any cached verified browser session when cookies become unauthenticated."""
-    cache_path = _resolve_verified_browser_session_cache_path()
-    if cache_path is not None:
-        with suppress(OSError):
-            cache_path.unlink()
-    clear_bootstrap_cache()
 
 
 def _bootstrap_cache_ttl_seconds() -> float:
@@ -309,11 +356,43 @@ def clear_bootstrap_cache(*, cache_path: Optional[Path] = None) -> None:
         with suppress(OSError):
             path.unlink()
 
+
+def invalidate_verified_browser_session_cache() -> None:
+    """Remove any cached verified browser session when cookies become unauthenticated."""
+    cache_path = _resolve_verified_browser_session_cache_path()
+    if cache_path is None:
+        return
+    if _reject_symlink(cache_path) or _has_symlink_ancestor(cache_path.parent):
+        return
+    lock_path = cache_path.with_suffix(".lock")
+    if _reject_symlink(lock_path) or _has_symlink_ancestor(lock_path.parent):
+        return
+    try:
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError:
+        return
+    try:
+        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+            return
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        try:
+            if _reject_symlink(cache_path) or _has_symlink_ancestor(cache_path.parent):
+                return
+            with suppress(OSError):
+                cache_path.unlink()
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    finally:
+        with suppress(OSError):
+            os.close(lock_fd)
+
+
 def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_session_cache: bool = False) -> None:
     """Avoid stale gemini_webapi cache when cookies were refreshed from a browser."""
     if force and not preserve_verified_session_cache:
         invalidate_verified_browser_session_cache()
     import importlib
+
     cm_mod = importlib.import_module(".client_manager", __package__)
     if not getattr(cm_mod, "COOKIE_MANAGER_AVAILABLE", False):
         return
@@ -336,11 +415,9 @@ def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_sessi
                     logger.debug("无法删除 Gemini WebAPI cookie cache error_type=%s", type(e).__name__)
         return
 
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        cache_dir.chmod(0o700)
-    except OSError:
-        pass
+    if not _enforce_dir_mode(cache_dir, 0o700):
+        logger.warning("Refusing to create or modify cookie cache directory due to mode/symlink check: %s", cache_dir)
+        return
 
     for cache_file in cache_dir.glob(".cached_cookies_*.json"):
         try:
@@ -349,6 +426,7 @@ def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_sessi
             logger.debug("无法删除 Gemini WebAPI cookie cache error_type=%s", type(e).__name__)
 
     os.environ["GEMINI_COOKIE_PATH"] = str(cache_dir)
+
 
 @contextmanager
 def isolated_worker_cookie_cache() -> Iterator[Path]:

@@ -19,7 +19,9 @@ def consume_finished_task(task: asyncio.Future[Any]) -> None:
 
 
 async def await_before_deadline(
-    awaitable: Awaitable[Any], *, timeout: float | None,
+    awaitable: Awaitable[Any],
+    *,
+    timeout: float | None,
     on_late: Callable[[asyncio.Future[Any]], None] | None = None,
 ) -> Any:
     """Stop waiting at the deadline even when a child suppresses cancellation."""

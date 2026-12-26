@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from gemini_web_core.services import process_session_transport as ps
+from gemini_web_core.services.process_session_protocol import PS_CONTINUATION_PREFIX
 from gemini_web_core.services.streams import StreamTextAccumulator
 
 
@@ -128,7 +129,10 @@ def test_upload_process_session_files_rejects_unauthenticated_client(monkeypatch
     async def run():
         with pytest.raises(ps.ProcessSessionAttachmentError, match="authenticated"):
             await ps._upload_process_session_files(
-                client, [str(path)], expected_account=owner, expected_session=session,
+                client,
+                [str(path)],
+                expected_account=owner,
+                expected_session=session,
             )
 
     asyncio.run(run())
@@ -159,7 +163,11 @@ def test_proactive_browser_cookie_refresh_schedules_once_and_respects_suppressio
         return None
 
     monkeypatch.setattr(cm, "COOKIE_MANAGER_AVAILABLE", True)
-    monkeypatch.setattr(cm, "get_cookie_manager", lambda: SimpleNamespace(get_cookie=lambda: SimpleNamespace(source="browser_chrome:Default")))
+    monkeypatch.setattr(
+        cm,
+        "get_cookie_manager",
+        lambda: SimpleNamespace(get_cookie=lambda: SimpleNamespace(source="browser_chrome:Default")),
+    )
     monkeypatch.setattr(bcr, "_installed_on_demand_helper", lambda: bcr.browser_cookie_refresh_allowed())
     monkeypatch.setattr(bcr, "refresh_browser_cookies_on_demand", fake_refresh)
 
@@ -244,7 +252,9 @@ def test_process_session_detects_silent_continuation_rejection(monkeypatch):
 
         async def post(self, *args, **kwargs):
             batch = '[[0,["c","cont-sid"]]]'
-            return SimpleNamespace(status_code=200, headers={"x-http-session-id": "cont-gs"}, text=f"{len(batch)}\n{batch}\n")
+            return SimpleNamespace(
+                status_code=200, headers={"x-http-session-id": "cont-gs"}, text=f"{len(batch)}\n{batch}\n"
+            )
 
         def stream(self, *args, **kwargs):
             return WrongCidResponse()
@@ -272,10 +282,7 @@ def test_process_session_detects_silent_continuation_rejection(monkeypatch):
 def test_extract_process_session_server_token_decodes_json_unicode_escapes():
     token = "CAMSxQcV" + ("A" * 80) + "=="
     escaped_token = token.replace("=", "\\u003d")
-    escaped_html = (
-        '{"d2zJAe":"AIzaSyAPW83vTESTKEY1234567890abcdefg",'
-        f'"PI9WOb":"{escaped_token}"}}'
-    )
+    escaped_html = f'{{"d2zJAe":"AIzaSyAPW83vTESTKEY1234567890abcdefg","PI9WOb":"{escaped_token}"}}'
     assert ps.extract_process_session_server_token(escaped_html) == token
     assert ps.extract_process_session_server_token('{"PI9WOb":"short\\u003d"}') is None
     assert ps.extract_process_session_server_token('{"PI9WOb":"' + ("!" * 80) + '"}') is None
@@ -383,11 +390,13 @@ def test_hot_reload_replaces_live_client_without_closing_or_clearing_in_place(mo
 
     cache_file = tmp_path / ".cli_browser_session.json"
     cache_file.write_text(
-        json.dumps({
-            "verified_at": time.time(),
-            "source": "browser_chrome:Default",
-            "cookies": {"__Secure-1PSID": "psid-live", "__Secure-1PSIDTS": "ts-new"},
-        }),
+        json.dumps(
+            {
+                "verified_at": time.time(),
+                "source": "browser_chrome:Default",
+                "cookies": {"__Secure-1PSID": "psid-live", "__Secure-1PSIDTS": "ts-new"},
+            }
+        ),
         encoding="utf-8",
     )
     monkeypatch.setenv("GEMINI_PSID", "psid-live")
@@ -854,3 +863,59 @@ def test_init_and_prompt_retry_on_pre_dispatch_ssl_connect_error(monkeypatch, ca
     assert any("init_retry" in r.message for r in caplog.records)
     assert any("prompt_connect_retry" in r.message for r in caplog.records)
     assert len(slept) == 2
+
+
+def test_cleanup_store_schedule_deterministic_now_and_framing_exports(tmp_path, monkeypatch):
+    from gemini_web_core.infrastructure.cleanup_store import CleanupStore
+    from gemini_web_core.services import process_session_dispatch, process_session_framing
+
+    store = CleanupStore(tmp_path / "cleanup.sqlite3")
+    t0 = 1_700_000_000.0
+    store.schedule("acct_a", "chat_1", t0 + 120.0, "test", retain=False, now=t0)
+    rec = store.get("acct_a", "chat_1")
+    assert rec is not None and rec["state"] == "pending" and rec["delete_at"] == t0 + 120.0
+
+    # Active lease at t0 + 50 blocks retain override; expired lease at t0 + 200 allows retain.
+    from gemini_web_core.infrastructure import cleanup_store as cs_mod
+
+    monkeypatch.setattr(cs_mod.time, "time", lambda: t0)
+    store.claim("acct_a", "chat_1", force=True, lease_seconds=100)
+    monkeypatch.setattr(cs_mod.time, "time", lambda: t0 + 50.0)
+    store.schedule("acct_a", "chat_1", t0 + 500.0, "test", retain=True, now=t0 + 50.0)
+    assert store.get("acct_a", "chat_1")["state"] == "pending"
+
+    store.schedule("acct_a", "chat_1", t0 + 500.0, "test", retain=True, now=t0 + 200.0)
+    assert store.get("acct_a", "chat_1")["state"] == "retained"
+
+    assert process_session_framing.extract_process_session_continuation(
+        ["c_1", "", "", f"{PS_CONTINUATION_PREFIX}tok_1"]
+    ) == ("c_1", "tok_1")
+    assert process_session_dispatch.supports_process_session_files(SimpleNamespace(cookies={"__Secure-1PSID": "x"}))
+
+
+def test_assert_attachment_scope_denies_mismatched_session_account_and_env(monkeypatch):
+    from gemini_web_core.services import process_session_dispatch
+
+    session_a = object()
+    session_b = object()
+    acct_a = hashlib.sha256(b"acct-a").hexdigest()
+    acct_b = hashlib.sha256(b"acct-b").hexdigest()
+    client = SimpleNamespace(_live_client=session_a, cookies={"__Secure-1PSID": "acct-a"})
+
+    # Session mismatch
+    with pytest.raises(ps.ProcessSessionAttachmentScopeChanged, match="session"):
+        process_session_dispatch._assert_attachment_scope(client, expected_session=session_b)
+
+    # Account hash mismatch
+    with pytest.raises(ps.ProcessSessionAttachmentScopeChanged, match="account"):
+        process_session_dispatch._assert_attachment_scope(client, expected_account=acct_b, expected_session=session_a)
+
+    # Missing PSID hash when expected_account is set
+    missing_cookie_client = SimpleNamespace(_live_client=session_a, cookies={})
+    with pytest.raises(ps.ProcessSessionAttachmentScopeChanged, match="account"):
+        process_session_dispatch._assert_attachment_scope(missing_cookie_client, expected_account=acct_a)
+
+    # Env PSID mismatch
+    monkeypatch.setenv("GEMINI_PSID", "acct-b")
+    with pytest.raises(ps.ProcessSessionAttachmentScopeChanged, match="account"):
+        process_session_dispatch._assert_attachment_scope(client, expected_account=acct_a, expected_session=session_a)

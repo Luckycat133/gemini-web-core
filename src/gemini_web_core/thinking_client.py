@@ -20,7 +20,9 @@ from gemini_webapi.types import AvailableModel, GeneratedImage, ModelOutput
 from .services.cleanup_scope import observe_upstream_identity
 
 from .constants import (
-    gemini_4_model_family, is_auto_model_name, is_generation_failure_reply,
+    gemini_4_model_family,
+    is_auto_model_name,
+    is_generation_failure_reply,
     resolve_learning_mode_config,
     resolve_thinking_level_id,
     resolve_thinking_mode_id,
@@ -28,7 +30,9 @@ from .constants import (
 )
 from .domain.results import classify_exception
 from .infrastructure.rpc_contracts import (
-    VIDEO_FORMAT_CODES, VideoTransportChanged, WebWorkflowTransportChanged,
+    VIDEO_FORMAT_CODES,
+    VideoTransportChanged,
+    WebWorkflowTransportChanged,
 )
 from .infrastructure.rpc_parsers import (
     AnimatedGifArtifact,
@@ -40,8 +44,12 @@ from .infrastructure.media_companions import MediaCompanionCatalog, parse_media_
 from .infrastructure.account_identity import current_account_key
 from .infrastructure.model_policy_store import ModelPolicyStore
 from .services.model_policy import (
-    ModelPolicyError, ModelSelection, account_model_tier, current_model_policy,
-    membership_restriction, model_policy_family,
+    ModelPolicyError,
+    ModelSelection,
+    account_model_tier,
+    current_model_policy,
+    membership_restriction,
+    model_policy_family,
 )
 
 from .thinking_request_options import (
@@ -86,22 +94,6 @@ __all__ = [
     "inject_thinking_level",
     "mutation_scope",
 ]
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 class _ObservedChatSession(ChatSession):
@@ -284,18 +276,32 @@ class ThinkingLevelGeminiClient(GeminiClient):
         # inside the SDK retry decorator could start the generation twice.
         kwargs["current_retry"] = 0
         if not self._running:
-            await self.init(timeout=self.timeout, auto_close=self.auto_close, close_delay=self.close_delay,
-                            auto_refresh=self.auto_refresh, refresh_interval=self.refresh_interval,
-                            verbose=self.verbose, watchdog_timeout=self.watchdog_timeout)
+            await self.init(
+                timeout=self.timeout,
+                auto_close=self.auto_close,
+                close_delay=self.close_delay,
+                auto_refresh=self.auto_refresh,
+                refresh_interval=self.refresh_interval,
+                verbose=self.verbose,
+                watchdog_timeout=self.watchdog_timeout,
+            )
         if not self._running:
             raise ModelPolicyError("The model registry is unavailable before generation.")
         if not getattr(self, "_model_registry", None):
             try:
-                await self.init(timeout=self.timeout, auto_close=self.auto_close, close_delay=self.close_delay,
-                                auto_refresh=self.auto_refresh, refresh_interval=self.refresh_interval,
-                                verbose=self.verbose, watchdog_timeout=self.watchdog_timeout)
+                await self.init(
+                    timeout=self.timeout,
+                    auto_close=self.auto_close,
+                    close_delay=self.close_delay,
+                    auto_refresh=self.auto_refresh,
+                    refresh_interval=self.refresh_interval,
+                    verbose=self.verbose,
+                    watchdog_timeout=self.watchdog_timeout,
+                )
             except Exception as err:
-                if type(err).__name__ in {"AuthError", "ClientAuthenticationRequired"} or isinstance(err, PermissionError):
+                if type(err).__name__ in {"AuthError", "ClientAuthenticationRequired"} or isinstance(
+                    err, PermissionError
+                ):
                     raise
                 logger.warning("Cold-start model registry refresh failed: %s", err)
             if not self._running:
@@ -338,15 +344,32 @@ class ThinkingLevelGeminiClient(GeminiClient):
         if family == "lite" and not exhausted:
             raise ModelPolicyError("Flash-Lite model unavailable without verified Flash quota exhaustion.")
         options = _web_request.get()
-        plain_chat = (policy.purpose in {"query", "unspecified"} and not kwargs.get("deep_research")
-                      and not kwargs.get("req_file_data") and not _notebook_context.get()
-                      and not (options and (options.learning_mode_id or options.image_generation
-                                           or options.music_generation or options.video_generation)))
-        explicit_helium = (requested_name.strip().lower() not in _FLASH_COMPAT_NAMES
-                           and any(gemini_4_model_family(label) == "helium"
-                                   for label in (selected.model_name, selected.display_name)))
-        if (family == "flash" and exhausted and policy.purpose == "query" and policy.allow_fallback
-                and plain_chat and not explicit_helium):
+        plain_chat = (
+            policy.purpose in {"query", "unspecified"}
+            and not kwargs.get("deep_research")
+            and not kwargs.get("req_file_data")
+            and not _notebook_context.get()
+            and not (
+                options
+                and (
+                    options.learning_mode_id
+                    or options.image_generation
+                    or options.music_generation
+                    or options.video_generation
+                )
+            )
+        )
+        explicit_helium = requested_name.strip().lower() not in _FLASH_COMPAT_NAMES and any(
+            gemini_4_model_family(label) == "helium" for label in (selected.model_name, selected.display_name)
+        )
+        if (
+            family == "flash"
+            and exhausted
+            and policy.purpose == "query"
+            and policy.allow_fallback
+            and plain_chat
+            and not explicit_helium
+        ):
             selected = self._resolve_policy_model("gemini-flash-lite")
             if _policy_family(selected) != "lite":
                 raise ModelPolicyError("The requested fallback model is unavailable.")
@@ -388,14 +411,28 @@ class ThinkingLevelGeminiClient(GeminiClient):
             if options is not None:
                 options = replace(options, thinking_mode_id=None, thinking_level_id=None, thinking_level_name=None)
         no_hang_enabled = os.getenv("GEMINI_WEB_NO_HANG_SLOTS", "1").strip().lower() not in {"0", "false", "no", "off"}
-        if _no_hang_enabled.get() and no_hang_enabled and tier in {"plus", "pro", "ultra"} and not kwargs.get("deep_research"):
-            options = replace(options, apply_no_hang=True) if options is not None else WebRequestOptions(apply_no_hang=True)
+        if (
+            _no_hang_enabled.get()
+            and no_hang_enabled
+            and tier in {"plus", "pro", "ultra"}
+            and not kwargs.get("deep_research")
+        ):
+            options = (
+                replace(options, apply_no_hang=True) if options is not None else WebRequestOptions(apply_no_hang=True)
+            )
         token = _web_request.set(options)
-        selection = ModelSelection(requested_model=requested_name, effective_model=selected.model_name,
-                                   fallback_reason=reason, thinking_selectable=selectable,
-                                   effective_thinking_level=((options.thinking_level_name if options else None)
-                                   or ("extended" if kwargs.get("extended_thinking") else "standard"))
-                                   if selectable else None)
+        selection = ModelSelection(
+            requested_model=requested_name,
+            effective_model=selected.model_name,
+            fallback_reason=reason,
+            thinking_selectable=selectable,
+            effective_thinking_level=(
+                (options.thinking_level_name if options else None)
+                or ("extended" if kwargs.get("extended_thinking") else "standard")
+            )
+            if selectable
+            else None,
+        )
         completed = False
         observed_success = False
         basic_thinking = (options is None or options.thinking_level_id in (None, 1)) and not kwargs.get(
@@ -406,8 +443,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
         # Scope that override to this generator task so other calls keep their limits.
         if policy.purpose == "research" or kwargs.get("deep_research"):
             kwargs["timeout"] = 0
-        wait_token = (_uncapped_generation.set((self, asyncio.current_task()))
-                      if kwargs.get("timeout") == 0 else None)
+        wait_token = _uncapped_generation.set((self, asyncio.current_task())) if kwargs.get("timeout") == 0 else None
         raw_scoped_timeout = kwargs.get("timeout")
         scoped_token = (
             _scoped_generation_timeout.set((self, asyncio.current_task(), float(raw_scoped_timeout)))
@@ -425,12 +461,17 @@ class ThinkingLevelGeminiClient(GeminiClient):
             completed = True
         except UsageLimitExceededError as error:
             setattr(error, "code", "UPSTREAM_LIMIT_EXCEEDED")
-            if (family == "flash" and policy.purpose == "query" and account
-                    and current_account_key() == account and not kwargs.get("deep_research")
-                    and basic_thinking
-                    and not kwargs.get("req_file_data")
-                    and not (options and options.learning_mode_id)
-                    and not _video_generation.get()):
+            if (
+                family == "flash"
+                and policy.purpose == "query"
+                and account
+                and current_account_key() == account
+                and not kwargs.get("deep_research")
+                and basic_thinking
+                and not kwargs.get("req_file_data")
+                and not (options and options.learning_mode_id)
+                and not _video_generation.get()
+            ):
                 store.record_flash_exhausted(account)
             raise
         finally:
@@ -439,10 +480,19 @@ class ThinkingLevelGeminiClient(GeminiClient):
             if wait_token is not None:
                 _uncapped_generation.reset(wait_token)
             _web_request.reset(token)
-            if (completed and observed_success and family == "flash" and policy.purpose == "query"
-                    and not kwargs.get("deep_research") and basic_thinking
-                    and not kwargs.get("req_file_data") and not (options and options.learning_mode_id)
-                    and not _video_generation.get() and account and current_account_key() == account):
+            if (
+                completed
+                and observed_success
+                and family == "flash"
+                and policy.purpose == "query"
+                and not kwargs.get("deep_research")
+                and basic_thinking
+                and not kwargs.get("req_file_data")
+                and not (options and options.learning_mode_id)
+                and not _video_generation.get()
+                and account
+                and current_account_key() == account
+            ):
                 store.clear_flash_exhausted(account, observed_before=request_started)
 
     @staticmethod
@@ -454,7 +504,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
         for item in raw_files:
             if str(item).strip().lower().endswith(video_exts):
                 return True
-        for entry in (kwargs.get("req_file_data") or ()):
+        for entry in kwargs.get("req_file_data") or ():
             if isinstance(entry, (list, tuple)) and len(entry) >= 2 and isinstance(entry[1], str):
                 if entry[1].strip().lower().endswith(video_exts):
                     return True
@@ -468,8 +518,11 @@ class ThinkingLevelGeminiClient(GeminiClient):
         registry = getattr(self, "_model_registry", {})
         if not isinstance(selected, AvailableModel) or not isinstance(registry, dict):
             raise ModelPolicyError("The requested model is unavailable in the discovered registry.")
-        matches = [model for model in registry.values() if isinstance(model, AvailableModel)
-                   and model.model_id == selected.model_id]
+        matches = [
+            model
+            for model in registry.values()
+            if isinstance(model, AvailableModel) and model.model_id == selected.model_id
+        ]
         if len(matches) != 1 or not matches[0].is_available:
             raise ModelPolicyError("The requested model is unavailable in the discovered registry.")
         return matches[0]
@@ -512,13 +565,21 @@ class ThinkingLevelGeminiClient(GeminiClient):
         if canonical is None:
             if is_auto_model_name(normalized):
                 return self._unique_discovered_model(
-                    [model for model in models if model.is_available and model_policy_family(model) == "auto"], name)
+                    [model for model in models if model.is_available and model_policy_family(model) == "auto"], name
+                )
             family = gemini_4_model_family(normalized)
             if family:
                 return self._resolve_gemini_4_family(models, family)
-            exact_matches = [model for model in models if normalized in {
-                model.model_id.lower(), model.model_name.lower(), model.display_name.lower(),
-            }]
+            exact_matches = [
+                model
+                for model in models
+                if normalized
+                in {
+                    model.model_id.lower(),
+                    model.model_name.lower(),
+                    model.display_name.lower(),
+                }
+            ]
             aliases = [model for model in models if normalized in {alias.lower() for alias in model.aliases}]
             return self._unique_discovered_model(exact_matches or aliases, name)
         for exact in (normalized, canonical):
@@ -528,7 +589,8 @@ class ThinkingLevelGeminiClient(GeminiClient):
             if len(matches) > 1:
                 raise ValueError(f"Ambiguous discovered model: {name}")
         alias_matches = [
-            model for model in models
+            model
+            for model in models
             if normalized in {str(alias).lower() for alias in model.aliases}
             and re.sub(r"^gemini-(?:\d+(?:\.\d+)?-)?", "", model.model_name.lower())
             == canonical.removeprefix("gemini-")
@@ -883,8 +945,10 @@ class ThinkingLevelGeminiClient(GeminiClient):
     def _apply_native_thinking_level(kwargs: dict[str, Any], thinking_level: str | None) -> None:
         """Keep the SDK model-header selector aligned with the active project level."""
         options = _web_request.get()
-        level = resolve_thinking_level_id(thinking_level) if thinking_level is not None else (
-            options.thinking_level_id if options else None
+        level = (
+            resolve_thinking_level_id(thinking_level)
+            if thinking_level is not None
+            else (options.thinking_level_id if options else None)
         )
         if level is not None:
             kwargs["extended_thinking"] = level == 2
@@ -994,13 +1058,15 @@ class ThinkingLevelGeminiClient(GeminiClient):
         output_format: str | None = None,
     ) -> Iterator[None]:
         """Select the Web image tool for this request (resolution: '1K'|'2K', output_format: 'image'|'gif')."""
-        token = _web_request.set(replace(
-            _web_request.get() or WebRequestOptions(),
-            image_generation=True,
-            image_aspect_ratio=aspect_ratio,
-            image_resolution=resolution,
-            image_format=output_format,
-        ))
+        token = _web_request.set(
+            replace(
+                _web_request.get() or WebRequestOptions(),
+                image_generation=True,
+                image_aspect_ratio=aspect_ratio,
+                image_resolution=resolution,
+                image_format=output_format,
+            )
+        )
         try:
             yield
         finally:
@@ -1015,13 +1081,15 @@ class ThinkingLevelGeminiClient(GeminiClient):
         music_genre: str | None = None,
     ) -> Iterator[None]:
         """Select the Web Create music tool independently of chat thinking."""
-        token = _web_request.set(replace(
-            _web_request.get() or WebRequestOptions(),
-            music_generation=True,
-            music_duration=music_duration,
-            music_vocals=music_vocals,
-            music_genre=music_genre,
-        ))
+        token = _web_request.set(
+            replace(
+                _web_request.get() or WebRequestOptions(),
+                music_generation=True,
+                music_duration=music_duration,
+                music_vocals=music_vocals,
+                music_genre=music_genre,
+            )
+        )
         try:
             yield
         finally:
@@ -1049,8 +1117,9 @@ class ThinkingLevelGeminiClient(GeminiClient):
             _video_generation.reset(token)
 
     @contextmanager
-    def task_generation_scope(self, conversation_id: str | None = None, *,
-                              action_choice_id: str | None = None) -> Iterator[None]:
+    def task_generation_scope(
+        self, conversation_id: str | None = None, *, action_choice_id: str | None = None
+    ) -> Iterator[None]:
         """Select the observed Task workflow without changing model or preferences."""
         token = _task_generation.set(True)
         context_token = _task_conversation.set(conversation_id)
@@ -1110,8 +1179,14 @@ class ThinkingLevelGeminiClient(GeminiClient):
         def stream_with_thinking(method: str, url: str, *args: Any, **kwargs: Any):
             request = _web_request.get()
             data = kwargs.get("data")
-            if (request and (request.image_generation or request.music_generation or request.task_generation or request.notebooks) and url == Endpoint.GENERATE
-                    and not isinstance(data, dict)):
+            if (
+                request
+                and (
+                    request.image_generation or request.music_generation or request.task_generation or request.notebooks
+                )
+                and url == Endpoint.GENERATE
+                and not isinstance(data, dict)
+            ):
                 raise WebWorkflowTransportChanged("Web workflow request is unavailable.")
             if request and request.video_generation and url == Endpoint.GENERATE and not isinstance(data, dict):
                 raise VideoTransportChanged("Video generation transport request is unavailable")
@@ -1143,6 +1218,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
 
         session.stream = stream_with_thinking
         session._mcp_thinking_stream = True
+
 
 from .thinking_request_options import (  # noqa: F401, E402
     Callable as Callable,

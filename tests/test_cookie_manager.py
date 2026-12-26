@@ -119,8 +119,10 @@ def test_update_cookie_invokes_callback(manager):
 
 def test_update_cookie_callback_exception_does_not_break_update(manager):
     """回调抛异常时 update_cookie 仍返回 True（异常被吞并记录）。"""
+
     def boom(_):
         raise RuntimeError("callback boom")
+
     manager.on_cookie_update = boom
     ok = manager.update_cookie("psid-1")
     assert ok is True
@@ -199,7 +201,8 @@ def test_refresh_cookie_with_browser_calls_update_on_success(manager, monkeypatc
     """refresh_cookie(browser) 成功获取后调用 update_cookie，source 带 browser 前缀。"""
     manager.update_cookie("old-psid")
     monkeypatch.setattr(
-        CookieManager, "get_cookie_from_browser",
+        CookieManager,
+        "get_cookie_from_browser",
         lambda self, browser="chrome", profile="": ("fresh-psid", "fresh-psidts"),
     )
     ok = manager.refresh_cookie(browser="chrome")
@@ -213,7 +216,8 @@ def test_refresh_cookie_with_browser_failure_returns_false(manager, monkeypatch)
     """refresh_cookie(browser) 未获取到 cookie 时返回 False。"""
     manager.update_cookie("old-psid")
     monkeypatch.setattr(
-        CookieManager, "get_cookie_from_browser",
+        CookieManager,
+        "get_cookie_from_browser",
         lambda self, browser="chrome", profile="": (None, None),
     )
     ok = manager.refresh_cookie(browser="chrome")
@@ -427,3 +431,67 @@ def test_monitor_loop_swallows_exception_and_continues(manager, monkeypatch):
     # 异常分支 sleep(60)
     assert 60 in slept
     assert manager._monitor_running is False
+
+
+# ---------------------------------------------------------------------------
+# 离线边界测试：write_cookies_file 符号链接防护与会话缓存失效
+# ---------------------------------------------------------------------------
+
+
+def test_write_cookies_file_rejects_symlink_target(tmp_path):
+    """write_cookies_file 拒绝写入符号链接目标文件。"""
+    real_file = tmp_path / "real.json"
+    real_file.write_text("{}", encoding="utf-8")
+    link_file = tmp_path / "link.json"
+    link_file.symlink_to(real_file)
+
+    with pytest.raises(OSError, match="symlink"):
+        CookieManager.write_cookies_file(link_file, {"__Secure-1PSID": "val"})
+
+
+def test_browser_session_cache_save_load_and_invalidate(tmp_path, monkeypatch):
+    """验证会话缓存读写、过期驱逐与失效清理逻辑。"""
+    import json
+    from gemini_web_core import browser_session_cache as bsc
+    from gemini_web_core import client_manager as cm
+
+    cache_file = tmp_path / ".cli_browser_session.json"
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(bsc, "_verified_browser_session_cache_path", lambda: cache_file)
+    monkeypatch.setattr(cm, "_verified_browser_session_cache_path", lambda: cache_file)
+
+    assert (
+        bsc._save_verified_browser_session_cache(
+            {"__Secure-1PSID": "sid-1", "__Secure-1PSIDTS": "ts-1"},
+            "browser_chrome",
+        )
+        is True
+    )
+    loaded = bsc._load_verified_browser_session_cache()
+    assert loaded == (
+        {
+            "__Secure-1PSID": "sid-1",
+            "__Secure-1PSIDTS": "ts-1",
+        },
+        "browser_chrome",
+    )
+
+    # 模拟超过 TTL 过期：常规读取返回 None，allow_stale 仍可读取
+    payload = json.loads(cache_file.read_text(encoding="utf-8"))
+    payload["verified_at"] = time.time() - (bsc._VERIFIED_BROWSER_SESSION_TTL_SECONDS + 10)
+    cache_file.write_text(json.dumps(payload), encoding="utf-8")
+    assert bsc._load_verified_browser_session_cache() is None
+    assert bsc._load_verified_browser_session_cache(allow_stale=True) is not None
+
+    bsc.invalidate_verified_browser_session_cache()
+    assert not cache_file.exists()
+
+
+def test_client_wrapper_error_paths_without_live_network(monkeypatch):
+    """验证 client_wrapper 在缺少 cookie/配置时的安全错误路径。"""
+    from gemini_web_core import client_wrapper
+
+    monkeypatch.delenv("GEMINI_PSID", raising=False)
+    with pytest.raises(client_wrapper.ClientAuthenticationRequired):
+        client_wrapper.validate_config()
+    assert client_wrapper._session_data_to_dict(None) is None
