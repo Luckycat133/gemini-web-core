@@ -5,11 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import AsyncIterator, Mapping
-from contextlib import suppress
 import hashlib
 import logging
 import math
-import os
 import random
 import time
 from typing import Any
@@ -263,6 +261,8 @@ async def stream_process_session(
             def _set_submitted(val: bool) -> None:
                 nonlocal prompt_submitted
                 prompt_submitted = val
+                if "shared_state" in locals() or "prompt_submitted" in shared_state:
+                    shared_state["prompt_submitted"] = val
 
             return await post_prompt_with_retry(
                 post_checked,
@@ -394,8 +394,8 @@ async def stream_process_session(
 
             reader_deadline = time.monotonic() + timeout + 10.0
             shared_state: dict[str, Any] = {
-                "gsessionid": "",
-                "sid": "",
+                "gsessionid": gsessionid,
+                "sid": sid,
                 "rid_counter": rid_counter,
                 "last_seq": last_seq,
                 "cid": cid,
@@ -443,64 +443,6 @@ async def stream_process_session(
                 "first_content_timeout": first_content_timeout,
                 "started": started,
             }
-
-            async def _reader() -> None:
-                await run_stream_reader(
-                    session,
-                    RequestException,
-                    post_checked,
-                    handshake,
-                    verify_attachment_account,
-                    mark_http_unhealthy,
-                    queue,
-                    prompt_ready,
-                    get_connected,
-                    shared_state,
-                    shared_config,
-                )
-
-            reader_task = asyncio.create_task(_reader())
-            if not uploaded_files:
-                connect_wait = 0.35 if os.environ.get("PYTEST_CURRENT_TEST") else 1.5
-                connected_waiter = asyncio.create_task(get_connected.wait())
-                try:
-                    await asyncio.wait(
-                        {connected_waiter, reader_task},
-                        timeout=connect_wait,
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                finally:
-                    if not connected_waiter.done():
-                        connected_waiter.cancel()
-                        with suppress(asyncio.CancelledError):
-                            await connected_waiter
-            shared_state.update(
-                {
-                    "gsessionid": gsessionid,
-                    "sid": sid,
-                    "rid_counter": rid_counter,
-                    "last_seq": last_seq,
-                    "cid": cid,
-                    "r_id": r_id,
-                    "rcid": rcid,
-                    "cont_token": cont_token,
-                    "best_text": best_text,
-                    "best_thoughts": best_thoughts,
-                    "identity_reported": identity_reported,
-                    "server_cid_observed": server_cid_observed,
-                    "emitted_any_chunk": emitted_any_chunk,
-                    "terminal_observed": terminal_observed,
-                    "channel_valid": channel_valid,
-                    "sid_failure": sid_failure,
-                    "early_auth_error": early_auth_error,
-                    "recovered_cid": recovered_cid,
-                    "recovered_rid": recovered_rid,
-                    "recovered_rcid": recovered_rcid,
-                    "recovery_identity_confirmed": recovery_identity_confirmed,
-                    "prompt_submitted": prompt_submitted,
-                    "generation_deadline": generation_deadline,
-                }
-            )
 
             async def _reader() -> None:
                 await run_stream_reader(
