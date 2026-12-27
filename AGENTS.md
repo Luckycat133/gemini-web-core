@@ -6,7 +6,7 @@
 
 - Local-only reverse-engineered Gemini Web research library; no official Gemini / Vertex AI API keys or SDKs.
 - Zero telemetry, zero prompt/cookie logging, and no personal machine paths in committed files.
-- Keep `README.md` and `README.zh-CN.md` module lists aligned.
+- Keep `README.md` and `README.zh-CN.md` module lists aligned with refactored submodules (`thinking_client_helpers`, `operation_store_{approvals,artifacts,cleanup,crud,leases}`, `rpc_contracts_payloads`, `rpc_parsers_{base,media_remy}`).
 
 ## Verification Commands
 

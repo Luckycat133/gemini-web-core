@@ -860,13 +860,7 @@ class ThinkingLevelGeminiClient(GeminiClient):
         auto_refresh = bool(kwargs.get("auto_refresh", True))
         already_used_cache = bool(getattr(self, "_bootstrap_cache_used", False))
         pre_init_cookies = dict(getattr(self, "cookies", {}) or {})
-        if (
-            use_bootstrap_cache
-            and not fresh_env
-            and not auto_refresh
-            and not already_used_cache
-            and not getattr(self, "_running", False)
-        ):
+        if use_bootstrap_cache and not fresh_env and not already_used_cache and not getattr(self, "_running", False):
             cached = load_bootstrap_cache(pre_init_cookies)
             if cached is not None:
                 import random
@@ -900,10 +894,15 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 self.timeout = timeout
                 self.auto_close = bool(kwargs.get("auto_close", False))
                 self.close_delay = float(kwargs.get("close_delay", 450))
-                self.auto_refresh = False
+                self.auto_refresh = auto_refresh
                 self.refresh_interval = float(kwargs.get("refresh_interval", 600))
                 self._bootstrap_cache_used = True
                 self._install_thinking_transport()
+                if auto_refresh and hasattr(self, "_refresh_task"):
+                    with suppress(Exception):
+                        refresh_fn = getattr(self, "start_auto_refresh", None)
+                        if callable(refresh_fn):
+                            refresh_fn()
                 logger.info("Reused warm bootstrap session cache (skipped redundant homepage/bootstrap RPCs).")
                 return
 

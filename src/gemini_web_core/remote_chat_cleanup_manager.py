@@ -935,7 +935,7 @@ class RemoteChatCleanupManager:
                 client = self._client_provider()
 
         started = time.monotonic()
-        results = []
+        results: list[CleanupObservation] = []
         for idx, cid in enumerate(due_cids):
             if idx > 0:
                 if max_items is not None and max_items > 0 and len(results) >= max_items:
