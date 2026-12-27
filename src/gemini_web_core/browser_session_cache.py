@@ -59,14 +59,25 @@ def _resolve_verified_browser_session_cache_path() -> Optional[Path]:
     return _verified_browser_session_cache_path()
 
 
+def _shared_cookie_cache_dir() -> Optional[Path]:
+    """Return an explicit shared cache directory for bootstrap/session metadata when configured."""
+    raw = os.environ.get("GEMINI_SHARED_COOKIE_CACHE_DIR", "").strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser()
+
+
 def _verified_browser_session_cache_path() -> Optional[Path]:
     """Return shared verified-browser-session cache path so CLI/MCP and gateway stay synced."""
+    explicit_shared = _shared_cookie_cache_dir()
     if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1":
-        return None
+        return explicit_shared / _VERIFIED_BROWSER_SESSION_FILENAME if explicit_shared is not None else None
     configured = os.environ.get("GEMINI_COOKIE_PATH", "").strip()
     cache_dir = Path(configured).expanduser() if configured else _default_verified_browser_session_dir()
     if cache_dir.name.startswith("gemini-web-worker-cookies-"):
-        return None
+        if explicit_shared is not None:
+            return explicit_shared / _VERIFIED_BROWSER_SESSION_FILENAME
+        return _default_verified_browser_session_dir() / _VERIFIED_BROWSER_SESSION_FILENAME
     return cache_dir / _VERIFIED_BROWSER_SESSION_FILENAME
 
 
@@ -451,14 +462,27 @@ def isolated_worker_cookie_cache() -> Iterator[Path]:
     process-wide. Never clear or reuse the submitting process's cache.
     """
     previous = os.environ.get("GEMINI_COOKIE_PATH")
+    previous_shared = os.environ.get("GEMINI_SHARED_COOKIE_CACHE_DIR")
+    shared_dir = previous_shared.strip() if previous_shared else ""
+    if not shared_dir:
+        if previous and not Path(previous).expanduser().name.startswith("gemini-web-worker-cookies-"):
+            shared_dir = str(Path(previous).expanduser())
+        elif not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1"):
+            shared_dir = str(_default_verified_browser_session_dir())
     with tempfile.TemporaryDirectory(prefix="gemini-web-worker-cookies-") as directory:
         cache_dir = Path(directory)
         cache_dir.chmod(0o700)
         try:
             os.environ["GEMINI_COOKIE_PATH"] = str(cache_dir)
+            if shared_dir:
+                os.environ["GEMINI_SHARED_COOKIE_CACHE_DIR"] = shared_dir
             yield cache_dir
         finally:
             if previous is None:
                 os.environ.pop("GEMINI_COOKIE_PATH", None)
             else:
                 os.environ["GEMINI_COOKIE_PATH"] = previous
+            if previous_shared is None:
+                os.environ.pop("GEMINI_SHARED_COOKIE_CACHE_DIR", None)
+            else:
+                os.environ["GEMINI_SHARED_COOKIE_CACHE_DIR"] = previous_shared

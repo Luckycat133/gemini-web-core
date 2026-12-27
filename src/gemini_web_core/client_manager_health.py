@@ -7,6 +7,10 @@ import logging
 import os
 import socket
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .client_manager_models import _ConfiguredBrowserProfile
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
@@ -141,3 +145,18 @@ async def run_proactive_browser_refresh(expected_psid: str, *, logger: logging.L
             logger.info("Proactive browser cookie refresh completed source=%s", refreshed.source)
     except Exception as error:
         logger.debug("Proactive browser cookie refresh skipped error_type=%s", type(error).__name__)
+
+
+def _explicitly_unauthenticated(client: Any) -> bool:
+    from gemini_webapi.constants import AccountStatus
+
+    return bool(getattr(client, "account_status", None) == AccountStatus.UNAUTHENTICATED)
+
+
+def _configured_browser_profile() -> _ConfiguredBrowserProfile:
+    profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip()
+    return {"profile": profile} if profile else {}
+
+
+def browser_cookie_auto_load_enabled() -> bool:
+    return os.environ.get("GEMINI_BROWSER_AUTO_LOAD", "true").lower() == "true"

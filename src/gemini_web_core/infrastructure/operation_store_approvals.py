@@ -1,0 +1,227 @@
+"""Web task approval claim and task input helpers for OperationStore."""
+
+from __future__ import annotations
+
+import sqlite3
+
+from .account_identity import account_matches
+from .operation_schema import _account_parameters
+
+
+def has_web_task_delete_claim(db: sqlite3.Connection, account: str, chat_id: str, title_digest: str) -> bool:
+    return (
+        db.execute(
+            "SELECT 1 FROM web_task_delete_claims WHERE account_key IN (?,?) AND chat_id=? AND title_digest=?",
+            (*_account_parameters(account), chat_id, title_digest),
+        ).fetchone()
+        is not None
+    )
+
+
+def claim_web_task_approval(
+    db: sqlite3.Connection,
+    account: str,
+    chat_id: str,
+    response_id: str,
+    candidate_id: str,
+    *,
+    owner: str,
+    current_account: str | None,
+    title_digest: str | None = None,
+    allow_owned: bool = False,
+) -> bool:
+    if not account_matches(owner, current_account):
+        return False
+    scope = _account_parameters(owner)
+    owned = db.execute(
+        """SELECT operation_id FROM operations WHERE account_key IN (?,?) AND upstream_chat_id=?
+                          AND operation='gemini_run_task' LIMIT 1""",
+        (*scope, chat_id),
+    ).fetchone()
+    if not allow_owned and title_digest is None and owned is not None:
+        return False
+    if db.execute(
+        """SELECT 1 FROM task_inputs AS input JOIN operations AS op USING (operation_id)
+                     WHERE input.account_key IN (?,?) AND op.upstream_chat_id=? AND input.previous_response_id=?
+                       AND input.previous_candidate_id=? LIMIT 1""",
+        (*scope, chat_id, response_id, candidate_id),
+    ).fetchone():
+        return False
+    if title_digest is not None:
+        if db.execute(
+            "SELECT 1 FROM web_task_delete_claims WHERE account_key IN (?,?) AND chat_id=? AND title_digest=?",
+            (*scope, chat_id, title_digest),
+        ).fetchone():
+            return False
+    if db.execute(
+        """SELECT 1 FROM web_task_approval_claims WHERE account_key IN (?,?) AND chat_id=?
+                     AND response_id=? AND candidate_id=?""",
+        (*scope, chat_id, response_id, candidate_id),
+    ).fetchone():
+        return False
+    if (
+        db.execute(
+            "INSERT OR IGNORE INTO web_task_approval_claims VALUES (?,?,?,?,'claimed')",
+            (owner, chat_id, response_id, candidate_id),
+        ).rowcount
+        != 1
+    ):
+        return False
+    if title_digest is not None:
+        db.execute("INSERT INTO web_task_delete_claims VALUES (?,?,?)", (owner, chat_id, title_digest))
+    if not account_matches(owner, current_account):
+        raise PermissionError("Approval claim account changed")
+    return True
+
+
+def release_unmatched_web_task_approval(
+    db: sqlite3.Connection,
+    chat_id: str,
+    response_id: str,
+    candidate_id: str,
+    *,
+    owner: str,
+    current_account: str | None,
+) -> None:
+    if not account_matches(owner, current_account):
+        return
+    claims = db.execute(
+        """SELECT account_key,state FROM web_task_approval_claims
+        WHERE account_key IN (?,?) AND chat_id=? AND response_id=? AND candidate_id=?""",
+        (*_account_parameters(owner), chat_id, response_id, candidate_id),
+    ).fetchall()
+    if len(claims) != 1 or claims[0]["state"] != "claimed":
+        return
+    db.execute(
+        """DELETE FROM web_task_approval_claims WHERE account_key=? AND chat_id=? AND response_id=?
+                  AND candidate_id=? AND state='claimed'""",
+        (claims[0]["account_key"], chat_id, response_id, candidate_id),
+    )
+    if not account_matches(owner, current_account):
+        raise PermissionError("Approval release account changed")
+
+
+def release_unmatched_web_task_delete(
+    db: sqlite3.Connection,
+    chat_id: str,
+    response_id: str,
+    candidate_id: str,
+    *,
+    title_digest: str,
+    owner: str,
+    current_account: str | None,
+) -> None:
+    if not account_matches(owner, current_account):
+        return
+    scope = _account_parameters(owner)
+    claims = db.execute(
+        """SELECT account_key,state FROM web_task_approval_claims
+        WHERE account_key IN (?,?) AND chat_id=? AND response_id=? AND candidate_id=?""",
+        (*scope, chat_id, response_id, candidate_id),
+    ).fetchall()
+    rules = db.execute(
+        """SELECT account_key FROM web_task_delete_claims
+        WHERE account_key IN (?,?) AND chat_id=? AND title_digest=?""",
+        (*scope, chat_id, title_digest),
+    ).fetchall()
+    if (
+        len(claims) != 1
+        or claims[0]["state"] != "claimed"
+        or len(rules) > 1
+        or (rules and rules[0]["account_key"] != claims[0]["account_key"])
+    ):
+        return
+    stored_owner = claims[0]["account_key"]
+    if db.execute(
+        """DELETE FROM web_task_approval_claims WHERE account_key=? AND chat_id=? AND response_id=?
+                     AND candidate_id=? AND state='claimed'""",
+        (stored_owner, chat_id, response_id, candidate_id),
+    ).rowcount:
+        db.execute(
+            "DELETE FROM web_task_delete_claims WHERE account_key=? AND chat_id=? AND title_digest=?",
+            (stored_owner, chat_id, title_digest),
+        )
+    if not account_matches(owner, current_account):
+        raise PermissionError("Approval release account changed")
+
+
+def finish_web_task_approval(
+    db: sqlite3.Connection,
+    chat_id: str,
+    response_id: str,
+    candidate_id: str,
+    *,
+    continuation_verified: bool,
+    owner: str,
+    current_account: str | None,
+) -> None:
+    if not account_matches(owner, current_account):
+        return
+    state = "continuation_observed" if continuation_verified else "dispatch_unverified"
+    claims = db.execute(
+        """SELECT account_key,state FROM web_task_approval_claims
+        WHERE account_key IN (?,?) AND chat_id=? AND response_id=? AND candidate_id=?""",
+        (*_account_parameters(owner), chat_id, response_id, candidate_id),
+    ).fetchall()
+    if len(claims) != 1 or claims[0]["state"] != "claimed":
+        return
+    db.execute(
+        """UPDATE web_task_approval_claims SET state=? WHERE account_key=? AND chat_id=?
+                  AND response_id=? AND candidate_id=? AND state='claimed'""",
+        (state, claims[0]["account_key"], chat_id, response_id, candidate_id),
+    )
+    if not account_matches(owner, current_account):
+        raise PermissionError("Approval finish account changed")
+
+
+def begin_task_input(
+    db: sqlite3.Connection,
+    operation_id: str,
+    input_id: str,
+    *,
+    response_id: str,
+    candidate_id: str,
+    worker_token: str,
+    expected_worker_token: str | None = None,
+    account: str,
+    now: float,
+) -> bool:
+    if db.execute("SELECT 1 FROM task_inputs WHERE operation_id=? AND input_id=?", (operation_id, input_id)).fetchone():
+        return False
+    row = db.execute("SELECT * FROM operations WHERE operation_id=?", (operation_id,)).fetchone()
+    if (
+        row is None
+        or not account_matches(row["account_key"], account)
+        or row["operation"] != "gemini_run_task"
+        or not row["cleanup_protected"]
+        or row["upstream_response_id"] != response_id
+        or row["upstream_candidate_id"] != candidate_id
+        or not row["upstream_chat_id"]
+        or (expected_worker_token is not None and row["worker_token"] != expected_worker_token)
+        or row["state"] in {"completed", "failed", "unavailable", "cancelled"}
+        or db.execute("SELECT 1 FROM operation_artifacts WHERE operation_id=?", (operation_id,)).fetchone()
+    ):
+        return False
+    if db.execute(
+        """SELECT 1 FROM web_task_approval_claims WHERE account_key IN (?,?) AND chat_id=?
+                     AND response_id=? AND candidate_id=?""",
+        (*_account_parameters(account), row["upstream_chat_id"], response_id, candidate_id),
+    ).fetchone():
+        return False
+    db.execute(
+        "INSERT INTO task_inputs VALUES (?,?,?,?,?,?)",
+        (operation_id, input_id, row["account_key"], response_id, candidate_id, now),
+    )
+    db.execute(
+        """UPDATE operations SET state='queued',phase='task_input_dispatched',
+                  upstream_response_id=NULL,upstream_candidate_id=NULL,worker_token=?,worker_pid=NULL,
+                  heartbeat_at=?,updated_at=?,verification_status=?,error_code=NULL WHERE operation_id=?""",
+        (
+            worker_token,
+            now,
+            now,
+            "automatic_input_dispatched" if expected_worker_token is not None else "explicit_input_dispatched",
+            operation_id,
+        ),
+    )
+    return True

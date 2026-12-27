@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-import pytest
 
 from gemini_web_core import thinking_client as tc_module
 from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
@@ -177,4 +176,3 @@ def test_generate_forces_fresh_init_when_init_rpc_leaves_registry_empty(monkeypa
     assert len(init_calls) == 1
     assert init_calls[0]["use_bootstrap_cache"] is False
     assert len(result) == 1
-
