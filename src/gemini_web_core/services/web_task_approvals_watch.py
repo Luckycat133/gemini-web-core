@@ -40,7 +40,7 @@ class _ApprovalConnection:
         if manager is not None:
             await manager.reset_async()
 
-    async def scan(self, watcher: _attr("WebTaskApprovalWatcher"), shared: Any, store: OperationStore) -> None:
+    async def scan(self, watcher: Any, shared: Any, store: OperationStore) -> None:
         from ..client_manager import ClientManager
         from .web_context_transport import WebContextUnavailable
 
@@ -195,7 +195,11 @@ async def watch_web_task_approvals() -> None:
                 else:
                     consecutive_failures += 1
                     consecutive_rate_limits = 0
-                    is_auth_error = _attr("is_managed_auth_error") or type(error).__name__ == "AuthError"
+                    managed_auth_cls = _attr("ClientAuthenticationRequired")
+                    is_managed_auth_error = (
+                        isinstance(error, managed_auth_cls) if isinstance(managed_auth_cls, type) else False
+                    )
+                    is_auth_error = is_managed_auth_error or type(error).__name__ == "AuthError"
                     is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
                     active_busy = _attr("_has_active_gateway_requests")()
                     # Metadata failures do not establish a broken shared transport.
@@ -203,7 +207,7 @@ async def watch_web_task_approvals() -> None:
                     # new verified credentials already bypass that gate without a reset.
                     should_recover = (
                         not active_busy
-                        and not _attr("is_managed_auth_error")
+                        and not is_managed_auth_error
                         and not is_context_hiccup
                         and (is_auth_error or consecutive_failures >= _attr("_WATCHER_RECOVERY_FAILURE_THRESHOLD"))
                     )
