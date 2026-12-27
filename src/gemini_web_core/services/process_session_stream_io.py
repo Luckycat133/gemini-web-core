@@ -70,7 +70,7 @@ async def post_prompt_with_retry(
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
 ) -> Any:
-    max_connect_attempts = 3
+    max_connect_attempts = 2
     for attempt in range(max_connect_attempts):
         verify_attachment_account()
         on_prompt_submitted(True)

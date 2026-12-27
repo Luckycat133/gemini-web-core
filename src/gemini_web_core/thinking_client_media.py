@@ -78,7 +78,6 @@ class AnimatedGeneratedImage(GeneratedImage):
             raise
 
 
-
 class ThinkingClientMediaMixin:
     def _build_animated_gif_images(
         self,
@@ -325,4 +324,3 @@ class ThinkingClientMediaMixin:
                     merged = f"{result[0].rstrip()}\n\n{header}{doc_body}".strip()
                     result = (merged, *result[1:])
         return result
-

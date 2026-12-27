@@ -129,11 +129,13 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
     Returns the verified active ``__Secure-1PSID`` (which may be a rotated PSID when
     reloaded from a fresh verified same-profile disk cache) or ``None`` on failure.
     """
-    from ..browser_session_cache import _browser_session_source_matches
+    from ..browser_session_cache import (
+        _browser_session_source_matches,
+        _save_verified_browser_session_cache,
+    )
     from ..client_manager import (
         _configured_browser_profile,
         _load_verified_browser_session_cache,
-        _save_verified_browser_session_cache,
         _verified_browser_session_cache_signature,
     )
 
@@ -183,7 +185,7 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
 
         refreshed = await refresh_browser_cookies_on_demand(bound_psid)
         if refreshed is not None:
-            from ..cookie_manager import BrowserCookieDiscovery
+            from ..cookie_types import BrowserCookieDiscovery
 
             discovery = BrowserCookieDiscovery(cookies=refreshed.cookies, source=refreshed.source)
             previous_signature = refreshed.signature

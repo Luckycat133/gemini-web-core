@@ -8,6 +8,7 @@ import os
 import socket
 import time
 from typing import TYPE_CHECKING
+
 if TYPE_CHECKING:
     from .client_manager_models import _ConfiguredBrowserProfile
 from typing import Any, Callable, Dict, Optional

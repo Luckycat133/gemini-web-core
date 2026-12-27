@@ -1,4 +1,5 @@
 """Regression tests for processSession stall detection, auth upload guard, and stream dedup."""
+
 from __future__ import annotations
 import asyncio
 import hashlib
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from gemini_web_core.services import process_session_transport as ps
 from gemini_web_core.services.process_session_protocol import PS_CONTINUATION_PREFIX
+
 
 def test_post_submit_get_401_raises_uncertain_not_retryable_auth_error(monkeypatch):
     from curl_cffi import requests as curl_requests
@@ -71,6 +73,7 @@ def test_post_submit_get_401_raises_uncertain_not_retryable_auth_error(monkeypat
 
     asyncio.run(run())
 
+
 def test_shell_config_cache_evicts_stale_account_entries(monkeypatch):
     from curl_cffi import requests as curl_requests
 
@@ -101,6 +104,7 @@ def test_shell_config_cache_evicts_stale_account_entries(monkeypatch):
     asyncio.run(run())
     keys = [k for k in ps._SHELL_CONFIG_CACHE if k.startswith("acct-evict:")]
     assert len(keys) == 1
+
 
 def test_handshake_retry_invalidates_shell_cache_logs_cause_and_succeeds(monkeypatch, caplog):
     import logging
@@ -178,6 +182,7 @@ def test_handshake_retry_invalidates_shell_cache_logs_cause_and_succeeds(monkeyp
     assert "status=502" in retry_logs[0]
     assert "backoff_s=" in retry_logs[0]
 
+
 def test_handshake_retry_stops_immediately_on_auth_error(monkeypatch):
     from curl_cffi import requests as curl_requests
     from gemini_web_core import client_manager
@@ -228,6 +233,7 @@ def test_handshake_retry_stops_immediately_on_auth_error(monkeypatch):
     asyncio.run(run())
     assert handshake_posts == 1
     assert slept == []
+
 
 def test_init_and_prompt_retry_on_pre_dispatch_ssl_connect_error(monkeypatch, caplog):
     import base64
@@ -338,6 +344,7 @@ def test_init_and_prompt_retry_on_pre_dispatch_ssl_connect_error(monkeypatch, ca
     assert any("prompt_connect_retry" in r.message for r in caplog.records)
     assert len(slept) == 2
 
+
 def test_cleanup_store_schedule_deterministic_now_and_framing_exports(tmp_path, monkeypatch):
     from gemini_web_core.infrastructure.cleanup_store import CleanupStore
     from gemini_web_core.services import process_session_dispatch, process_session_framing
@@ -364,6 +371,7 @@ def test_cleanup_store_schedule_deterministic_now_and_framing_exports(tmp_path, 
         ["c_1", "", "", f"{PS_CONTINUATION_PREFIX}tok_1"]
     ) == ("c_1", "tok_1")
     assert process_session_dispatch.supports_process_session_files(SimpleNamespace(cookies={"__Secure-1PSID": "x"}))
+
 
 def test_assert_attachment_scope_denies_mismatched_session_account_and_env(monkeypatch):
     from gemini_web_core.services import process_session_dispatch

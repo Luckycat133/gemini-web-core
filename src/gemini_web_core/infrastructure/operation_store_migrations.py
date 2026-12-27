@@ -33,13 +33,13 @@ def read_schema_ready(connection: sqlite3.Connection) -> bool:
 
 
 def initialize_schema(connection: sqlite3.Connection, *, read_only: bool = False) -> None:
-    if not read_only:
-        try:
-            connection.execute("PRAGMA journal_mode = WAL")
-            connection.execute("PRAGMA synchronous = NORMAL")
-        except sqlite3.OperationalError:
-            # :memory: or read-only filesystems cannot switch journal mode.
-            pass
+    _ = read_only
+    try:
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("PRAGMA synchronous = NORMAL")
+    except sqlite3.OperationalError:
+        # :memory: or read-only filesystems cannot switch journal mode.
+        pass
     connection.execute("BEGIN IMMEDIATE")
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
@@ -170,3 +170,4 @@ def initialize_schema(connection: sqlite3.Connection, *, read_only: bool = False
         """CREATE TRIGGER IF NOT EXISTS operation_image_sources_delete AFTER DELETE ON operations
             BEGIN DELETE FROM operation_image_sources WHERE operation_id=OLD.operation_id; END"""
     )
+    connection.commit()

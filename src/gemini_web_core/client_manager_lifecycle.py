@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sys
 import time
 from typing import Any, Dict, Optional
 
@@ -27,13 +28,13 @@ from .client_manager_health import (
 from .client_manager_models import (
     ClientAuthenticationRequired,
     ClientInitializationResetError,
-    ClientRateLimited,
 )
 from .client_manager_health import (
     maybe_schedule_proactive_browser_refresh,
     run_proactive_browser_refresh,
 )
 from .sdk_auth_logging import suppress_sdk_auth_logs
+from .client_manager_restore import discover_restore_cookies
 from .client_manager_models import get_configured_proxy, get_extra_cookies
 
 try:
@@ -51,9 +52,17 @@ except Exception:
 logger = logging.getLogger(__name__)
 
 
+def _cm_attr(name: str, default: Any) -> Any:
+    cm = sys.modules.get("gemini_web_core.client_manager")
+    if cm is not None and hasattr(cm, name):
+        return getattr(cm, name)
+    return default
+
+
 def classify_exception(error):
     class _Info:
-        error_code = 'AUTH_ERROR'
+        error_code = "AUTH_ERROR"
+
     return _Info()
 
 
@@ -67,21 +76,24 @@ class ClientManagerLifecycleMixin:
     """Client initialization, browser cookie restoration, and retirement lifecycle."""
 
     def ensure_browser_cookie(self) -> None:
-        """Bind a verified browser session when no credential is configured."""
         self._check_rate_limit()
         if os.environ.get("GEMINI_PSID"):
             return
-        if not browser_cookie_auto_load_enabled():
+        if not _cm_attr("browser_cookie_auto_load_enabled", browser_cookie_auto_load_enabled)():
             raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_AUTO_LOAD_DISABLED")
-        if not COOKIE_MANAGER_AVAILABLE:
+        if not _cm_attr("COOKIE_MANAGER_AVAILABLE", COOKIE_MANAGER_AVAILABLE):
             raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_DEPENDENCY_MISSING")
+
+        sig_fn = _cm_attr("_verified_browser_session_cache_signature", _verified_browser_session_cache_signature)
+        load_fn = _cm_attr("_load_verified_browser_session_cache", _load_verified_browser_session_cache)
+        manager_fn = _cm_attr("get_cookie_manager", get_cookie_manager)
 
         with self._browser_auth_lock:
             self._check_rate_limit()
             if os.environ.get("GEMINI_PSID"):
                 return
             if self.browser_auth_reason and time.monotonic() < self._browser_retry_at:
-                current_sig = _verified_browser_session_cache_signature()
+                current_sig = sig_fn()
                 if (
                     self.browser_auth_reason == "BROWSER_COOKIE_ACCESS_DENIED"
                     and current_sig is not None
@@ -92,15 +104,15 @@ class ClientManagerLifecycleMixin:
                     self._rejected_stale_cache_sig = None
                 else:
                     raise ClientAuthenticationRequired(auth_reason=self.browser_auth_reason)
-            manager = get_cookie_manager()
-            cached_sig = _verified_browser_session_cache_signature()
-            cached = _load_verified_browser_session_cache()
+            manager = manager_fn()
+            cached_sig = sig_fn()
+            cached = load_fn()
             used_stale_helper_cache = False
             if cached is None and (cached_sig is None or cached_sig != self._rejected_stale_cache_sig):
                 from .services.browser_cookie_refresh import _installed_on_demand_helper
 
                 if _installed_on_demand_helper():
-                    cached = _load_verified_browser_session_cache(allow_stale=True)
+                    cached = load_fn(allow_stale=True)
                     used_stale_helper_cache = cached is not None
             if cached is not None and (cached_sig is None or cached_sig != self._rejected_stale_cache_sig):
                 cached_cookies, cached_source = cached
@@ -142,12 +154,12 @@ class ClientManagerLifecycleMixin:
             psid = discovery.cookies.get("__Secure-1PSID")
             if not psid:
                 if discovery.reason == "BROWSER_COOKIE_ACCESS_DENIED":
-                    stale_sig = _verified_browser_session_cache_signature()
+                    stale_sig = sig_fn()
                     if stale_sig is not None and stale_sig == self._rejected_stale_cache_sig:
                         self.browser_auth_reason = "BROWSER_COOKIE_ACCESS_DENIED"
                         self._browser_retry_at = time.monotonic() + 10
                         raise ClientAuthenticationRequired(auth_reason=self.browser_auth_reason)
-                    fallback = _load_verified_browser_session_cache(allow_stale=True)
+                    fallback = load_fn(allow_stale=True)
                     if fallback is not None:
                         fallback_cookies, fallback_source = fallback
                         fallback_psid = fallback_cookies["__Secure-1PSID"]
@@ -230,14 +242,16 @@ class ClientManagerLifecycleMixin:
                 if self._initialized:
                     if _explicitly_unauthenticated(client):
                         cookie_source = ""
-                        if COOKIE_MANAGER_AVAILABLE:
+                        cookie_mgr_available = _cm_attr("COOKIE_MANAGER_AVAILABLE", COOKIE_MANAGER_AVAILABLE)
+                        get_cookie_mgr = _cm_attr("get_cookie_manager", get_cookie_manager)
+                        if cookie_mgr_available:
                             try:
-                                cookie_info = get_cookie_manager().get_cookie()
+                                cookie_info = get_cookie_mgr().get_cookie()
                                 cookie_source = str(getattr(cookie_info, "source", "") or "")
                             except Exception:
                                 cookie_source = ""
                         if (
-                            COOKIE_MANAGER_AVAILABLE
+                            cookie_mgr_available
                             and browser_cookie_auto_load_enabled()
                             and cookie_source.startswith(("browser_", "browser_worker"))
                         ):
@@ -258,7 +272,7 @@ class ClientManagerLifecycleMixin:
                             not retried_browser_reload
                             and disk_stat is not None
                             and disk_stat != self._loaded_cache_stat
-                            and COOKIE_MANAGER_AVAILABLE
+                            and _cm_attr("COOKIE_MANAGER_AVAILABLE", COOKIE_MANAGER_AVAILABLE)
                             and browser_cookie_auto_load_enabled()
                         ):
                             disk_sig = _verified_browser_session_cache_signature()
@@ -281,7 +295,12 @@ class ClientManagerLifecycleMixin:
                                         fresh_disk = _load_verified_browser_session_cache(allow_stale=False)
                                         try:
                                             bound_source = str(
-                                                getattr(get_cookie_manager().get_cookie(), "source", "") or ""
+                                                getattr(
+                                                    _cm_attr("get_cookie_manager", get_cookie_manager)().get_cookie(),
+                                                    "source",
+                                                    "",
+                                                )
+                                                or ""
                                             )
                                         except Exception:
                                             bound_source = ""
@@ -350,10 +369,14 @@ class ClientManagerLifecycleMixin:
             self,
             loop,
             disk_stat,
-            cookie_manager_available=COOKIE_MANAGER_AVAILABLE,
-            browser_cookie_auto_load_enabled=browser_cookie_auto_load_enabled,
-            proactive_refresh_seconds=_proactive_browser_refresh_seconds,
-            get_cookie_manager=get_cookie_manager,
+            cookie_manager_available=_cm_attr("COOKIE_MANAGER_AVAILABLE", COOKIE_MANAGER_AVAILABLE),
+            browser_cookie_auto_load_enabled=_cm_attr(
+                "browser_cookie_auto_load_enabled", browser_cookie_auto_load_enabled
+            ),
+            proactive_refresh_seconds=_cm_attr(
+                "_proactive_browser_refresh_seconds", _proactive_browser_refresh_seconds
+            ),
+            get_cookie_manager=_cm_attr("get_cookie_manager", get_cookie_manager),
             logger=logger,
         )
 
@@ -369,9 +392,10 @@ class ClientManagerLifecycleMixin:
             from gemini_webapi.exceptions import AuthError
 
             cookie_source = ""
-            if COOKIE_MANAGER_AVAILABLE:
+            cookie_mgr_available = _cm_attr("COOKIE_MANAGER_AVAILABLE", COOKIE_MANAGER_AVAILABLE)
+            if cookie_mgr_available:
                 try:
-                    cookie_info = get_cookie_manager().get_cookie()
+                    cookie_info = _cm_attr("get_cookie_manager", get_cookie_manager)().get_cookie()
                     cookie_source = str(getattr(cookie_info, "source", "") or "")
                 except Exception:
                     cookie_source = ""
@@ -519,22 +543,21 @@ class ClientManagerLifecycleMixin:
         """Reinitialize an undispatched client or build a verified replacement for a live client."""
         from gemini_webapi.exceptions import AuthError
 
-        if not COOKIE_MANAGER_AVAILABLE or not browser_cookie_auto_load_enabled():
+        if (
+            not _cm_attr("COOKIE_MANAGER_AVAILABLE", COOKIE_MANAGER_AVAILABLE)
+            or not _cm_attr("browser_cookie_auto_load_enabled", browser_cookie_auto_load_enabled)()
+        ):
             reason = (
-                "BROWSER_COOKIE_AUTO_LOAD_DISABLED" if COOKIE_MANAGER_AVAILABLE else "BROWSER_COOKIE_DEPENDENCY_MISSING"
+                "BROWSER_COOKIE_AUTO_LOAD_DISABLED"
+                if _cm_attr("COOKIE_MANAGER_AVAILABLE", COOKIE_MANAGER_AVAILABLE)
+                else "BROWSER_COOKIE_DEPENDENCY_MISSING"
             )
             raise ClientAuthenticationRequired(auth_reason=auth_reason, browser_auth_reason=reason)
-        manager = get_cookie_manager()
+        manager = _cm_attr("get_cookie_manager", get_cookie_manager)()
         old_psid = os.environ.get("GEMINI_PSID", "")
         if not old_psid:
             raise ClientAuthenticationRequired(auth_reason=auth_reason)
-        cookies: Dict[str, str] = {}
-        resolved_source = "browser_chrome"
-        from_disk_cache = False
-        rotated_from_disk_cache = False
-        target_psid = old_psid
-        disk_sig = _verified_browser_session_cache_signature()
-        published_payload: tuple[Dict[str, str], str] | None = None
+        disk_sig = _cm_attr("_verified_browser_session_cache_signature", _verified_browser_session_cache_signature)()
         current_cookie_source = str(getattr(manager.get_cookie(), "source", "") or "")
 
         def generation_current() -> bool:
@@ -544,97 +567,41 @@ class ClientManagerLifecycleMixin:
                     and self._client is client
                     and os.environ.get("GEMINI_PSID", "") == old_psid
                 )
-            cached = _load_verified_browser_session_cache(allow_stale=True)
+            cached = _cm_attr("load_verified_browser_session_cache", _load_verified_browser_session_cache)(
+                allow_stale=True
+            )
             cached_psid = cached[0].get("__Secure-1PSID", "") if cached else ""
             return (
                 current
                 and (not cached_psid or cached_psid == target_psid)
                 and (published_payload is None or cached == published_payload)
-                and _verified_browser_session_cache_signature() == disk_sig
+                and _cm_attr("_verified_browser_session_cache_signature", _verified_browser_session_cache_signature)()
+                == disk_sig
             )
 
-        disk_cached = _load_verified_browser_session_cache(allow_stale=True)
-        if disk_cached is not None:
-            disk_cookies, disk_source = disk_cached
-            disk_psid = disk_cookies.get("__Secure-1PSID", "")
-            disk_psidts = disk_cookies.get("__Secure-1PSIDTS", "")
-            old_psidts = os.environ.get("GEMINI_PSIDTS", "")
-            if (
-                disk_psid == old_psid
-                and (disk_sig is None or disk_sig != self._rejected_stale_cache_sig)
-                and (
-                    (disk_psidts and disk_psidts != old_psidts)
-                    or (disk_sig is not None and disk_sig != self._loaded_cache_sig)
-                )
-            ):
-                cookies = disk_cookies
-                resolved_source = disk_source
-                from_disk_cache = True
-                logger.info("Reloading fresher verified browser session cache from disk source=%s", resolved_source)
-            elif (
-                disk_psid
-                and disk_psid != old_psid
-                and disk_sig is not None
-                and disk_sig != self._rejected_stale_cache_sig
-                and disk_sig != self._loaded_cache_sig
-                and _browser_session_source_matches(current_cookie_source, disk_source)
-            ):
-                fresh_disk = _load_verified_browser_session_cache(allow_stale=False)
-                if (
-                    fresh_disk is not None
-                    and fresh_disk[0].get("__Secure-1PSID") == disk_psid
-                    and _browser_session_source_matches(current_cookie_source, fresh_disk[1])
-                ):
-                    cookies = fresh_disk[0]
-                    resolved_source = fresh_disk[1]
-                    from_disk_cache = True
-                    rotated_from_disk_cache = True
-                    target_psid = disk_psid
-                    logger.info(
-                        "Reloading rotated verified browser session cache from disk source=%s",
-                        resolved_source,
-                    )
-        if not from_disk_cache:
-            from .services.browser_cookie_refresh import refresh_browser_cookies_on_demand
-
-            cookie_source = str(getattr(manager.get_cookie(), "source", "") or "")
-            refreshed = (
-                await refresh_browser_cookies_on_demand(old_psid)
-                if cookie_source.startswith(("browser_", "browser_worker"))
-                else None
-            )
-            if refreshed is not None:
-                cookies, resolved_source, disk_sig = refreshed.cookies, refreshed.source, refreshed.signature
-                published_payload = (cookies, resolved_source)
-                from_disk_cache = True
-        if not from_disk_cache:
-            try:
-                discovery = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        manager.discover_browser_cookies,
-                        expected_psid=old_psid,
-                        **_configured_browser_profile(),
-                    ),
-                    timeout=60,
-                )
-            except Exception as error:
-                if classify_exception(error).error_code == "RATE_LIMITED":
-                    raise ClientRateLimited() from None
-                self.browser_auth_reason = "BROWSER_COOKIE_AUTH_UNVERIFIED"
-                raise ClientAuthenticationRequired(
-                    auth_reason=auth_reason,
-                    browser_auth_reason=self.browser_auth_reason,
-                ) from None
-            if discovery.reason == "BROWSER_COOKIE_RATE_LIMITED":
-                raise ClientRateLimited()
-            cookies = discovery.cookies
-            resolved_source = discovery.source or "browser_chrome"
+        (
+            cookies,
+            resolved_source,
+            from_disk_cache,
+            rotated_from_disk_cache,
+            target_psid,
+            disk_sig,
+            published_payload,
+            discovery_reason,
+        ) = await discover_restore_cookies(
+            self,
+            manager,
+            old_psid,
+            current_cookie_source,
+            disk_sig,
+            auth_reason,
+        )
         psid = cookies.get("__Secure-1PSID")
         if psid != target_psid or os.environ.get("GEMINI_PSID", "") != old_psid:
             self.browser_auth_reason = (
                 "BROWSER_COOKIE_ACCOUNT_MISMATCH"
                 if from_disk_cache
-                else (discovery.reason or "BROWSER_COOKIE_ACCOUNT_MISMATCH")
+                else (discovery_reason or "BROWSER_COOKIE_ACCOUNT_MISMATCH")
             )
             if self.browser_auth_reason == "BROWSER_COOKIE_ACCESS_DENIED":
                 stale_sig = self._loaded_cache_sig or disk_sig
@@ -751,6 +718,7 @@ class ClientManagerLifecycleMixin:
     def _create_client(self) -> None:
         """创建新的客户端实例"""
         from .client_manager import validate_config
+
         validate_config()
         psid = os.environ.get("GEMINI_PSID")
         psidts = os.environ.get("GEMINI_PSIDTS", "")

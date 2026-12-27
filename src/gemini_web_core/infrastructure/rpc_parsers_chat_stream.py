@@ -121,19 +121,8 @@ def parse_music_chat_turn_evidence(body: Any, *, rid: str, rcid: str) -> RPCPars
         return RPCParseResult("changed_shape")
     if "73" in group:
         card = group["73"]
-        if (
-            isinstance(rich, list)
-            and len(rich) == 1
-            and set(group) == {"8", "73"}
-            and group["8"] == []
-            and isinstance(card, list)
-            and len(card) == 4
-            and card[0] is None
-            and card[1] == "Generating your track"
-            and card[2] is None
-            and type(card[3]) is int
-            and card[3] == 3
-        ):
+        ok = isinstance(rich, list) and len(rich) == 1 and set(group) == {"8", "73"} and group["8"] == []
+        if ok and isinstance(card, list) and card == [None, "Generating your track", None, 3] and type(card[3]) is int:
             return RPCParseResult("rejected")
         return RPCParseResult("changed_shape")
     cards = group.get("87", [])
@@ -348,20 +337,17 @@ def parse_task_browser_credentials(body: Any, **_: Any) -> RPCParseResult:
     if not isinstance(body, list) or not body or not isinstance(body[0], list) or len(body[0]) > 32:
         return RPCParseResult("changed_shape")
     for server in body[0]:
+        urls = server[0] if isinstance(server, list) and server and isinstance(server[0], list) else None
         if (
-            not isinstance(server, list)
-            or not server
+            urls is None
             or len(server) > 3
-            or not isinstance(server[0], list)
-            or not server[0]
-            or len(server[0]) > 32
+            or not urls
+            or len(urls) > 32
             or any(
-                not isinstance(url, str)
-                or len(url) > 2048
-                or not url.startswith(("stun:", "stuns:", "turn:", "turns:"))
-                for url in server[0]
+                not isinstance(u, str) or len(u) > 2048 or not u.startswith(("stun:", "stuns:", "turn:", "turns:"))
+                for u in urls
             )
-            or any(value is not None and (not isinstance(value, str) or len(value) > 16384) for value in server[1:])
+            or any(v is not None and (not isinstance(v, str) or len(v) > 16384) for v in server[1:])
         ):
             return RPCParseResult("changed_shape")
     return RPCParseResult("success" if body[0] else "empty", value=body[0])
@@ -565,12 +551,9 @@ def _parse_completed_media_turn(
 
     def has_location(item: Any) -> bool:
         if isinstance(item, str):
-            return any(prefix in item.lower() for prefix in ("https://", "http://", "blob:", "data:"))
-        if isinstance(item, (list, tuple)):
-            return any(has_location(child) for child in item)
-        if isinstance(item, dict):
-            return any(has_location(child) for child in item.values())
-        return False
+            return any(p in item.lower() for p in ("https://", "http://", "blob:", "data:"))
+        vals = item.values() if isinstance(item, dict) else (item if isinstance(item, (list, tuple)) else ())
+        return any(has_location(child) for child in vals)
 
     rich_verified = (
         parse_music_chat_turn_evidence(body, rid=rid, rcid=rcid).status == "rejected"
@@ -696,7 +679,7 @@ def parse_remy_schedule_object(raw: Any, **_: Any) -> RPCParseResult:
         if not isinstance(raw, list) or not raw:
             raise ValueError("Invalid object")
 
-        def f(n: int) -> Any:
+        def f(n):
             return _remy_field(raw, n)
 
         schedule_id = f(1)
@@ -707,11 +690,8 @@ def parse_remy_schedule_object(raw: Any, **_: Any) -> RPCParseResult:
                 raise ValueError("Invalid string")
         if f(3) is not None and type(f(3)) is not bool:
             raise ValueError("Unknown read-only flag shape")
-        status, kind = f(10), f(25)
-        if status is None:
-            status = 0
-        if kind is None:
-            kind = 0
+        status = 0 if f(10) is None else f(10)
+        kind = 0 if f(25) is None else f(25)
         if type(status) is not int or status < 0 or type(kind) is not int or kind < 0:
             raise ValueError("Invalid enum")
         if f(26) is not None and (type(f(26)) is not int or f(26) < 0):
@@ -732,22 +712,24 @@ def parse_remy_schedule_object(raw: Any, **_: Any) -> RPCParseResult:
         revision = hashlib.sha256(
             json.dumps(projection, ensure_ascii=False, separators=(",", ":")).encode()
         ).hexdigest()
-        result = {
-            "schedule_id": schedule_id,
-            "title": f(2) or "",
-            "instructions": f(8) or "",
-            "timezone": f(7) or "",
-            "status": status,
-            "kind": kind,
-            "trigger": trigger,
-            "conversation_id": f(12),
-            "project_id": f(27),
-            "starts_at": _remy_timestamp(f(14)),
-            "ends_at": _remy_timestamp(f(15)),
-            "editable": editable,
-            "revision": revision,
-        }
-        return RPCParseResult("success", value=result)
+        return RPCParseResult(
+            "success",
+            value={
+                "schedule_id": schedule_id,
+                "title": f(2) or "",
+                "instructions": f(8) or "",
+                "timezone": f(7) or "",
+                "status": status,
+                "kind": kind,
+                "trigger": trigger,
+                "conversation_id": f(12),
+                "project_id": f(27),
+                "starts_at": _remy_timestamp(f(14)),
+                "ends_at": _remy_timestamp(f(15)),
+                "editable": editable,
+                "revision": revision,
+            },
+        )
     except (ValueError, OverflowError, OSError, TypeError):
         return RPCParseResult("changed_shape")
 

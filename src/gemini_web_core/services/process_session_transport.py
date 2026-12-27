@@ -393,84 +393,9 @@ async def stream_process_session(
                 raise RuntimeError(f"processSession init failed (HTTP {r2.status_code})")
 
             reader_deadline = time.monotonic() + timeout + 10.0
-
-            async def _reader() -> None:
-                await run_stream_reader(
-                    session,
-                    RequestException,
-                    post_checked,
-                    handshake,
-                    verify_attachment_account,
-                    mark_http_unhealthy,
-                    queue,
-                    prompt_ready,
-                    get_connected,
-                    shared_state,
-                    shared_config,
-                )
-
-            reader_task = asyncio.create_task(_reader())
-            if not uploaded_files:
-                connect_wait = 0.35 if os.environ.get("PYTEST_CURRENT_TEST") else 1.5
-                connected_waiter = asyncio.create_task(get_connected.wait())
-                try:
-                    await asyncio.wait(
-                        {connected_waiter, reader_task},
-                        timeout=connect_wait,
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                finally:
-                    if not connected_waiter.done():
-                        connected_waiter.cancel()
-                        with suppress(asyncio.CancelledError):
-                            await connected_waiter
-            # 3. Send PromptProto (ofs=1)
-            if not uploaded_files:
-                if early_auth_error is not None:
-                    raise early_auth_error
-                if not get_connected.is_set() and reader_task.done():
-                    while not queue.empty():
-                        queued = queue.get_nowait()
-                        if isinstance(queued, BaseException):
-                            raise queued
-                    if not reader_task.cancelled():
-                        reader_exc = reader_task.exception()
-                        if reader_exc is not None:
-                            raise reader_exc
-                    if not channel_valid:
-                        raise RuntimeError("processSession GET stream closed before prompt dispatch")
-                rid_counter += 1
-                r3 = await post_prompt(
-                    PROCESS_SESSION_URL,
-                    params={
-                        "VER": "8",
-                        "gsessionid": gsessionid,
-                        "SID": sid,
-                        "RID": str(rid_counter),
-                        "AID": str(last_seq),
-                        "zx": _rand_zx(),
-                        "t": "1",
-                    },
-                    data=urllib.parse.urlencode({"count": "1", "ofs": "1", "req0___data__": prompt_b64}),
-                    headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
-                    timeout=min(20.0, timeout),
-                )
-                if r3 is not None and r3.status_code in {401, 403}:
-                    channel_valid = False
-                    invalidate_shell_config_cache(account_key)
-                    raise ProcessSessionAuthError(
-                        f"processSession prompt rejected authentication (HTTP {r3.status_code})",
-                        status_code=r3.status_code,
-                    )
-                if r3 is not None and r3.status_code != 200:
-                    if r3.status_code == 400:
-                        channel_valid = False
-                        invalidate_shell_config_cache(account_key)
-                    raise RuntimeError(f"processSession prompt send failed (HTTP {r3.status_code})")
-
             shared_state: dict[str, Any] = {
-                "gsessionid": gsessionid,
-                "sid": sid,
+                "gsessionid": "",
+                "sid": "",
                 "rid_counter": rid_counter,
                 "last_seq": last_seq,
                 "cid": cid,
@@ -518,6 +443,64 @@ async def stream_process_session(
                 "first_content_timeout": first_content_timeout,
                 "started": started,
             }
+
+            async def _reader() -> None:
+                await run_stream_reader(
+                    session,
+                    RequestException,
+                    post_checked,
+                    handshake,
+                    verify_attachment_account,
+                    mark_http_unhealthy,
+                    queue,
+                    prompt_ready,
+                    get_connected,
+                    shared_state,
+                    shared_config,
+                )
+
+            reader_task = asyncio.create_task(_reader())
+            if not uploaded_files:
+                connect_wait = 0.35 if os.environ.get("PYTEST_CURRENT_TEST") else 1.5
+                connected_waiter = asyncio.create_task(get_connected.wait())
+                try:
+                    await asyncio.wait(
+                        {connected_waiter, reader_task},
+                        timeout=connect_wait,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    if not connected_waiter.done():
+                        connected_waiter.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await connected_waiter
+            shared_state.update(
+                {
+                    "gsessionid": gsessionid,
+                    "sid": sid,
+                    "rid_counter": rid_counter,
+                    "last_seq": last_seq,
+                    "cid": cid,
+                    "r_id": r_id,
+                    "rcid": rcid,
+                    "cont_token": cont_token,
+                    "best_text": best_text,
+                    "best_thoughts": best_thoughts,
+                    "identity_reported": identity_reported,
+                    "server_cid_observed": server_cid_observed,
+                    "emitted_any_chunk": emitted_any_chunk,
+                    "terminal_observed": terminal_observed,
+                    "channel_valid": channel_valid,
+                    "sid_failure": sid_failure,
+                    "early_auth_error": early_auth_error,
+                    "recovered_cid": recovered_cid,
+                    "recovered_rid": recovered_rid,
+                    "recovered_rcid": recovered_rcid,
+                    "recovery_identity_confirmed": recovery_identity_confirmed,
+                    "prompt_submitted": prompt_submitted,
+                    "generation_deadline": generation_deadline,
+                }
+            )
 
             async def _reader() -> None:
                 await run_stream_reader(

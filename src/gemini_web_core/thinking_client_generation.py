@@ -7,9 +7,10 @@ from contextlib import contextmanager
 from dataclasses import replace
 import logging
 import os
+import sys
 from typing import Any, AsyncGenerator, Iterator
 
-from gemini_webapi.client import ChatSession
+from gemini_webapi.client import ChatSession, GeminiClient
 from gemini_webapi.constants import Model
 from gemini_webapi.exceptions import UsageLimitExceededError, TimeoutError as SDKTimeoutError
 from gemini_webapi.types import AvailableModel, GeneratedImage, ModelOutput
@@ -110,7 +111,6 @@ class AnimatedGeneratedImage(GeneratedImage):
             raise
 
 
-
 class ThinkingClientGenerationMixin:
     def __getattribute__(self, name: str) -> Any:
         if name in {"timeout", "watchdog_timeout"}:
@@ -197,15 +197,21 @@ class ThinkingClientGenerationMixin:
             raise ModelPolicyError("The model registry is unavailable before generation.")
         if not getattr(self, "_model_registry", None):
             try:
-                await self.init(
-                    timeout=self.timeout,
-                    auto_close=self.auto_close,
-                    close_delay=self.close_delay,
-                    auto_refresh=self.auto_refresh,
-                    refresh_interval=self.refresh_interval,
-                    verbose=self.verbose,
-                    watchdog_timeout=self.watchdog_timeout,
-                )
+                if self._running and type(self)._init_rpc is not GeminiClient._init_rpc and hasattr(self, "_init_rpc"):
+                    await self._init_rpc()
+                if not getattr(self, "_model_registry", None):
+                    if self._running:
+                        self._running = False
+                    await self.init(
+                        timeout=self.timeout,
+                        auto_close=self.auto_close,
+                        close_delay=self.close_delay,
+                        auto_refresh=self.auto_refresh,
+                        refresh_interval=self.refresh_interval,
+                        verbose=self.verbose,
+                        watchdog_timeout=self.watchdog_timeout,
+                        use_bootstrap_cache=False,
+                    )
             except Exception as err:
                 if type(err).__name__ in {"AuthError", "ClientAuthenticationRequired"} or isinstance(
                     err, PermissionError
@@ -415,16 +421,9 @@ class ThinkingClientGenerationMixin:
 
         use_bootstrap_cache = bool(kwargs.pop("use_bootstrap_cache", True))
         fresh_env = os.environ.get("GEMINI_API_FRESH_INIT", "").strip().lower() in {"1", "true", "yes"}
-        auto_refresh = bool(kwargs.get("auto_refresh", True))
         already_used_cache = bool(getattr(self, "_bootstrap_cache_used", False))
         pre_init_cookies = dict(getattr(self, "cookies", {}) or {})
-        if (
-            use_bootstrap_cache
-            and not fresh_env
-            and not auto_refresh
-            and not already_used_cache
-            and not getattr(self, "_running", False)
-        ):
+        if use_bootstrap_cache and not fresh_env and not already_used_cache and not getattr(self, "_running", False):
             cached = load_bootstrap_cache(pre_init_cookies)
             if cached is not None:
                 import random
@@ -465,7 +464,12 @@ class ThinkingClientGenerationMixin:
                 logger.info("Reused warm bootstrap session cache (skipped redundant homepage/bootstrap RPCs).")
                 return
 
-        await super().init(*args, **kwargs)
+        tc_mod = sys.modules.get("gemini_web_core.thinking_client")
+        gemini_client_cls = getattr(tc_mod, "GeminiClient", None)
+        if gemini_client_cls is not None and hasattr(gemini_client_cls, "init"):
+            await gemini_client_cls.init(self, *args, **kwargs)
+        else:
+            await super().init(*args, **kwargs)
         self._install_thinking_transport()
         abuse = getattr(self, "_abuse_status", None)
         if isinstance(abuse, dict) and abuse.get("is_clean") is True:
@@ -680,4 +684,3 @@ class ThinkingClientGenerationMixin:
         if not isinstance(prompt, str) or prompt.startswith(prefix):
             return prompt
         return f"{prefix}{prompt}"
-

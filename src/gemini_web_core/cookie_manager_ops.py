@@ -9,6 +9,7 @@ import errno
 import json
 import logging
 import stat
+import sys
 import threading
 import time
 from pathlib import Path
@@ -49,6 +50,9 @@ logger = logging.getLogger(__name__)
 
 
 def _cm_mod():
+    mod = sys.modules.get("gemini_web_core.cookie_manager")
+    if mod is not None:
+        return mod
     from . import cookie_manager as _mod
 
     return _mod
@@ -237,7 +241,8 @@ class CookieManagerOpsMixin:
         require_psid: bool = True,
         cookie_names: set[str] | None = None,
     ) -> list[tuple[str, dict[str, str]]]:
-        return _discovery_read_browser_candidates(
+        read_fn = getattr(_cm_mod(), "_discovery_read_browser_candidates", _discovery_read_browser_candidates)
+        return read_fn(
             browser,
             timeout_seconds,
             reasons,
@@ -370,7 +375,7 @@ class CookieManagerOpsMixin:
 
         from .client_manager import get_configured_proxy
 
-        class Any(GeminiClient):
+        class BrowserCookieProbeClient(GeminiClient):
             verified_browser_cookies: dict[str, str] | None = None
 
             async def init(self, *, timeout: float = 15, **_options: Any) -> None:
@@ -421,7 +426,9 @@ class CookieManagerOpsMixin:
                 self._running = False
                 await super().close(delay)
 
-        client = Any(cookies.get("__Secure-1PSID"), cookies.get("__Secure-1PSIDTS", ""), proxy=get_configured_proxy())
+        client = BrowserCookieProbeClient(
+            cookies.get("__Secure-1PSID"), cookies.get("__Secure-1PSIDTS", ""), proxy=get_configured_proxy()
+        )
         client.cookies = gemini_cookie_jar(cookies)
         client.account_status = None  # The SDK starts with a synthetic AVAILABLE default.
         return client

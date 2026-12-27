@@ -13,6 +13,15 @@ logger = logging.getLogger(__name__)
 class ClientManagerRetirementMixin:
     """Client detachment and asynchronous retirement helpers."""
 
+    _client: Optional[Any] = None
+    _initialized: bool = False
+    _init_task: Optional[asyncio.Task[Any]] = None
+    _client_loop: Optional[asyncio.AbstractEventLoop] = None
+    _generation: int = 0
+    _auth_retry_failure: Optional[tuple[Optional[str], Optional[str]]] = None
+    _auth_retry_inputs: Optional[tuple[int, str, Optional[str]]] = None
+    _auth_retry_at: float = 0.0
+
     def reset(self) -> None:
         """Invalidate the current client and retire it without blocking the caller."""
         client, init_task, owner_loop = self._detach_current_client()

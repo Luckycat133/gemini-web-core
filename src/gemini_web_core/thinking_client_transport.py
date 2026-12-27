@@ -99,7 +99,6 @@ class AnimatedGeneratedImage(GeneratedImage):
             raise
 
 
-
 class ThinkingClientTransportMixin:
     async def _init_rpc(self) -> None:
         token = _initializing_client.set(self)
@@ -122,6 +121,8 @@ class ThinkingClientTransportMixin:
             kwargs["current_retry"] = 0
         kwargs.setdefault("close_on_error", False)
         if readback is not None:
+            kwargs["close_on_error"] = False
+        else:
             kwargs["close_on_error"] = False
         try:
             result = await super()._batch_execute(*args, **kwargs)
@@ -294,4 +295,3 @@ class ThinkingClientTransportMixin:
 
         session.stream = stream_with_thinking  # type: ignore[method-assign]
         setattr(session, "_mcp_thinking_stream", True)
-

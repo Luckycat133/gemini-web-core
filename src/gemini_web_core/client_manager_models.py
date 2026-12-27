@@ -6,6 +6,8 @@ import threading
 from typing import Any, Dict, Optional, TypedDict
 
 from .constants import DEFAULT_CHAT_RETENTION_SECONDS
+
+
 def get_configured_proxy_with_cache(cache, ttl_seconds, logger_obj=None):
     for key in ("GEMINI_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
         val = os.environ.get(key, "").strip()
@@ -21,10 +23,6 @@ except Exception:
 
     def get_cookie_manager():
         return None
-
-
-
-
 
 
 def validate_config() -> None:

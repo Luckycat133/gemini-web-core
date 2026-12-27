@@ -78,7 +78,6 @@ class AnimatedGeneratedImage(GeneratedImage):
             raise
 
 
-
 class ThinkingClientModelsMixin:
     @staticmethod
     def _has_video_file_attachment(kwargs: dict[str, Any]) -> bool:
@@ -211,4 +210,3 @@ class ThinkingClientModelsMixin:
 
     def _resolve_gemini_4_family(self, models: list[AvailableModel], family: str) -> AvailableModel:
         return self._unique_discovered_model(self._gemini_4_family_models(models, family), family)
-

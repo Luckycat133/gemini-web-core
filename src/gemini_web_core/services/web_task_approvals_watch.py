@@ -20,6 +20,7 @@ def _approvals_mod() -> Any:
 def _attr(name: str, default: Any = None) -> Any:
     return getattr(_approvals_mod(), name, getattr(_mod, name, default))
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -91,8 +92,7 @@ class _ApprovalConnection:
 
 
 async def watch_web_task_approvals() -> None:
-    from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
-    from ..client_wrapper import get_gemini_client, initialize_client, recover_client_connection
+    from ..client_wrapper import get_gemini_client, initialize_client
     from .browser_cookie_refresh import without_browser_cookie_refresh
 
     watcher_cls = _attr("WebTaskApprovalWatcher")
@@ -171,9 +171,12 @@ async def watch_web_task_approvals() -> None:
             except Exception as error:
                 with _attr("_WEB_APPROVAL_TELEMETRY_LOCK"):
                     _attr("_WEB_APPROVAL_TELEMETRY")["last_error"] = type(error).__name__
-                    _attr("_WEB_APPROVAL_TELEMETRY")["last_error_at"] = round(getattr(time, "time", _attr("_REAL_WALL_TIME"))(), 3)
+                    _attr("_WEB_APPROVAL_TELEMETRY")["last_error_at"] = round(
+                        getattr(time, "time", _attr("_REAL_WALL_TIME"))(), 3
+                    )
                 is_rate_limited = (
-                    isinstance(error, _attr("ClientRateLimited")) or _attr("classify_exception")(error).error_code == "RATE_LIMITED"
+                    isinstance(error, _attr("ClientRateLimited"))
+                    or _attr("classify_exception")(error).error_code == "RATE_LIMITED"
                 )
                 if is_rate_limited:
                     consecutive_failures += 1
@@ -192,7 +195,6 @@ async def watch_web_task_approvals() -> None:
                 else:
                     consecutive_failures += 1
                     consecutive_rate_limits = 0
-                    is_managed_auth_error = isinstance(error, ClientAuthenticationRequired)
                     is_auth_error = _attr("is_managed_auth_error") or type(error).__name__ == "AuthError"
                     is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
                     active_busy = _attr("_has_active_gateway_requests")()

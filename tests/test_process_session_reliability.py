@@ -1,4 +1,5 @@
 """Regression tests for processSession stall detection, auth upload guard, and stream dedup."""
+
 from __future__ import annotations
 import asyncio
 import hashlib
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from gemini_web_core.services import process_session_transport as ps
 from gemini_web_core.services.streams import StreamTextAccumulator
+
 
 def test_parse_process_session_frame_marks_status_update():
     status_payload = ps.pb_bytes(
@@ -31,11 +33,13 @@ def test_parse_process_session_frame_marks_status_update():
     assert frame.has_status_update is True
     assert frame.text == "" and frame.thoughts == ""
 
+
 def test_process_session_noop_stall_disabled_by_default(monkeypatch):
     monkeypatch.delenv("GEMINI_API_PS_NOOP_STALL_SECONDS", raising=False)
     assert ps._noop_stall_timeout_seconds() == 0.0
     monkeypatch.setenv("GEMINI_API_PS_NOOP_STALL_SECONDS", "240")
     assert ps._noop_stall_timeout_seconds() == 240.0
+
 
 def test_process_session_aborts_silent_noop_stall(monkeypatch):
     from curl_cffi import requests
@@ -101,6 +105,7 @@ def test_process_session_aborts_silent_noop_stall(monkeypatch):
 
     asyncio.run(run())
 
+
 def test_upload_process_session_files_rejects_unauthenticated_client(monkeypatch, tmp_path):
     from gemini_webapi.constants import AccountStatus
 
@@ -128,12 +133,14 @@ def test_upload_process_session_files_rejects_unauthenticated_client(monkeypatch
 
     asyncio.run(run())
 
+
 def test_stream_text_accumulator_deduplicates_cumulative_revisions():
     acc = StreamTextAccumulator()
     first = acc.consume(SimpleNamespace(text="Hello world, this is a streamed prefix."))
     second = acc.consume(SimpleNamespace(text="Hello world, this is a streamed suffix!"))
     assert first == "Hello world, this is a streamed prefix."
     assert second == "suffix!"
+
 
 def test_proactive_browser_cookie_refresh_schedules_once_and_respects_suppression(monkeypatch):
     import time
@@ -178,6 +185,7 @@ def test_proactive_browser_cookie_refresh_schedules_once_and_respects_suppressio
         assert calls == ["proactive-psid"]
 
     asyncio.run(run())
+
 
 def test_process_session_detects_silent_continuation_rejection(monkeypatch):
     import base64
@@ -266,6 +274,7 @@ def test_process_session_detects_silent_continuation_rejection(monkeypatch):
 
     asyncio.run(run())
 
+
 def test_extract_process_session_server_token_decodes_json_unicode_escapes():
     token = "CAMSxQcV" + ("A" * 80) + "=="
     escaped_token = token.replace("=", "\\u003d")
@@ -273,6 +282,7 @@ def test_extract_process_session_server_token_decodes_json_unicode_escapes():
     assert ps.extract_process_session_server_token(escaped_html) == token
     assert ps.extract_process_session_server_token('{"PI9WOb":"short\\u003d"}') is None
     assert ps.extract_process_session_server_token('{"PI9WOb":"' + ("!" * 80) + '"}') is None
+
 
 def test_build_process_session_headers_uses_cors_xhr_without_stale_ua():
     headers = ps.build_process_session_headers(language="zh-CN")
@@ -286,6 +296,7 @@ def test_build_process_session_headers_uses_cors_xhr_without_stale_ua():
     assert headers["Sec-Fetch-Dest"] == "empty"
     assert headers["Sec-Fetch-User"] is None
     assert headers["Upgrade-Insecure-Requests"] is None
+
 
 def test_process_session_auth_error_classified_as_auth_expired_and_invalidates_cache(monkeypatch):
     from curl_cffi import requests
@@ -327,6 +338,7 @@ def test_process_session_auth_error_classified_as_auth_expired_and_invalidates_c
 
     asyncio.run(run())
 
+
 def test_shell_config_cache_separates_rotated_psidts_and_scopes_cookies(monkeypatch):
     from curl_cffi.requests import Cookies
     from gemini_web_core import client_manager
@@ -344,6 +356,7 @@ def test_shell_config_cache_separates_rotated_psidts_and_scopes_cookies(monkeypa
     kwargs = ps._session_kwargs(c1)
     assert kwargs["proxy"] == "http://127.0.0.1:7890"
     assert isinstance(kwargs["cookies"], Cookies)
+
 
 def test_session_service_expiry_checks_updated_at(monkeypatch):
     from gemini_web_core.session_manager import SessionService
@@ -363,6 +376,7 @@ def test_session_service_expiry_checks_updated_at(monkeypatch):
     now[0] = 1120.0  # updated_at + 70 > 60
     svc.cleanup_expired_sessions()
     assert sid not in svc._sessions
+
 
 def test_hot_reload_replaces_live_client_without_closing_or_clearing_in_place(monkeypatch, tmp_path):
     import json
@@ -428,6 +442,7 @@ def test_hot_reload_replaces_live_client_without_closing_or_clearing_in_place(mo
 
     asyncio.run(run())
 
+
 def test_get_configured_proxy_caches_local_probe(monkeypatch):
     from gemini_web_core import client_manager as cm
 
@@ -451,6 +466,7 @@ def test_get_configured_proxy_caches_local_probe(monkeypatch):
     assert cm.get_configured_proxy() == "http://127.0.0.1:17890"
     assert cm.get_configured_proxy() == "http://127.0.0.1:17890"
     assert calls == 1
+
 
 def test_early_reader_failure_skips_post_prompt(monkeypatch):
     from curl_cffi import requests as curl_requests
