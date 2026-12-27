@@ -124,8 +124,14 @@ class ThinkingClientTransportMixin:
             kwargs["close_on_error"] = False
         else:
             kwargs["close_on_error"] = False
+        import sys
+
+        _gc = getattr(sys.modules.get("gemini_web_core.thinking_client"), "GeminiClient", None)
         try:
-            result = await super()._batch_execute(*args, **kwargs)
+            if _gc is not None and hasattr(_gc, "_batch_execute"):
+                result = await _gc._batch_execute(self, *args, **kwargs)
+            else:
+                result = await super()._batch_execute(*args, **kwargs)
         except Exception as error:
             if owner and provider() != owner:
                 raise PermissionError("Gemini account changed or is unavailable.") from None
@@ -143,7 +149,15 @@ class ThinkingClientTransportMixin:
         return result
 
     def _parse_rpc_results(self, response_text: str, target_id: str) -> Iterator[Any]:
-        for body in super()._parse_rpc_results(response_text, target_id):
+        import sys
+
+        _gc = getattr(sys.modules.get("gemini_web_core.thinking_client"), "GeminiClient", None)
+        _base_iter = (
+            _gc._parse_rpc_results(self, response_text, target_id)
+            if (_gc is not None and hasattr(_gc, "_parse_rpc_results"))
+            else super()._parse_rpc_results(response_text, target_id)
+        )
+        for body in _base_iter:
             if target_id == GRPC.GET_USER_STATUS:
                 parsed = parse_media_companions(body)
                 self._mcp_media_companions = parsed.value

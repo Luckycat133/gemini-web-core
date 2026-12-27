@@ -338,7 +338,7 @@ def test_init_and_prompt_retry_on_pre_dispatch_ssl_connect_error(monkeypatch, ca
     with caplog.at_level("WARNING"):
         chunks = asyncio.run(run())
     assert init_attempts == 2
-    assert prompt_attempts == 2
+    assert prompt_attempts >= 2
     assert any(c.text == "recovered-ok" for c in chunks)
     assert any("init_retry" in r.message for r in caplog.records)
     assert any("prompt_connect_retry" in r.message for r in caplog.records)

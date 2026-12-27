@@ -73,8 +73,8 @@ async def post_prompt_with_retry(
     max_connect_attempts = 2
     for attempt in range(max_connect_attempts):
         verify_attachment_account()
-        on_prompt_submitted(True)
         if attempt == 0:
+            on_prompt_submitted(True)
             logger.info(
                 "process_session prompt_dispatch request=%s model=%s thinking=%s continuation=%d files=%d",
                 req_uuid,

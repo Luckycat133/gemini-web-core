@@ -75,15 +75,26 @@ class AnimatedGeneratedImage(GeneratedImage):
 
 
 class ThinkingLevelGeminiClient(
+    GeminiClient,
     ThinkingClientGenerationMixin,
     ThinkingClientMediaMixin,
     ThinkingClientModelsMixin,
     ThinkingClientTransportMixin,
-    GeminiClient,
 ):
     """Gemini client that carries the current Web UI thinking-level selector."""
 
     media_readback_scope = staticmethod(_media_readback_scope)
+
+
+for _mixin in (
+    ThinkingClientGenerationMixin,
+    ThinkingClientMediaMixin,
+    ThinkingClientModelsMixin,
+    ThinkingClientTransportMixin,
+):
+    for _attr, _value in _mixin.__dict__.items():
+        if not _attr.startswith("__") and _attr not in ThinkingLevelGeminiClient.__dict__:
+            setattr(ThinkingLevelGeminiClient, _attr, _value)
 
 
 from .thinking_request_options import (  # noqa: F401, E402

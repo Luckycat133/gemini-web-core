@@ -23,6 +23,19 @@ from .cookie_types import (  # noqa: F401
     gemini_cookie_jar as gemini_cookie_jar,
 )
 
+from .cookie_browser_discovery import (  # noqa: F401
+    browser_base_paths as _discovery_browser_base_paths,
+    browser_cookie_candidates as _discovery_browser_cookie_candidates,
+    chrome_base_path as _discovery_chrome_base_path,
+    chrome_selected_profile_directory as _discovery_chrome_selected_profile_directory,
+    discover_browser_cookies as _discovery_discover_browser_cookies,
+    has_symlink_ancestor as _has_symlink_ancestor,
+    read_browser_candidates as _discovery_read_browser_candidates,
+    read_cookie_jar as _discovery_read_cookie_jar,
+    read_firefox_profile_cookies as _discovery_read_firefox_profile_cookies,
+    read_regular_file_bounded as _read_regular_file_bounded,
+    select_named_cookie_candidate as _discovery_select_named_cookie_candidate,
+)
 from .cookie_manager_ops import CookieManagerOpsMixin
 
 logger = logging.getLogger(__name__)

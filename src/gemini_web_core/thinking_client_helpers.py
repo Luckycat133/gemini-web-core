@@ -101,7 +101,7 @@ class ThinkingClientHelpersMixin:
                 self.refresh_interval = float(kwargs.get("refresh_interval", 600))  # type: ignore[attr-defined]
                 self._bootstrap_cache_used = True  # type: ignore[attr-defined]
                 self._install_thinking_transport()  # type: ignore[attr-defined]
-                if auto_refresh and hasattr(self, "_refresh_task"):
+                if auto_refresh:
                     with suppress(Exception):
                         refresh_fn = getattr(self, "start_auto_refresh", None)
                         if callable(refresh_fn):

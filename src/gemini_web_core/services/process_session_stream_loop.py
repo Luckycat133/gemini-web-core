@@ -71,6 +71,8 @@ async def run_stream_turn(
         # 3. Send PromptProto (ofs=1)
         if not uploaded_files:
             if state["early_auth_error"] is not None:
+                if get_connected.is_set() or state["prompt_submitted"]:
+                    raise ProcessSessionUncertainError(str(state["early_auth_error"])) from state["early_auth_error"]
                 raise state["early_auth_error"]
             if not get_connected.is_set() and reader_task is not None and reader_task.done():
                 while not queue.empty():

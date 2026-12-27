@@ -197,10 +197,19 @@ class ThinkingClientGenerationMixin:
             raise ModelPolicyError("The model registry is unavailable before generation.")
         if not getattr(self, "_model_registry", None):
             try:
-                if self._running and type(self)._init_rpc is not GeminiClient._init_rpc and hasattr(self, "_init_rpc"):
+                _tl_cls = getattr(sys.modules.get("gemini_web_core.thinking_client"), "ThinkingLevelGeminiClient", None)
+                if (
+                    self._running
+                    and (
+                        "_init_rpc" in self.__dict__
+                        or (_tl_cls is not None and type(self)._init_rpc is not _tl_cls._init_rpc)
+                    )
+                    and hasattr(self, "_init_rpc")
+                ):
                     await self._init_rpc()
                 if not getattr(self, "_model_registry", None):
-                    if self._running:
+                    was_running = bool(self._running)
+                    if was_running:
                         self._running = False
                     await self.init(
                         timeout=self.timeout,
@@ -212,6 +221,8 @@ class ThinkingClientGenerationMixin:
                         watchdog_timeout=self.watchdog_timeout,
                         use_bootstrap_cache=False,
                     )
+                    if was_running and not self._running:
+                        self._running = True
             except Exception as err:
                 if type(err).__name__ in {"AuthError", "ClientAuthenticationRequired"} or isinstance(
                     err, PermissionError
@@ -421,6 +432,7 @@ class ThinkingClientGenerationMixin:
 
         use_bootstrap_cache = bool(kwargs.pop("use_bootstrap_cache", True))
         fresh_env = os.environ.get("GEMINI_API_FRESH_INIT", "").strip().lower() in {"1", "true", "yes"}
+        auto_refresh = bool(kwargs.get("auto_refresh", True))
         already_used_cache = bool(getattr(self, "_bootstrap_cache_used", False))
         pre_init_cookies = dict(getattr(self, "cookies", {}) or {})
         if use_bootstrap_cache and not fresh_env and not already_used_cache and not getattr(self, "_running", False):
@@ -457,10 +469,15 @@ class ThinkingClientGenerationMixin:
                 self.timeout = timeout
                 self.auto_close = bool(kwargs.get("auto_close", False))
                 self.close_delay = float(kwargs.get("close_delay", 450))
-                self.auto_refresh = False
+                self.auto_refresh = auto_refresh
                 self.refresh_interval = float(kwargs.get("refresh_interval", 600))
                 self._bootstrap_cache_used = True
                 self._install_thinking_transport()
+                if auto_refresh:
+                    with suppress(Exception):
+                        refresh_fn = getattr(self, "start_auto_refresh", None)
+                        if callable(refresh_fn):
+                            refresh_fn()
                 logger.info("Reused warm bootstrap session cache (skipped redundant homepage/bootstrap RPCs).")
                 return
 

@@ -24,6 +24,7 @@ from .process_session_protocol import (
     ProcessSessionAuthError,
     ProcessSessionChunk,
     ProcessSessionContinuationRejectedError,
+    ProcessSessionUncertainError,
     drain_webchannel_batches,
     parse_process_session_frame,
 )
@@ -480,7 +481,7 @@ async def run_stream_reader(
                                                 elapsed_noop,
                                             )
                                             await queue.put(
-                                                asyncio.TimeoutError(
+                                                ProcessSessionUncertainError(
                                                     "processSession stalled with noop keepalives and no server activity"
                                                 )
                                             )
