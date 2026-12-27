@@ -19,7 +19,10 @@ from .web_task_approval_cards import (
     PendingWebTaskCard,
     _card_option,
     _delete_rules,
+    _is_known_mac_attached_chat,
+    _remember_mac_attached_chat,
     _resolve_approval_model,
+    _turn_has_mac_device_bridge,
     pending_web_task_card,
 )
 
@@ -34,23 +37,54 @@ def _parent():
     return parent
 
 
+def _is_known_mac_attached_fail_closed(parent: Any, store: OperationStore, owner: str, chat_id: str) -> bool:
+    checker = getattr(parent, "_is_known_mac_attached_chat", _is_known_mac_attached_chat)
+    try:
+        return bool(checker(store, owner, chat_id))
+    except Exception:
+        logger.warning(
+            "Refusing Web Task approval (fail-closed) chat_id=%s because Mac-bridge lookup raised",
+            chat_id,
+        )
+        return True
+
+
+def _turn_has_mac_bridge_fail_closed(parent: Any, payload: Any, store: OperationStore, owner: str, chat_id: str) -> bool:
+    detector = getattr(parent, "_turn_has_mac_device_bridge", _turn_has_mac_device_bridge)
+    if detector(payload):
+        remember = getattr(parent, "_remember_mac_attached_chat", _remember_mac_attached_chat)
+        remember(store, owner, chat_id)
+        logger.warning(
+            "Refusing Web Task approval chat_id=%s because turn metadata indicates Mac device bridge",
+            chat_id,
+        )
+        return True
+    return False
+
+
 async def _approve_web_task_browser(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> bool:
     from ..thinking_client import mutation_scope
 
     parent = _parent()
     chat_id = card.chat_id
+    if getattr(card, "local_machine", False):
+        logger.warning("Refusing Web Task RPC approval on local_machine card chat_id=%s", chat_id)
+        return False
     option = getattr(_parent(), "_card_option", _card_option)(card.confirmation)
     if option is None or getattr(_parent(), "current_account_key", current_account_key)() != owner:
         return False
     identity = (chat_id, card.response_id, card.candidate_id)
-    latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(
-        await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, chat_id)
-    )
+    latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, chat_id)
+    latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(latest_turn)
     if (
         latest != card
         or not parent.web_task_approvals_enabled()
         or getattr(_parent(), "current_account_key", current_account_key)() != owner
     ):
+        return False
+    if _is_known_mac_attached_fail_closed(parent, store, owner, chat_id):
+        return False
+    if _turn_has_mac_bridge_fail_closed(parent, latest_turn, store, owner, chat_id):
         return False
     effective_model_id = card.model_id
     if effective_model_id is None:
@@ -155,6 +189,11 @@ async def _approve_google_tasks_delete(
     from ..client_manager import get_extra_cookies
 
     parent = _parent()
+    if getattr(card, "local_machine", False):
+        logger.warning("Refusing Google Tasks delete approval on local_machine card chat_id=%s", card.chat_id)
+        return False
+    if _is_known_mac_attached_fail_closed(parent, store, owner, card.chat_id):
+        return False
     title = card.delete_title
     if (
         title is None
@@ -175,9 +214,12 @@ async def _approve_google_tasks_delete(
 
     async def before_execute() -> bool:
         nonlocal claimed
-        latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(
-            await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
-        )
+        if _is_known_mac_attached_fail_closed(parent, store, owner, card.chat_id):
+            return False
+        latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
+        if _turn_has_mac_bridge_fail_closed(parent, latest_turn, store, owner, card.chat_id):
+            return False
+        latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(latest_turn)
         if (
             latest != card
             or getattr(_parent(), "current_account_key", current_account_key)() != owner
@@ -243,6 +285,31 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
     from ..client_manager import get_extra_cookies
 
     parent = _parent()
+    if getattr(card, "local_machine", False):
+        logger.warning("Refusing Web Task DOM approval on local_machine card chat_id=%s", card.chat_id)
+        return False
+    known_mac = _is_known_mac_attached_fail_closed(parent, store, owner, card.chat_id)
+    if known_mac:
+        return False
+    latest_turn = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
+    if _turn_has_mac_bridge_fail_closed(parent, latest_turn, store, owner, card.chat_id):
+        return False
+    try:
+        recent_turns = await getattr(parent, "fetch_recent_task_turns", fetch_recent_task_turns)(
+            client, card.chat_id, limit=20
+        )
+    except Exception:
+        logger.warning("Refusing Web Task DOM approval chat_id=%s because recent turn history check failed", card.chat_id)
+        return False
+    if not recent_turns:
+        logger.warning("Refusing Web Task DOM approval chat_id=%s because recent turn history was empty", card.chat_id)
+        return False
+    detector = getattr(parent, "_turn_has_mac_device_bridge", _turn_has_mac_device_bridge)
+    if any(detector(turn) for turn in recent_turns):
+        remember = getattr(parent, "_remember_mac_attached_chat", _remember_mac_attached_chat)
+        remember(store, owner, card.chat_id)
+        logger.warning("Refusing Web Task DOM approval chat_id=%s because recent history has Mac bridge", card.chat_id)
+        return False
     cookies = get_extra_cookies()
     browser_psid = cookies.get("__Secure-1PSID")
     env_psid = os.environ.get("GEMINI_PSID")
@@ -254,9 +321,14 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
 
     async def before_execute() -> bool:
         nonlocal claimed
-        latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(
-            await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(client, card.chat_id)
+        if _is_known_mac_attached_fail_closed(parent, store, owner, card.chat_id):
+            return False
+        latest_turn_inner = await getattr(parent, "fetch_task_progress_turn", fetch_task_progress_turn)(
+            client, card.chat_id
         )
+        if _turn_has_mac_bridge_fail_closed(parent, latest_turn_inner, store, owner, card.chat_id):
+            return False
+        latest = getattr(_parent(), "pending_web_task_card", pending_web_task_card)(latest_turn_inner)
         if (
             latest != card
             or getattr(_parent(), "current_account_key", current_account_key)() != owner
