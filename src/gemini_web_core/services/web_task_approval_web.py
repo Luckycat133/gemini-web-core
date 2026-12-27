@@ -49,7 +49,9 @@ def _is_known_mac_attached_fail_closed(parent: Any, store: OperationStore, owner
         return True
 
 
-def _turn_has_mac_bridge_fail_closed(parent: Any, payload: Any, store: OperationStore, owner: str, chat_id: str) -> bool:
+def _turn_has_mac_bridge_fail_closed(
+    parent: Any, payload: Any, store: OperationStore, owner: str, chat_id: str
+) -> bool:
     detector = getattr(parent, "_turn_has_mac_device_bridge", _turn_has_mac_device_bridge)
     if detector(payload):
         remember = getattr(parent, "_remember_mac_attached_chat", _remember_mac_attached_chat)
@@ -299,7 +301,9 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
             client, card.chat_id, limit=20
         )
     except Exception:
-        logger.warning("Refusing Web Task DOM approval chat_id=%s because recent turn history check failed", card.chat_id)
+        logger.warning(
+            "Refusing Web Task DOM approval chat_id=%s because recent turn history check failed", card.chat_id
+        )
         return False
     if not recent_turns:
         logger.warning("Refusing Web Task DOM approval chat_id=%s because recent turn history was empty", card.chat_id)
