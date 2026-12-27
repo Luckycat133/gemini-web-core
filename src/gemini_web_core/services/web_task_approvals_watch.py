@@ -40,7 +40,7 @@ class _ApprovalConnection:
         if manager is not None:
             await manager.reset_async()
 
-    async def scan(self, watcher: _attr("WebTaskApprovalWatcher"), shared: Any, store: OperationStore) -> None:
+    async def scan(self, watcher: Any, shared: Any, store: OperationStore) -> None:
         from ..client_manager import ClientManager
         from .web_context_transport import WebContextUnavailable
 
@@ -92,7 +92,9 @@ class _ApprovalConnection:
 
 
 async def watch_web_task_approvals() -> None:
-    from ..client_wrapper import get_gemini_client, initialize_client
+    from .. import client_wrapper
+    from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
+    from ..domain.results import classify_exception as _default_classify_exception
     from .browser_cookie_refresh import without_browser_cookie_refresh
 
     watcher_cls = _attr("WebTaskApprovalWatcher")
@@ -119,10 +121,10 @@ async def watch_web_task_approvals() -> None:
             sleep_seconds = _attr("_approval_poll_seconds")()
             try:
                 with without_browser_cookie_refresh():
-                    await await_before_deadline(initialize_client(), timeout=60)
+                    await await_before_deadline(client_wrapper.initialize_client(), timeout=60)
                 scan_start = _attr("time", time).monotonic()
                 await await_before_deadline(
-                    connection.scan(watcher, get_gemini_client(), OperationStore()),
+                    connection.scan(watcher, client_wrapper.get_gemini_client(), OperationStore()),
                     timeout=_attr("_WATCHER_SCAN_TIMEOUT_SECONDS"),
                 )
                 consecutive_failures = 0
@@ -174,10 +176,11 @@ async def watch_web_task_approvals() -> None:
                     _attr("_WEB_APPROVAL_TELEMETRY")["last_error_at"] = round(
                         getattr(time, "time", _attr("_REAL_WALL_TIME"))(), 3
                     )
+                rate_limited_cls = _attr("ClientRateLimited", ClientRateLimited)
+                classify_fn = _attr("classify_exception", _default_classify_exception)
                 is_rate_limited = (
-                    isinstance(error, _attr("ClientRateLimited"))
-                    or _attr("classify_exception")(error).error_code == "RATE_LIMITED"
-                )
+                    isinstance(error, rate_limited_cls) if isinstance(rate_limited_cls, type) else False
+                ) or classify_fn(error).error_code == "RATE_LIMITED"
                 if is_rate_limited:
                     consecutive_failures += 1
                     consecutive_rate_limits += 1
@@ -195,7 +198,11 @@ async def watch_web_task_approvals() -> None:
                 else:
                     consecutive_failures += 1
                     consecutive_rate_limits = 0
-                    is_auth_error = _attr("is_managed_auth_error") or type(error).__name__ == "AuthError"
+                    managed_auth_cls = _attr("ClientAuthenticationRequired", ClientAuthenticationRequired)
+                    is_managed_auth_error = (
+                        isinstance(error, managed_auth_cls) if isinstance(managed_auth_cls, type) else False
+                    )
+                    is_auth_error = is_managed_auth_error or type(error).__name__ == "AuthError"
                     is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
                     active_busy = _attr("_has_active_gateway_requests")()
                     # Metadata failures do not establish a broken shared transport.
@@ -203,7 +210,7 @@ async def watch_web_task_approvals() -> None:
                     # new verified credentials already bypass that gate without a reset.
                     should_recover = (
                         not active_busy
-                        and not _attr("is_managed_auth_error")
+                        and not is_managed_auth_error
                         and not is_context_hiccup
                         and (is_auth_error or consecutive_failures >= _attr("_WATCHER_RECOVERY_FAILURE_THRESHOLD"))
                     )
@@ -219,7 +226,10 @@ async def watch_web_task_approvals() -> None:
                             # The deadline helper schedules a task. A request may
                             # become active after the first probe but before it runs.
                             if not _attr("_has_active_gateway_requests")():
-                                await _attr("recover_client_connection")(refresh_browser_cookie=is_auth_error)
+                                recover_fn = _attr(
+                                    "recover_client_connection", client_wrapper.recover_client_connection
+                                )
+                                await recover_fn(refresh_browser_cookie=is_auth_error)
 
                         try:
                             await await_before_deadline(

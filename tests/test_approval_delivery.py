@@ -577,3 +577,42 @@ def test_background_mac_approval_updates_telemetry():
     asyncio.run(run())
     assert int(w._WEB_APPROVAL_TELEMETRY["approved_total"]) == before_total + 1
     assert w._WEB_APPROVAL_TELEMETRY["recent_approvals"][0]["chat_id"] == "c_0123456789abcdef"
+
+
+def test_watch_managed_auth_error_skips_recovery(monkeypatch, caplog):
+    from gemini_web_core import client_wrapper
+    from gemini_web_core.services import web_task_approvals_watch as watch_mod
+
+    class ManagedAuthError(Exception):
+        pass
+
+    recover = AsyncMock()
+    monkeypatch.setattr(w, "ClientAuthenticationRequired", ManagedAuthError, raising=False)
+    monkeypatch.setattr(w, "web_task_approvals_enabled", lambda: True)
+    monkeypatch.setattr(w, "_has_active_gateway_requests", lambda: False, raising=False)
+    monkeypatch.setattr(w, "_WATCHER_RECOVERY_FAILURE_THRESHOLD", 1, raising=False)
+    monkeypatch.setattr(client_wrapper, "initialize_client", AsyncMock())
+    monkeypatch.setattr(client_wrapper, "get_gemini_client", Mock())
+    monkeypatch.setattr(client_wrapper, "recover_client_connection", recover, raising=False)
+    monkeypatch.setattr(w, "recover_client_connection", recover, raising=False)
+    monkeypatch.setattr(w, "OperationStore", Mock())
+    monkeypatch.setattr(w.WebTaskApprovalWatcher, "scan", AsyncMock(side_effect=ManagedAuthError("auth required")))
+
+    calls = 0
+
+    async def sleep_twice(_):
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(w.asyncio, "sleep", sleep_twice)
+    with caplog.at_level("WARNING", logger=watch_mod.logger.name):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(w.watch_web_task_approvals())
+
+    assert calls == 2
+    recover.assert_not_awaited()
+    warnings = [r.getMessage() for r in caplog.records if "recover=" in r.getMessage()]
+    assert len(warnings) >= 2
+    assert all("recover=False" in msg for msg in warnings)
