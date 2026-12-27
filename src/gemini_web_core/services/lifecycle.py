@@ -329,11 +329,13 @@ class ConversationLifecycleService:
         client: Any = None,
         max_items: int | None = None,
         time_budget_seconds: float | None = None,
+        allow_init: bool = True,
     ) -> int:
         return await self._cleanup().cleanup_due_chats(
             client=client,
             max_items=max_items,
             time_budget_seconds=time_budget_seconds,
+            allow_init=allow_init,
         )
 
     def observe_cleanup(self, cid: str | None) -> CleanupObservation | None:

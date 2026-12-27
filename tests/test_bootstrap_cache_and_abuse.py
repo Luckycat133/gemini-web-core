@@ -14,6 +14,7 @@ from gemini_web_core.browser_session_cache import (
     save_bootstrap_cache,
 )
 from gemini_web_core.client_manager import extract_client_abuse_status
+from gemini_web_core.client_manager_health import auth_status_snapshot_for_manager
 
 
 def test_bootstrap_cache_roundtrip_and_invalidations(tmp_path: Path) -> None:
@@ -90,4 +91,30 @@ def test_extract_client_abuse_status_handles_missing_clean_and_flagged() -> None
         "is_clean": False,
         "status_code": 4,
         "signal": "ABUSE_FLAG",
+    }
+
+
+def test_auth_status_snapshot_for_manager_rate_limited_vs_expired() -> None:
+    import threading
+
+    rate_limited_manager = SimpleNamespace(
+        _lock=threading.Lock(),
+        _client=None,
+        _initialized=False,
+        browser_auth_reason="BROWSER_COOKIE_RATE_LIMITED",
+    )
+    assert auth_status_snapshot_for_manager(rate_limited_manager, lambda _c: False) == {
+        "auth_status": "rate_limited",
+        "auth_reason": "BROWSER_COOKIE_RATE_LIMITED",
+    }
+
+    expired_manager = SimpleNamespace(
+        _lock=threading.Lock(),
+        _client=None,
+        _initialized=False,
+        browser_auth_reason="BROWSER_COOKIE_EXPIRED",
+    )
+    assert auth_status_snapshot_for_manager(expired_manager, lambda _c: False) == {
+        "auth_status": "expired",
+        "auth_reason": "BROWSER_COOKIE_EXPIRED",
     }

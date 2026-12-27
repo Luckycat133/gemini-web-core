@@ -883,6 +883,7 @@ class RemoteChatCleanupManager:
         *,
         max_items: int | None = None,
         time_budget_seconds: float | None = None,
+        allow_init: bool = True,
     ) -> int:
         """清理已经到期的远端 Gemini chat。"""
         results = await self.cleanup_due_chat_results(
@@ -890,6 +891,7 @@ class RemoteChatCleanupManager:
             client_initializer=client_initializer,
             max_items=max_items,
             time_budget_seconds=time_budget_seconds,
+            allow_init=allow_init,
         )
         return sum(result.state is CleanupState.COMPLETED for result in results)
 
@@ -900,6 +902,7 @@ class RemoteChatCleanupManager:
         *,
         max_items: int | None = None,
         time_budget_seconds: float | None = None,
+        allow_init: bool = True,
     ) -> tuple[CleanupObservation, ...]:
         """Clean due chats and retain a diagnosable result for every attempt."""
         account = self._account()
@@ -917,7 +920,14 @@ class RemoteChatCleanupManager:
             return ()
 
         if client is None:
-            if client_initializer is not None:
+            if not allow_init:
+                if self._client_provider is not None:
+                    candidate = self._client_provider()
+                    if candidate is not None and getattr(candidate, "_running", False):
+                        client = candidate
+                if client is None:
+                    return ()
+            elif client_initializer is not None:
                 try:
                     client = client_initializer()
                     if inspect.isawaitable(client):
