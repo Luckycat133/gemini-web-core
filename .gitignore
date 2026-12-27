@@ -7,3 +7,6 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+.coverage
+coverage.xml
+.DS_Store

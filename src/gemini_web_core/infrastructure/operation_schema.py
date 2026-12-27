@@ -14,8 +14,15 @@ RETENTION_SECONDS = 7 * 24 * 60 * 60
 SCHEMA_VERSION = 6
 
 _V1_COLUMNS = {
-    "operation_id", "operation", "state", "phase", "created_at", "updated_at",
-    "upstream_chat_id", "upstream_operation_id", "verification_status",
+    "operation_id",
+    "operation",
+    "state",
+    "phase",
+    "created_at",
+    "updated_at",
+    "upstream_chat_id",
+    "upstream_operation_id",
+    "verification_status",
 }
 
 _V2_COLUMNS = _V1_COLUMNS | {"retain_chat", "delete_after_seconds", "cleanup_state"}
@@ -25,9 +32,18 @@ _V3_COLUMNS = _V2_COLUMNS | {"cleanup_protected"}
 _V4_COLUMNS = _V3_COLUMNS | {"requested_model", "thinking_level"}
 
 _MEDIA_COLUMNS = {
-    "media_type", "request_model", "effective_backend", "output_dir", "filename",
-    "upstream_response_id", "upstream_candidate_id", "worker_token", "worker_pid",
-    "heartbeat_at", "error_code", "artifact_state",
+    "media_type",
+    "request_model",
+    "effective_backend",
+    "output_dir",
+    "filename",
+    "upstream_response_id",
+    "upstream_candidate_id",
+    "worker_token",
+    "worker_pid",
+    "heartbeat_at",
+    "error_code",
+    "artifact_state",
 }
 
 _V5_COLUMNS = _V4_COLUMNS | _MEDIA_COLUMNS
@@ -35,8 +51,15 @@ _V5_COLUMNS = _V4_COLUMNS | _MEDIA_COLUMNS
 _COLUMNS = _V5_COLUMNS | {"account_key", "account_binding_pending"}
 
 _TABLES = {
-    "operations", "task_schedule_guards", "operation_artifacts", "task_file_manifests", "task_inputs",
-    "operation_image_sources", "web_task_approval_claims", "web_task_delete_claims", "mac_attached_task_chats",
+    "operations",
+    "task_schedule_guards",
+    "operation_artifacts",
+    "task_file_manifests",
+    "task_inputs",
+    "operation_image_sources",
+    "web_task_approval_claims",
+    "web_task_delete_claims",
+    "mac_attached_task_chats",
 }
 
 _MEDIA_TERMINAL = {"completed", "failed", "unavailable", "cancelled"}
@@ -54,10 +77,12 @@ _UNVERIFIED_WEB_MEDIA = """
     )
 """
 
+
 def _account_parameters(account: str | None) -> tuple[str | None, str | None]:
     """Bind a fixed-size SQL IN clause without weakening a missing scope."""
     keys = account_key_scope(account)
     return (keys[0], keys[-1]) if keys else (None, None)
+
 
 @dataclass(frozen=True)
 class OperationRecord:
@@ -93,12 +118,25 @@ class OperationRecord:
     source_operation_id: str | None = None
     source_artifact_id: str | None = None
 
+
 def _record_from_row(row: sqlite3.Row) -> OperationRecord:
-    data = dict(row)
-    data["retain_chat"] = bool(data["retain_chat"])
-    data["cleanup_protected"] = bool(data["cleanup_protected"])
-    data["account_binding_pending"] = bool(data["account_binding_pending"])
+    data = {k: v for k, v in dict(row).items() if k in OperationRecord.__dataclass_fields__}
+    for key, default in (
+        ("retain_chat", True),
+        ("cleanup_protected", True),
+        ("account_binding_pending", False),
+    ):
+        val = data.get(key)
+        if val is None:
+            data[key] = default
+        elif isinstance(val, bool):
+            data[key] = val
+        elif isinstance(val, (int, float)):
+            data[key] = bool(val)
+        else:
+            data[key] = default
     return OperationRecord(**data)
+
 
 def default_operation_db_path() -> Path:
     configured = os.environ.get("GEMINI_OPERATION_DB_PATH")

@@ -10,7 +10,7 @@ class TaskActivity:
     output_node_count: int
     source_count: int
     depth: int = 0
-    status: str = 'unknown'
+    status: str = "unknown"
 
 
 @dataclass(frozen=True, slots=True)

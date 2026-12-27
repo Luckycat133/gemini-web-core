@@ -34,9 +34,7 @@ class _LoopPoolState:
     closed: bool = False
 
 
-_POOLS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopPoolState] = (
-    weakref.WeakKeyDictionary()
-)
+_POOLS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopPoolState] = weakref.WeakKeyDictionary()
 
 
 def _pool_enabled() -> bool:

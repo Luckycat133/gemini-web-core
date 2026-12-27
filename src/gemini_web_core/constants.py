@@ -44,14 +44,16 @@ NATIVE_MEDIA_BROWSER_BACKEND = "Gemini Web native browser"
 GEMINI_GENERIC_FAILURE_REPLY = (
     "I'm having a hard time fulfilling your request. Can I help you with something else instead?"
 )
-_GEMINI_GENERATION_FAILURE_REPLIES = frozenset({
-    GEMINI_GENERIC_FAILURE_REPLY,
-    "I encountered an error doing what you asked. Could you try again?",
-    "I seem to be encountering an error. Can I try something else for you?",
-    "Sorry, something went wrong. Please try your request again.",
-    "我只是一个文本 AI，在这方面没法帮到你。",
-    "由于程序代码的局限，我无法提供这方面的帮助。",
-})
+_GEMINI_GENERATION_FAILURE_REPLIES = frozenset(
+    {
+        GEMINI_GENERIC_FAILURE_REPLY,
+        "I encountered an error doing what you asked. Could you try again?",
+        "I seem to be encountering an error. Can I try something else for you?",
+        "Sorry, something went wrong. Please try your request again.",
+        "我只是一个文本 AI，在这方面没法帮到你。",
+        "由于程序代码的局限，我无法提供这方面的帮助。",
+    }
+)
 _REPEATED_GENERATION_FAILURE_RE = re.compile(
     r"\A(?:\s*(?:"
     + "|".join(re.escape(phrase) for phrase in sorted(_GEMINI_GENERATION_FAILURE_REPLIES, key=len, reverse=True))
@@ -91,17 +93,19 @@ _MUSIC_TEXT_BLUEPRINT = re.compile(
     r"\bMIDI chord voicings\b|Suno,\s*Udio,\s*or\s*Stable Audio)",
     re.IGNORECASE,
 )
-_RESEARCH_REFUSAL_REPLIES = frozenset({
-    "我是一个语言模型，这超出了我的设计用途。",
-    "我没法提供这方面的帮助，因为我只是一个语言模型。",
-    "我没法提供帮助。我只是一个语言模型，无法处理和理解这个问题。",
-    "我是一个语言模型，在这方面帮不上忙。",
-    "我是一个文本 AI，在这方面爱莫能助。",
-    "请恕我爱莫能助，我只是一个语言模型，不能理解或回复你的这个问题。",
-    "I'm a text-based AI and can't assist with that.",
-    "I'm just a language model, so I can't help you with that.",
-    "I cannot assist with that as I am only a language model.",
-})
+_RESEARCH_REFUSAL_REPLIES = frozenset(
+    {
+        "我是一个语言模型，这超出了我的设计用途。",
+        "我没法提供这方面的帮助，因为我只是一个语言模型。",
+        "我没法提供帮助。我只是一个语言模型，无法处理和理解这个问题。",
+        "我是一个语言模型，在这方面帮不上忙。",
+        "我是一个文本 AI，在这方面爱莫能助。",
+        "请恕我爱莫能助，我只是一个语言模型，不能理解或回复你的这个问题。",
+        "I'm a text-based AI and can't assist with that.",
+        "I'm just a language model, so I can't help you with that.",
+        "I cannot assist with that as I am only a language model.",
+    }
+)
 _RESEARCH_REFUSAL_PATTERN = re.compile(
     r"\A(?:我只?是一个(?:语言模型|文本\s*AI)|"
     r"我没法提供(?:这方面的)?帮助|"
@@ -126,12 +130,17 @@ _MARKDOWN_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _ABC_FIELD = re.compile(r"([A-Za-z]):[ \t]*(.*)")
 _ABC_HEADERS = {
     "X": re.compile(r"[0-9]+"),
-    "M": re.compile(r"(?:C\|?|none|(?:[1-9][0-9]*|\([1-9][0-9]*(?:[ \t]*\+[ \t]*[1-9][0-9]*)+\))"
-                    r"\s*/\s*[1-9][0-9]*)", re.IGNORECASE),
+    "M": re.compile(
+        r"(?:C\|?|none|(?:[1-9][0-9]*|\([1-9][0-9]*(?:[ \t]*\+[ \t]*[1-9][0-9]*)+\))"
+        r"\s*/\s*[1-9][0-9]*)",
+        re.IGNORECASE,
+    ),
     "L": re.compile(r"[1-9][0-9]*\s*/\s*[1-9][0-9]*"),
-    "K": re.compile(r"(?:[A-G](?:#|b)?(?:maj(?:or)?|m(?:in(?:or)?)?|dor(?:ian)?|mix(?:olydian)?|"
-                    r"phr(?:ygian)?|lyd(?:ian)?|loc(?:rian)?|aeo(?:lian)?|ion(?:ian)?)?(?:[ \t].*)?|none|HP)",
-                    re.IGNORECASE),
+    "K": re.compile(
+        r"(?:[A-G](?:#|b)?(?:maj(?:or)?|m(?:in(?:or)?)?|dor(?:ian)?|mix(?:olydian)?|"
+        r"phr(?:ygian)?|lyd(?:ian)?|loc(?:rian)?|aeo(?:lian)?|ion(?:ian)?)?(?:[ \t].*)?|none|HP)",
+        re.IGNORECASE,
+    ),
 }
 _ABC_INLINE_ANNOTATION = re.compile(r'"(?:[^"\\]|\\.)*"|![^!]*!|\+[^+]*\+|\[[A-Za-z]:[^\]]*\]')
 _ABC_MUSIC_SYMBOLS = re.compile(r"[A-Ga-gzZxX0-9|:()\[\]{}^_=,/'<>.&+*~\\ \t-]+")
@@ -143,8 +152,11 @@ def is_music_tool_unavailable_reply(text: object) -> bool:
     if not isinstance(text, str):
         return False
     normalized = " ".join(text.split())
-    return bool(_MUSIC_TOOL_UNAVAILABLE.match(normalized) or _MUSIC_SCORE_FALLBACK.match(normalized)
-                or _MUSIC_CHINESE_SCORE_FALLBACK.match(normalized))
+    return bool(
+        _MUSIC_TOOL_UNAVAILABLE.match(normalized)
+        or _MUSIC_SCORE_FALLBACK.match(normalized)
+        or _MUSIC_CHINESE_SCORE_FALLBACK.match(normalized)
+    )
 
 
 def is_music_text_blueprint_reply(text: object) -> bool:
@@ -363,6 +375,7 @@ THINKING_MODE_IDS = {
     "1d44b34bcaa1c04d": 6,
 }
 
+
 class LearningModeConfig(TypedDict, total=False):
     alias_for: str
     id: int
@@ -444,7 +457,15 @@ def gemini_4_model_family(label: str) -> str | None:
 def is_auto_model_name(label: str) -> bool:
     """Recognize Auto labels returned by English or Chinese Web catalogs."""
     normalized = re.sub(r"[\s_-]+", "-", label.strip().lower())
-    return normalized in {"auto", "automatic", "自动", "gemini-auto", "gemini-4-auto", "gemini-automatic", "gemini-自动"}
+    return normalized in {
+        "auto",
+        "automatic",
+        "自动",
+        "gemini-auto",
+        "gemini-4-auto",
+        "gemini-automatic",
+        "gemini-自动",
+    }
 
 
 def resolve_model_name(model: str | None) -> str:

@@ -39,12 +39,14 @@ def fake_verified_delete(monkeypatch, tmp_path):
     """Legacy manager tests model a verified read-back, without external RPCs."""
     monkeypatch.setenv("GEMINI_CLEANUP_DB_PATH", str(tmp_path / "cleanup.sqlite3"))
     monkeypatch.setattr("gemini_web_core.remote_chat_cleanup_manager.default_account_key", lambda: "test-account")
+
     async def verified(client, cid, *, expected_account, account_key_provider):
         assert expected_account == account_key_provider()
         if not hasattr(client, "delete_chat"):
             return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "missing delete")
         await client.delete_chat(cid)
         return DomainResult.success({}, verification_status="verified_absent")
+
     monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", verified)
     monkeypatch.setattr("gemini_web_core.services.history.observe_chat_absence", AsyncMock(return_value=(False, {})))
 
@@ -321,7 +323,7 @@ def test_cleanup_due_chats_with_explicit_client_skips_resolution():
     """显式传入 client → 跳过 client_initializer / client_provider 解析。"""
     init_calls = []
     manager = RemoteChatCleanupManager(
-        client_provider=lambda: (_async_delete_client() if init_calls.append("provider") else None)
+        client_provider=lambda: _async_delete_client() if init_calls.append("provider") else None
     )
     _register_due(manager, "c_x")
     explicit_client = _async_delete_client()

@@ -43,13 +43,24 @@ def _skill(raw: Any, *, include_instructions: bool = False) -> ManagedSkill:
     plain_editable = files is None or files == [] or files == [[]]
     if isinstance(files, list) and len(files) == 1 and isinstance(files[0], list):
         entries = files[0]
-        plain_editable = (len(entries) == 1 and isinstance(entries[0], list)
-                          and len(entries[0]) >= 2 and entries[0][0] == "SKILL.md"
-                          and isinstance(entries[0][1], str)
-                          and (len(entries[0]) < 3 or entries[0][2] in (None, "text/markdown"))
-                          and all(value is None for value in entries[0][3:])) or not entries
-    return ManagedSkill(skill_id, title[:256], description[:800], bool(enabled) if enabled is not None else None,
-                        version, instructions if include_instructions else None, plain_editable)
+        plain_editable = (
+            len(entries) == 1
+            and isinstance(entries[0], list)
+            and len(entries[0]) >= 2
+            and entries[0][0] == "SKILL.md"
+            and isinstance(entries[0][1], str)
+            and (len(entries[0]) < 3 or entries[0][2] in (None, "text/markdown"))
+            and all(value is None for value in entries[0][3:])
+        ) or not entries
+    return ManagedSkill(
+        skill_id,
+        title[:256],
+        description[:800],
+        bool(enabled) if enabled is not None else None,
+        version,
+        instructions if include_instructions else None,
+        plain_editable,
+    )
 
 
 def parse_list(body: Any) -> RPCParseResult:
@@ -82,8 +93,7 @@ def parse_get(body: Any, *, skill_id: str, include_instructions: bool = False) -
     return RPCParseResult("success", value=record)
 
 
-async def read_skills(client: Any, key: str, *, skill_id: str | None = None,
-                      include_instructions: bool = False) -> Any:
+async def read_skills(client: Any, key: str, *, skill_id: str | None = None, include_instructions: bool = False) -> Any:
     owner = current_account_key()
     if not owner:
         raise ValueError("Account is unavailable.")
@@ -97,8 +107,11 @@ async def read_skills(client: Any, key: str, *, skill_id: str | None = None,
     envelope = parse_rpc_envelope(getattr(response, "text", ""), contract.rpc_id)
     if not envelope.parsed or envelope.reject_code is not None or len(envelope.bodies) != 1:
         raise ValueError("Skill response envelope was not accepted.")
-    parsed = (parse_list(envelope.bodies[0]) if key == "managed_skills.list" else
-              parse_get(envelope.bodies[0], skill_id=skill_id or "", include_instructions=include_instructions))
+    parsed = (
+        parse_list(envelope.bodies[0])
+        if key == "managed_skills.list"
+        else parse_get(envelope.bodies[0], skill_id=skill_id or "", include_instructions=include_instructions)
+    )
     if not parsed.ok or (key != "managed_skills.list" and parsed.status != "success"):
         raise ValueError("Skill response is unavailable or changed.")
     if current_account_key() != owner:

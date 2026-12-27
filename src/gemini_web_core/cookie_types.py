@@ -35,15 +35,27 @@ _GEMINI_SESSION_COOKIE = "OSID"
 _GEMINI_SECURE_SESSION_COOKIE = "__Secure-OSID"
 
 _GEMINI_HOST_COOKIES = {
-    _GEMINI_SESSION_COOKIE, _GEMINI_SECURE_SESSION_COOKIE,
-    "COMPASS", "_ga", "_ga_BF8Q35BMLM", "_ga_WC57KJ50ZZ", "_gcl_au",
+    _GEMINI_SESSION_COOKIE,
+    _GEMINI_SECURE_SESSION_COOKIE,
+    "COMPASS",
+    "_ga",
+    "_ga_BF8Q35BMLM",
+    "_ga_WC57KJ50ZZ",
+    "_gcl_au",
 }
+
 
 def gemini_cookie_jar(cookies: dict[str, str]) -> dict[str, str] | Cookies:
     """Keep Google's sign-in handoff cookies restricted to the Accounts host."""
-    if not any(name in cookies for name in (
-        _GOOGLE_ACCOUNTS_COOKIE, _GEMINI_SESSION_COOKIE, _GEMINI_SECURE_SESSION_COOKIE, _GOOGLE_CHALLENGE_COOKIE,
-    )):
+    if not any(
+        name in cookies
+        for name in (
+            _GOOGLE_ACCOUNTS_COOKIE,
+            _GEMINI_SESSION_COOKIE,
+            _GEMINI_SECURE_SESSION_COOKIE,
+            _GOOGLE_CHALLENGE_COOKIE,
+        )
+    ):
         return cookies
     jar = Cookies()
     for name, value in cookies.items():
@@ -55,8 +67,10 @@ def gemini_cookie_jar(cookies: dict[str, str]) -> dict[str, str] | Cookies:
         jar.set(name, value, domain=domain, secure=True)
     return jar
 
+
 class _BrowserCookieAccessTimeout(BaseException):
     """Stop browser profile enumeration even when the dependency swallows Exception."""
+
 
 def _browser_cookie_timeout_seconds(value: Optional[float] = None) -> float:
     raw_value: object = value if value is not None else os.environ.get("GEMINI_BROWSER_COOKIE_TIMEOUT_SECONDS", "15")
@@ -67,6 +81,7 @@ def _browser_cookie_timeout_seconds(value: Optional[float] = None) -> float:
     if not math.isfinite(timeout):
         timeout = 15.0
     return min(max(timeout, 0.01), 120.0)
+
 
 @contextmanager
 def _bounded_macos_keychain_reader(browser_cookie3: object, timeout_seconds: float) -> Iterator[None]:
@@ -120,19 +135,25 @@ def _bounded_macos_keychain_reader(browser_cookie3: object, timeout_seconds: flo
         setattr(browser_cookie3, "_get_osx_keychain_password", bounded_reader)
         try:
             yield
+        except subprocess.TimeoutExpired as error:
+            raise _BrowserCookieAccessTimeout from error
         finally:
             setattr(browser_cookie3, "_get_osx_keychain_password", original_reader)
 
+
 class CookieStatus(Enum):
     """Cookie 状态枚举"""
+
     VALID = "valid"
     EXPIRED = "expired"
     UNKNOWN = "unknown"
     REFRESHING = "refreshing"
 
+
 @dataclass
 class CookieData:
     """Cookie 数据结构"""
+
     psid: str
     psidts: str = ""
     extra_cookies: Dict[str, str] = field(default_factory=dict)
@@ -140,6 +161,7 @@ class CookieData:
     expires_at: Optional[float] = None
     status: CookieStatus = CookieStatus.UNKNOWN
     source: str = "manual"  # manual, browser, refresh
+
 
 @dataclass(frozen=True)
 class BrowserCookieDiscovery:

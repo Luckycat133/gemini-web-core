@@ -24,13 +24,31 @@ _MAC_CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome
 _MAX_CDP_MESSAGE = 1024 * 1024
 _MAX_RESULT_BYTES = 4096
 # Google's page code uses these browser-readable cookies for request authentication.
-_BROWSER_READABLE_AUTH_COOKIES = frozenset({
-    "APISID", "SAPISID", "SID", "__Secure-1PAPISID", "__Secure-3PAPISID", "GOOGLE_ABUSE_EXEMPTION",
-})
-_BROWSER_ENV = frozenset({
-    "HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "USER", "LOGNAME",
-    "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
-})
+_BROWSER_READABLE_AUTH_COOKIES = frozenset(
+    {
+        "APISID",
+        "SAPISID",
+        "SID",
+        "__Secure-1PAPISID",
+        "__Secure-3PAPISID",
+        "GOOGLE_ABUSE_EXEMPTION",
+    }
+)
+_BROWSER_ENV = frozenset(
+    {
+        "HOME",
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TMPDIR",
+        "USER",
+        "LOGNAME",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+    }
+)
 
 
 def _chrome_executable() -> str:
@@ -51,22 +69,33 @@ def _chrome_executable() -> str:
 def _cookie_parameters(cookies: Mapping[str, str]) -> list[dict[str, Any]]:
     from ..cookie_manager import gemini_cookie_jar
 
-    if (not cookies.get("__Secure-1PSID") or len(cookies) > 128
-            or any(not name or len(name) > 256 or len(value) > 8192 for name, value in cookies.items())):
+    if (
+        not cookies.get("__Secure-1PSID")
+        or len(cookies) > 128
+        or any(not name or len(name) > 256 or len(value) > 8192 for name, value in cookies.items())
+    ):
         raise TaskApprovalBrowserUnavailable("The Task approval browser has no usable session.")
     jar = gemini_cookie_jar(dict(cookies))
-    scoped = ((name, value, ".google.com") for name, value in jar.items()) if isinstance(jar, dict) else (
-        (cookie.name, cookie.value, cookie.domain) for cookie in jar.jar
+    scoped = (
+        ((name, value, ".google.com") for name, value in jar.items())
+        if isinstance(jar, dict)
+        else ((cookie.name, cookie.value, cookie.domain) for cookie in jar.jar)
     )
     result: list[dict[str, Any]] = []
     for name, value, domain in scoped:
         # A URL sets a host-only cookie. The leading dot is reserved for
         # credentials already scoped to the parent Google domain.
         scope = {"domain": domain} if domain.startswith(".") else {"url": f"https://{domain}/"}
-        result.append({
-            "name": name, "value": value, "path": "/", "secure": True,
-            "httpOnly": name not in _BROWSER_READABLE_AUTH_COOKIES, **scope,
-        })
+        result.append(
+            {
+                "name": name,
+                "value": value,
+                "path": "/",
+                "secure": True,
+                "httpOnly": name not in _BROWSER_READABLE_AUTH_COOKIES,
+                **scope,
+            }
+        )
     return result
 
 
@@ -83,7 +112,7 @@ class _DevToolsPipe:
         remaining = memoryview(message)
         while remaining:
             try:
-                remaining = remaining[os.write(self.write_fd, remaining):]
+                remaining = remaining[os.write(self.write_fd, remaining) :]
             except BlockingIOError:
                 ready: asyncio.Future[None] = loop.create_future()
 
@@ -97,8 +126,9 @@ class _DevToolsPipe:
                 finally:
                     loop.remove_writer(self.write_fd)
 
-    async def call(self, method: str, params: dict[str, Any] | None = None,
-                   *, session: str | None = None) -> dict[str, Any]:
+    async def call(
+        self, method: str, params: dict[str, Any] | None = None, *, session: str | None = None
+    ) -> dict[str, Any]:
         self.message_id += 1
         request: dict[str, Any] = {"id": self.message_id, "method": method}
         if params is not None:
@@ -117,7 +147,12 @@ class _DevToolsPipe:
 
 
 def _spawn_chrome(
-    executable: str, profile: str, command_read: int, response_write: int, *, stealth: bool = False,
+    executable: str,
+    profile: str,
+    command_read: int,
+    response_write: int,
+    *,
+    stealth: bool = False,
 ) -> int:
     import fcntl
 
@@ -135,9 +170,18 @@ def _spawn_chrome(
                 (os.POSIX_SPAWN_DUP2, pipe_write, 4),
             )
             headless_flag = "--headless=new" if stealth else "--headless"
-            args = [executable, headless_flag, "--remote-debugging-pipe", f"--user-data-dir={profile}",
-                    "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
-                    "--disable-component-update", "--disable-sync", "--disable-breakpad"]
+            args = [
+                executable,
+                headless_flag,
+                "--remote-debugging-pipe",
+                f"--user-data-dir={profile}",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-sync",
+                "--disable-breakpad",
+            ]
             if stealth:
                 args.append("--disable-blink-features=AutomationControlled")
             args.append("about:blank")
@@ -185,7 +229,8 @@ async def _open_browser(executable: str, *, stealth: bool = False) -> AsyncItera
             loop = asyncio.get_running_loop()
             response_file = os.fdopen(response_read, "rb", buffering=0)
             read_transport, _ = await loop.connect_read_pipe(
-                lambda: asyncio.StreamReaderProtocol(reader), response_file,
+                lambda: asyncio.StreamReaderProtocol(reader),
+                response_file,
             )
             yield _DevToolsPipe(reader, command_write)
         finally:
@@ -206,14 +251,24 @@ async def _ready_context(pipe: _DevToolsPipe, url: str, session: str) -> int:
         frame = tree["frameTree"]["frame"]
         if frame["url"] == url:
             try:
-                world = await pipe.call("Page.createIsolatedWorld", {
-                    "frameId": frame["id"], "worldName": "gemini-task-approval",
-                }, session=session)
+                world = await pipe.call(
+                    "Page.createIsolatedWorld",
+                    {
+                        "frameId": frame["id"],
+                        "worldName": "gemini-task-approval",
+                    },
+                    session=session,
+                )
                 context_id = world["executionContextId"]
-                ready = await pipe.call("Runtime.evaluate", {
-                    "contextId": context_id, "returnByValue": True,
-                    "expression": f"location.href === {json.dumps(url)} && document.readyState !== 'loading'",
-                }, session=session)
+                ready = await pipe.call(
+                    "Runtime.evaluate",
+                    {
+                        "contextId": context_id,
+                        "returnByValue": True,
+                        "expression": f"location.href === {json.dumps(url)} && document.readyState !== 'loading'",
+                    },
+                    session=session,
+                )
                 ready_value = ready.get("result")
                 if type(context_id) is int and isinstance(ready_value, dict) and ready_value.get("value") is True:
                     return context_id
@@ -223,9 +278,16 @@ async def _ready_context(pipe: _DevToolsPipe, url: str, session: str) -> int:
         await asyncio.sleep(0.1)
 
 
-async def _run_browser(executable: str, url: str, cookie_params: list[dict[str, Any]], function: str,
-                       argument: Mapping[str, object], *, timeout: float,
-                       before_execute: Callable[[], Awaitable[bool]] | None = None) -> dict[str, Any]:
+async def _run_browser(
+    executable: str,
+    url: str,
+    cookie_params: list[dict[str, Any]],
+    function: str,
+    argument: Mapping[str, object],
+    *,
+    timeout: float,
+    before_execute: Callable[[], Awaitable[bool]] | None = None,
+) -> dict[str, Any]:
     async with asyncio.timeout(timeout), _open_browser(executable) as pipe:
         context = await pipe.call("Target.createBrowserContext")
         context_id = context["browserContextId"]
@@ -248,9 +310,16 @@ async def _run_browser(executable: str, url: str, cookie_params: list[dict[str, 
         }})()"""
         if before_execute is not None and await before_execute() is not True:
             return {"status": "skipped"}
-        reply = await pipe.call("Runtime.evaluate", {
-            "expression": expression, "contextId": world_id, "awaitPromise": True, "returnByValue": True,
-        }, session=session)
+        reply = await pipe.call(
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "contextId": world_id,
+                "awaitPromise": True,
+                "returnByValue": True,
+            },
+            session=session,
+        )
         value = reply.get("result")
         encoded = value.get("value") if isinstance(value, dict) else None
         if not isinstance(encoded, str) or len(encoded.encode()) > _MAX_RESULT_BYTES or "exceptionDetails" in reply:
@@ -261,15 +330,28 @@ async def _run_browser(executable: str, url: str, cookie_params: list[dict[str, 
         return result
 
 
-async def run_task_approval_browser(url: str, cookies: Mapping[str, str], function: str,
-                                    argument: Mapping[str, object], *, timeout: float = 25.0,
-                                    before_execute: Callable[[], Awaitable[bool]] | None = None) -> dict[str, Any]:
+async def run_task_approval_browser(
+    url: str,
+    cookies: Mapping[str, str],
+    function: str,
+    argument: Mapping[str, object],
+    *,
+    timeout: float = 25.0,
+    before_execute: Callable[[], Awaitable[bool]] | None = None,
+) -> dict[str, Any]:
     """Run a trusted function once on the exact Task page after an optional fresh claim."""
     if not _GEMINI_TASK_URL.fullmatch(url):
         raise TaskApprovalBrowserUnavailable("The approval target is not a canonical Gemini Task URL.")
     try:
-        return await _run_browser(_chrome_executable(), url, _cookie_parameters(cookies), function, argument,
-                                  timeout=timeout, before_execute=before_execute)
+        return await _run_browser(
+            _chrome_executable(),
+            url,
+            _cookie_parameters(cookies),
+            function,
+            argument,
+            timeout=timeout,
+            before_execute=before_execute,
+        )
     except (OSError, KeyError, ValueError, TypeError, EOFError, TimeoutError, asyncio.LimitOverrunError):
         # CDP errors can include arbitrary page text or request details.
         raise TaskApprovalBrowserUnavailable("The Task browser action has no verified result.") from None

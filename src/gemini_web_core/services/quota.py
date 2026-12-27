@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+import inspect
 import logging
 from typing import Any
 
@@ -52,6 +53,10 @@ def _format_reset_times(reset_ts: Any) -> tuple[float | None, str | None, str | 
         return ts, None, None
 
 
+def _is_real_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _build_window_payload(
     *,
     remaining: Any,
@@ -64,8 +69,9 @@ def _build_window_payload(
     tot = int(total) if isinstance(total, int) and not isinstance(total, bool) and total > 0 else None
     used = (tot - rem) if (rem is not None and tot is not None) else None
     pct: float | None = None
-    if isinstance(usage_level, (int, float)) and not isinstance(usage_level, bool):
-        pct = round(float(usage_level) * 100, 1)
+    lvl = float(usage_level) if _is_real_number(usage_level) else None
+    if lvl is not None:
+        pct = round(lvl * 100, 1)
     elif rem is not None and tot is not None:
         pct = round(((tot - rem) / tot) * 100, 1)
     ts, local_iso, utc_str = _format_reset_times(reset_ts)
@@ -75,7 +81,7 @@ def _build_window_payload(
         "remaining_credits": rem,
         "total_credits": tot,
         "used_credits": used,
-        "usage_level": float(usage_level) if isinstance(usage_level, (int, float)) else None,
+        "usage_level": lvl,
         "usage_percentage": pct,
         "reset_timestamp": ts,
         "reset_at": local_iso,
@@ -128,8 +134,7 @@ def parse_usage_info_bodies(bodies: list[Any]) -> dict[str, Any] | None:
         w5 = payload.get("current_5h") or {}
         ww = payload.get("weekly") or {}
         payload["has_exact_credits"] = any(
-            isinstance(item, dict) and item.get("remaining_credits") is not None
-            for item in (w5, ww)
+            isinstance(item, dict) and item.get("remaining_credits") is not None for item in (w5, ww)
         )
     return payload
 
@@ -168,6 +173,14 @@ def _usage_info_from_cached(client: Any) -> dict[str, Any] | None:
     }
 
 
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
 async def fetch_quota_summary(client: Any) -> DomainResult[dict[str, Any]]:
     """Fetch 5-hour and weekly Gemini Web compute quotas directly from GET_USAGE_INFO."""
     try:
@@ -175,9 +188,12 @@ async def fetch_quota_summary(client: Any) -> DomainResult[dict[str, Any]]:
         parse_results = getattr(client, "_parse_rpc_results", None)
         parsed: dict[str, Any] | None = None
         if callable(batch_execute) and callable(parse_results):
+            batch_kwargs: dict[str, Any] = {"source_path": "/usage"}
+            if _accepts_kwarg(batch_execute, "close_on_error"):
+                batch_kwargs["close_on_error"] = False
             response = await batch_execute(
                 [RPCData(rpcid=GRPC.GET_USAGE_INFO, payload="[]")],
-                source_path="/usage",
+                **batch_kwargs,
             )
             bodies = list(parse_results(response.text, GRPC.GET_USAGE_INFO))
             parsed = parse_usage_info_bodies(bodies)
@@ -221,8 +237,11 @@ def format_quota_markdown(payload: Mapping[str, Any], *, compact: bool = False) 
     tier: Mapping[str, Any] = tier_raw if isinstance(tier_raw, Mapping) else {}
     tier_label = tier.get("label") or tier.get("id") or "unknown"
     overage = payload.get("use_overage_ai_credits")
-    title = (f"Gemini Web quota ({tier_label})" if compact
-             else f"Gemini Web Quota (tier: {tier_label}, overage_ai_credits: {overage})")
+    title = (
+        f"Gemini Web quota ({tier_label})"
+        if compact
+        else f"Gemini Web Quota (tier: {tier_label}, overage_ai_credits: {overage})"
+    )
     lines = [
         title,
         _format_window_line("5h window", payload.get("current_5h"), compact=compact),
@@ -238,12 +257,16 @@ def format_quota_markdown(payload: Mapping[str, Any], *, compact: bool = False) 
 async def fetch_initialized_quota_summary(
     client_provider: Callable[[], Any],
     client_initializer: Callable[[], Any],
+    *,
+    wait_on_cooldown: bool = True,
 ) -> DomainResult[dict[str, Any]]:
     try:
         try:
             try:
                 await client_initializer()
             except ClientRateLimited as error:
+                if not wait_on_cooldown:
+                    raise
                 delay = error.retry_after_seconds
                 if error.quota_window != "browser_probe_cooldown" or type(delay) is not int or not 1 <= delay <= 30:
                     raise

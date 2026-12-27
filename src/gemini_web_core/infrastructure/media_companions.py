@@ -51,11 +51,9 @@ class MediaCompanionCatalog:
 
     def default_option_ids(self, mode: int) -> tuple[int, ...]:
         """Return confirmed available defaults, never guess a missing choice."""
-        return tuple(dict.fromkeys(
-            option_id
-            for group in self.by_mode.get(mode, ())
-            for option_id in group.default_option_ids
-        ))
+        return tuple(
+            dict.fromkeys(option_id for group in self.by_mode.get(mode, ()) for option_id in group.default_option_ids)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,11 +115,16 @@ def _parse_group(row: Any, capabilities: frozenset[int]) -> MediaCompanion | Non
             raise ValueError("Invalid companion default")
         option_title = _text(_at(choice, 3))
         assert option_title is not None
-        options.append(MediaCompanionOption(
-            id=option_id, title=option_title, is_default=default is True,
-            available=available and (option_required is None or option_required in capabilities),
-            required_capability=option_required, subtitle=_text(_at(choice, 4), optional=True),
-        ))
+        options.append(
+            MediaCompanionOption(
+                id=option_id,
+                title=option_title,
+                is_default=default is True,
+                available=available and (option_required is None or option_required in capabilities),
+                required_capability=option_required,
+                subtitle=_text(_at(choice, 4), optional=True),
+            )
+        )
     if selection_mode == 1 and sum(option.is_default and option.available for option in options) > 1:
         raise ValueError("Conflicting single-select companion defaults")
     return MediaCompanion(group_id, mode, title, selection_mode, available, tuple(options), required)
@@ -165,7 +168,11 @@ def parse_media_companions(body: Any, *, reject_code: int | None = None) -> Medi
             modes = MEDIA_FEATURE_MODES if group.mode == 0 else (group.mode,)
             for mode in modes:
                 groups[mode].append(group)
-                if group.available and any(option.available for option in group.options) and not group.default_option_ids:
+                if (
+                    group.available
+                    and any(option.available for option in group.options)
+                    and not group.default_option_ids
+                ):
                     warnings.append(f"media_companion_default_unconfirmed:{mode}:{group.id}")
         mapping = MappingProxyType({mode: tuple(entries) for mode, entries in groups.items()})
         catalog = MediaCompanionCatalog(mapping, capabilities)

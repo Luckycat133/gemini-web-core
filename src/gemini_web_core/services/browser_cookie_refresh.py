@@ -1,4 +1,5 @@
 """Request one refresh from the user's existing permission-owning macOS helper."""
+
 from __future__ import annotations
 
 import asyncio
@@ -6,15 +7,18 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
 import sys
 import time
 from collections.abc import Iterator
+from datetime import datetime
 
 LABEL = "com.gemini-web-mcp.cookie-refresh"
 _ALLOW_REFRESH = ContextVar("allow_browser_cookie_refresh", default=True)
+_DEFAULT_RECENT_SUCCESS_COOLDOWN_SECONDS = 60.0
 
 
 def browser_cookie_refresh_allowed() -> bool:
@@ -61,21 +65,36 @@ def _matches_on_demand_helper(program_args: object, *, home: Path) -> bool:
         if studio_bin.is_file() and program_args == [str(studio_bin), "--once"]:
             return True
         if studio_app.is_dir() and program_args == [
-            "/usr/bin/open", "-n", "-g", "-W", str(studio_app), "--args", "--once",
+            "/usr/bin/open",
+            "-n",
+            "-g",
+            "-W",
+            str(studio_app),
+            "--args",
+            "--once",
         ]:
             return True
     # Legacy fallback for non-Studio hosts still using standalone Gemini Cookie Refresh.app.
     for legacy_app in _legacy_app_candidates(home):
         if legacy_app.is_dir() and program_args == [
-            "/usr/bin/open", "-g", "-W", str(legacy_app), "--args", "--once",
+            "/usr/bin/open",
+            "-g",
+            "-W",
+            str(legacy_app),
+            "--args",
+            "--once",
         ]:
             return True
     return False
 
 
 def _installed_on_demand_helper() -> bool:
-    if (sys.platform != "darwin" or not _ALLOW_REFRESH.get()
-            or os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1"):
+    if (
+        sys.platform != "darwin"
+        or not _ALLOW_REFRESH.get()
+        or os.environ.get("PYTEST_CURRENT_TEST")
+        or os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1"
+    ):
         return False
     home = Path.home()
     agent = home / "Library/LaunchAgents" / f"{LABEL}.plist"
@@ -93,8 +112,11 @@ def _installed_on_demand_helper() -> bool:
 
 async def _kickstart_helper() -> bool:
     process = await asyncio.create_subprocess_exec(
-        "/bin/launchctl", "kickstart", f"gui/{os.getuid()}/{LABEL}",
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        "/bin/launchctl",
+        "kickstart",
+        f"gui/{os.getuid()}/{LABEL}",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
     )
     try:
         return await asyncio.wait_for(process.wait(), timeout=5) == 0
@@ -106,6 +128,56 @@ async def _kickstart_helper() -> bool:
                 pass
             await process.wait()
         raise
+
+
+def _recent_success_cooldown_seconds() -> float:
+    raw = os.environ.get("GEMINI_COOKIE_REFRESH_COOLDOWN_SECONDS", "").strip()
+    if not raw:
+        return _DEFAULT_RECENT_SUCCESS_COOLDOWN_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return _DEFAULT_RECENT_SUCCESS_COOLDOWN_SECONDS
+    if not math.isfinite(value):
+        return _DEFAULT_RECENT_SUCCESS_COOLDOWN_SECONDS
+    return max(0.0, value)
+
+
+def _parse_status_timestamp(raw: object) -> float | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    normalized = raw.strip()
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.timestamp()
+    return dt.timestamp()
+
+
+def _status_has_recent_verified_success(status_path: Path, *, now: float | None = None) -> bool:
+    cooldown = _recent_success_cooldown_seconds()
+    if cooldown <= 0:
+        return False
+    try:
+        payload = json.loads(status_path.read_text(encoding="utf-8"))
+        stat = status_path.stat()
+    except (OSError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("ok") is not True or payload.get("verified") is not True:
+        return False
+
+    observed_at = _parse_status_timestamp(payload.get("checked_at"))
+    if observed_at is None:
+        observed_at = stat.st_mtime
+    reference_now = time.time() if now is None else now
+    age = reference_now - observed_at
+    return -300.0 <= age < cooldown
 
 
 async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrowserRefresh | None:
@@ -122,11 +194,19 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
     if not expected_psid or not _installed_on_demand_helper():
         return None
     import fcntl
+
     old_signature = _verified_browser_session_cache_signature()
     current = _load_verified_browser_session_cache(allow_stale=True)
     if current and current[0].get("__Secure-1PSID") != expected_psid:
         return None
     status_path = Path.home() / ".local/state/gemini-web-mcp/cookie-refresh/status.json"
+
+    if _status_has_recent_verified_success(status_path):
+        cached = _load_verified_browser_session_cache()
+        signature = _verified_browser_session_cache_signature()
+        if signature and signature != old_signature and cached and cached[0].get("__Secure-1PSID") == expected_psid:
+            return VerifiedBrowserRefresh(cached[0], cached[1], signature)
+        return None
 
     def status_signature() -> int | None:
         try:
@@ -142,9 +222,13 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
     def fresh_cache() -> VerifiedBrowserRefresh | None:
         signature = _verified_browser_session_cache_signature()
         cached = _load_verified_browser_session_cache()
-        if (signature and signature != old_signature and cached
-                and cached[0].get("__Secure-1PSID") == expected_psid
-                and _verified_browser_session_cache_signature() == signature):
+        if (
+            signature
+            and signature != old_signature
+            and cached
+            and cached[0].get("__Secure-1PSID") == expected_psid
+            and _verified_browser_session_cache_signature() == signature
+        ):
             return VerifiedBrowserRefresh(cached[0], cached[1], signature)
         return None
 
@@ -161,7 +245,8 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
     try:
         deadline = time.monotonic() + 95
         status_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        lock_fd = os.open(status_path.parent / "request.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        lock_fd = os.open(status_path.parent / "request.lock", os.O_CREAT | os.O_RDWR | nofollow, 0o600)
         while time.monotonic() < deadline:
             cached_result = fresh_cache()
             if cached_result is not None:

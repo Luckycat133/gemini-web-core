@@ -1,4 +1,5 @@
 """Regression tests for hot-reloading rotated __Secure-1PSID from verified same-profile disk cache."""
+
 from __future__ import annotations
 
 import asyncio
@@ -17,12 +18,14 @@ from gemini_web_core.services.resilience import try_auto_refresh_auth
 
 def _write_cache(cache_file, *, psid: str, psidts: str, source: str, verified_at: float | None = None) -> None:
     cache_file.write_text(
-        json.dumps({
-            "verified_at": time.time() if verified_at is None else verified_at,
-            "profile": "",
-            "source": source,
-            "cookies": {"__Secure-1PSID": psid, "__Secure-1PSIDTS": psidts},
-        }),
+        json.dumps(
+            {
+                "verified_at": time.time() if verified_at is None else verified_at,
+                "profile": "",
+                "source": source,
+                "cookies": {"__Secure-1PSID": psid, "__Secure-1PSIDTS": psidts},
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -32,7 +35,9 @@ def test_restore_browser_authentication_adopts_fresh_same_profile_rotated_psid_w
     from gemini_webapi.constants import AccountStatus
 
     cache_file = tmp_path / ".cli_browser_session.json"
-    _write_cache(cache_file, psid="psid-old", psidts="ts-old", source="browser_chrome:Default", verified_at=time.time() - 7200)
+    _write_cache(
+        cache_file, psid="psid-old", psidts="ts-old", source="browser_chrome:Default", verified_at=time.time() - 7200
+    )
 
     monkeypatch.setenv("GEMINI_PSID", "psid-old")
     monkeypatch.setenv("GEMINI_PSIDTS", "ts-old")
@@ -62,7 +67,10 @@ def test_restore_browser_authentication_adopts_fresh_same_profile_rotated_psid_w
 
         async def init(self, **_kw):
             self._running = True
-            if self.cookies.get("__Secure-1PSID") == "psid-rotated" and self.cookies.get("__Secure-1PSIDTS") == "ts-rotated":
+            if (
+                self.cookies.get("__Secure-1PSID") == "psid-rotated"
+                and self.cookies.get("__Secure-1PSIDTS") == "ts-rotated"
+            ):
                 self.account_status = None
             else:
                 self.account_status = AccountStatus.UNAUTHENTICATED
@@ -161,7 +169,9 @@ def test_rotated_psid_from_different_profile_or_stale_or_manual_fails_closed(mon
     ]:
         monkeypatch.setenv("GEMINI_PSID", "psid-bound")
         monkeypatch.setenv("GEMINI_PSIDTS", "ts-bound")
-        _write_cache(cache_file, psid="psid-other", psidts="ts-other", source=disk_source, verified_at=time.time() - disk_age)
+        _write_cache(
+            cache_file, psid="psid-other", psidts="ts-other", source=disk_source, verified_at=time.time() - disk_age
+        )
 
         cookie_mgr = CookieManager(auto_refresh=False)
         cookie_mgr.update_cookie("psid-bound", "ts-bound", source=bound_source, notify=False)

@@ -34,7 +34,7 @@ def _hydrogen_model() -> object:
 
 def _patch_base_generate(monkeypatch, chunks: list[object] | None = None):
     async def fake_super_generate(self, *args, **kwargs):
-        for item in (chunks or [SimpleNamespace(text="ok")]):
+        for item in chunks or [SimpleNamespace(text="ok")]:
             yield item
 
     monkeypatch.setattr(tc_module.GeminiClient, "_generate", fake_super_generate)

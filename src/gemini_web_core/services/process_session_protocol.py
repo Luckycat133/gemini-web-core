@@ -319,9 +319,14 @@ def build_init_frame(
     inner = bytearray()
     query = pb_str(1, recovery[1] if recovery is not None else "") + pb_varint(2, 0) + pb_varint(7, 0)
     for attachment in files:
-        query += pb_bytes(4, process_session_file_attachment(
-            attachment.reference, attachment.filename, attachment_id=attachment.attachment_id,
-        ))
+        query += pb_bytes(
+            4,
+            process_session_file_attachment(
+                attachment.reference,
+                attachment.filename,
+                attachment_id=attachment.attachment_id,
+            ),
+        )
     inner += pb_bytes(1, query)
     inner += pb_bytes(2, pb_str(1, language))
     inner += pb_str(5, _uuid.uuid4().hex)
@@ -365,11 +370,20 @@ def build_prompt_frame(prompt: str, *, files: tuple[ProcessSessionFile, ...] = (
 
     query = pb_str(1, prompt)
     if files:
-        query += pb_bytes(3, b"".join(
-            pb_bytes(3, process_session_file_attachment(
-                attachment.reference, attachment.filename, attachment_id=attachment.attachment_id,
-            )) for attachment in files
-        ))
+        query += pb_bytes(
+            3,
+            b"".join(
+                pb_bytes(
+                    3,
+                    process_session_file_attachment(
+                        attachment.reference,
+                        attachment.filename,
+                        attachment_id=attachment.attachment_id,
+                    ),
+                )
+                for attachment in files
+            ),
+        )
     return pb_bytes(2, pb_varint(1, 1) + pb_bytes(9, query))
 
 

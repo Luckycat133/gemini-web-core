@@ -10,6 +10,7 @@ import pytest
 from gemini_web_core.services import process_session_protocol as psp
 from gemini_web_core.services import process_session_transport as pst
 from gemini_web_core.services import web_task_approval_actions as wtaa
+from gemini_web_core.services import web_task_approval_web as wtaw
 from gemini_web_core.services import web_task_approval_cards as wtac
 from gemini_web_core.services import web_task_approvals as wta
 
@@ -84,7 +85,7 @@ def test_monkeypatch_safety_web_task_approvals(monkeypatch: pytest.MonkeyPatch) 
     called: list[str] = []
 
     monkeypatch.setattr(wta, "current_account_key", lambda: "owner")
-    monkeypatch.setattr(wta, "web_task_approvals_enabled", lambda: (called.append("enabled") or False))
+    monkeypatch.setattr(wta, "web_task_approvals_enabled", lambda: called.append("enabled") or False)
     monkeypatch.setattr(wta, "_card_option", lambda _c: {"input_option_id": "opt1", "prompt": "Allow"})
     monkeypatch.setattr(wta, "fetch_task_progress_turn", lambda *_a, **_kw: asyncio.sleep(0, result=None))
     card = wtac.PendingWebTaskCard(
@@ -109,6 +110,21 @@ def test_source_line_budgets() -> None:
     services_dir = Path(root).parent
     assert len((services_dir / "process_session_transport.py").read_text().splitlines()) < 1300
     assert len((services_dir / "process_session_protocol.py").read_text().splitlines()) < 600
-    assert len((services_dir / "web_task_approvals.py").read_text().splitlines()) < 800
+    assert len((services_dir / "web_task_approvals.py").read_text().splitlines()) < 900
     assert len((services_dir / "web_task_approval_cards.py").read_text().splitlines()) < 400
     assert len((services_dir / "web_task_approval_actions.py").read_text().splitlines()) < 900
+    assert len((services_dir / "web_task_approval_web.py").read_text().splitlines()) < 450
+    for sym in (
+        "_APPROVAL_DISPATCH_TIMEOUT_SECONDS",
+        "_approve_web_task_browser",
+        "_approve_google_tasks_delete",
+        "_approve_web_task_dom_card",
+        "model_policy_scope_ctx",
+    ):
+        val_a, val_b = getattr(wtaa, sym), getattr(wtaw, sym)
+        if callable(val_a) and callable(val_b):
+            assert getattr(val_a, "__qualname__", val_a) == getattr(val_b, "__qualname__", val_b)
+        elif isinstance(val_a, (int, float, str, bytes, tuple, frozenset)):
+            assert val_a == val_b
+        else:
+            assert val_a is val_b

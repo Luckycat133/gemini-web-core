@@ -18,6 +18,7 @@ from .rpc_contracts_account import (
     get_contract,
 )
 
+
 def _resolve_execute_contract() -> Any:
     rc_mod = sys.modules.get("gemini_web_core.infrastructure.rpc_contracts")
     return getattr(rc_mod, "execute_contract", execute_contract) if rc_mod is not None else execute_contract
@@ -26,12 +27,17 @@ def _resolve_execute_contract() -> Any:
 async def execute_graphql_read(client: Any, contract_key: str) -> Any:
     """Execute one account-authenticated metadata query without generation."""
     contract = GRAPHQL_READ_CONTRACTS[contract_key]
-    return await client.client.get(contract.endpoint, params={"query_signature": contract.query_signature},
-                                   headers={"Accept": "application/json"})
+    return await client.client.get(
+        contract.endpoint, params={"query_signature": contract.query_signature}, headers={"Accept": "application/json"}
+    )
 
 
 async def read_completed_empty_media_turn(
-    client: Any, chat_id: str, rid: str, rcid: str, text: str,
+    client: Any,
+    chat_id: str,
+    rid: str,
+    rcid: str,
+    text: str,
 ) -> RPCParseResult:
     """Reuse the registered exact workflow read, requiring positive empty-media evidence."""
     from .rpc_parsers import RPCParseResult, parse_completed_empty_media_turn, parse_rpc_envelope
@@ -51,7 +57,11 @@ async def read_completed_empty_media_turn(
 
 
 async def read_completed_music_failure_turn(
-    client: Any, chat_id: str, rid: str, rcid: str, text: str,
+    client: Any,
+    chat_id: str,
+    rid: str,
+    rcid: str,
+    text: str,
 ) -> RPCParseResult:
     """Independently read an exact known NoTool reply with the observed music error card."""
     from .rpc_parsers import RPCParseResult, parse_completed_music_failure_turn, parse_rpc_envelope
@@ -74,8 +84,9 @@ class WebWorkflowTransportChanged(RuntimeError):
     code = "UPSTREAM_CHANGED"
 
 
-def apply_task_generation_transport(inner_request: Any, *, conversation_id: str | None = None,
-                                    action_choice_id: str | None = None) -> None:
+def apply_task_generation_transport(
+    inner_request: Any, *, conversation_id: str | None = None, action_choice_id: str | None = None
+) -> None:
     """Observed Task feature50=40 and agent84=true on the SDK nonce scaffold."""
     if not isinstance(inner_request, list) or len(inner_request) <= 55:
         raise WebWorkflowTransportChanged("Task generation request shape changed.")
@@ -87,9 +98,13 @@ def apply_task_generation_transport(inner_request: Any, *, conversation_id: str 
         raise WebWorkflowTransportChanged("Task generation context is unavailable.")
     if inner_request[49] != 1 or inner_request[54] != [[[[[1]]]]] or inner_request[55] != [[1]]:
         raise WebWorkflowTransportChanged("Task generation scaffolding changed.")
-    if action_choice_id is not None and (conversation_id is None or not isinstance(action_choice_id, str)
-            or not action_choice_id.strip() or len(action_choice_id) > 512
-            or any(ord(char) < 32 for char in action_choice_id)):
+    if action_choice_id is not None and (
+        conversation_id is None
+        or not isinstance(action_choice_id, str)
+        or not action_choice_id.strip()
+        or len(action_choice_id) > 512
+        or any(ord(char) < 32 for char in action_choice_id)
+    ):
         raise WebWorkflowTransportChanged("Task confirmation choice identity is unavailable.")
     inner_request[49], inner_request[54], inner_request[55] = 40, [], None
     if len(inner_request) < 84:
@@ -126,7 +141,12 @@ def _proto_bytes(field: int, value: bytes) -> bytes:
 
 
 def process_session_file_attachment(
-    upload_reference: str, filename: str, *, attachment_id: str, upload_type: int = 1, mime_type: str = "text/plain",
+    upload_reference: str,
+    filename: str,
+    *,
+    attachment_id: str,
+    upload_type: int = 1,
+    mime_type: str = "text/plain",
 ) -> bytes:
     """Encode one ordinary File shared by ProcessSession Init and Prompt.
 
@@ -135,25 +155,38 @@ def process_session_file_attachment(
     capture): identical File bytes and UUID occur in Init Query field 4 and
     Prompt field 2.9.3.3, batched together. This is not the Notebook oneof.
     """
-    if (not isinstance(upload_reference, str) or len(upload_reference) > 8192
-            or not re.fullmatch(r"/contrib_service/[A-Za-z0-9/_-]+", upload_reference)):
+    if (
+        not isinstance(upload_reference, str)
+        or len(upload_reference) > 8192
+        or not re.fullmatch(r"/contrib_service/[A-Za-z0-9/_-]+", upload_reference)
+    ):
         raise ValueError("Invalid ProcessSession upload reference.")
-    if (not isinstance(filename, str) or not filename.strip() or len(filename) > 256
-            or filename == "." or ".." in filename or "/" in filename or "\\" in filename
-            or any(not character.isprintable() for character in filename)):
+    if (
+        not isinstance(filename, str)
+        or not filename.strip()
+        or len(filename) > 256
+        or filename == "."
+        or ".." in filename
+        or "/" in filename
+        or "\\" in filename
+        or any(not character.isprintable() for character in filename)
+    ):
         raise ValueError("Invalid ProcessSession attachment filename.")
-    if (not isinstance(attachment_id, str)
-            or not re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", attachment_id)):
+    if not isinstance(attachment_id, str) or not re.fullmatch(
+        r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", attachment_id
+    ):
         raise ValueError("Invalid ProcessSession attachment ID.")
     if type(upload_type) is not int or upload_type not in {1, 3}:
         raise ValueError("Invalid ProcessSession attachment upload type.")
-    if (not isinstance(mime_type, str)
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*", mime_type)):
+    if not isinstance(mime_type, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*", mime_type
+    ):
         raise ValueError("Invalid ProcessSession attachment MIME type.")
 
     uploaded_file = (
         _proto_bytes(1, upload_reference.encode("utf-8"))
-        + _varint_bytes(2 << 3) + _varint_bytes(upload_type)
+        + _varint_bytes(2 << 3)
+        + _varint_bytes(upload_type)
         + _proto_bytes(4, mime_type.encode("ascii"))
         + _proto_bytes(5, attachment_id.encode("ascii"))
     )
@@ -169,8 +202,12 @@ def notebook_file_reference(notebook_id: str, title: str) -> str:
 
     This is a reversible reference to a notebook, not an authentication token.
     """
-    payload = (_proto_bytes(1, _proto_bytes(15, _proto_bytes(1, notebook_id.encode("utf-8"))))
-               + b"\x10\x14" + _proto_bytes(3, title.encode("utf-8")) + b"\x48\x0e\x62\x00")
+    payload = (
+        _proto_bytes(1, _proto_bytes(15, _proto_bytes(1, notebook_id.encode("utf-8"))))
+        + b"\x10\x14"
+        + _proto_bytes(3, title.encode("utf-8"))
+        + b"\x48\x0e\x62\x00"
+    )
     return base64.b64encode(payload).decode("ascii")
 
 
@@ -186,16 +223,18 @@ def notebook_attachment(notebook_id: str, title: str, *, as_file_reference: bool
     return attachment
 
 
-def apply_notebook_attachments(inner_request: Any, notebooks: tuple[tuple[str, str], ...],
-                               *, use_file_reference: bool = True) -> None:
+def apply_notebook_attachments(
+    inner_request: Any, notebooks: tuple[tuple[str, str], ...], *, use_file_reference: bool = True
+) -> None:
     """Append explicit notebook references to the observed generation query."""
     if not isinstance(inner_request, list) or not inner_request or not isinstance(inner_request[0], list):
         raise WebWorkflowTransportChanged("Notebook generation request shape changed.")
     query = inner_request[0]
     if len(query) < 4 or (query[3] is not None and not isinstance(query[3], list)):
         raise WebWorkflowTransportChanged("Notebook attachment request shape changed.")
-    additions = [notebook_attachment(identifier, title, as_file_reference=use_file_reference)
-                 for identifier, title in notebooks]
+    additions = [
+        notebook_attachment(identifier, title, as_file_reference=use_file_reference) for identifier, title in notebooks
+    ]
     query[3] = [*(query[3] or []), *additions]
 
 
@@ -230,9 +269,13 @@ def apply_image_generation_transport(inner_request: Any) -> None:
     # Current official Gemini Web composer FEATURE_MODE_IMAGE_GENERATION=14
     # feeds Oxe(query, featureMode), which writes protobuf field50 (index49).
     # Rechecked against BardChatUi.en.c3ZkJFn_XPs.2018.O on 2026-11-21.
-    if (not isinstance(inner_request, list) or len(inner_request) <= 49
-            or not isinstance(inner_request[0], list) or len(inner_request[0]) < 7
-            or inner_request[49] not in (None, 14)):
+    if (
+        not isinstance(inner_request, list)
+        or len(inner_request) <= 49
+        or not isinstance(inner_request[0], list)
+        or len(inner_request[0]) < 7
+        or inner_request[49] not in (None, 14)
+    ):
         raise WebWorkflowTransportChanged("Image generation request shape changed.")
     inner_request[49] = 14
 
@@ -253,9 +296,15 @@ def apply_image_companion_options(inner_request: Any, option_ids: tuple[int, ...
     at query[0][9][6][1] (media field 2). Option 64 (GIF) disables group 22/23
     and restricts aspect ratio to 9:16 (59) or 16:9 (63).
     """
-    if (not isinstance(inner_request, list) or len(inner_request) <= 55
-            or inner_request[49] != 14 or not isinstance(inner_request[0], list)
-            or len(inner_request[0]) < 7 or not isinstance(option_ids, tuple) or not option_ids):
+    if (
+        not isinstance(inner_request, list)
+        or len(inner_request) <= 55
+        or inner_request[49] != 14
+        or not isinstance(inner_request[0], list)
+        or len(inner_request[0]) < 7
+        or not isinstance(option_ids, tuple)
+        or not option_ids
+    ):
         raise WebWorkflowTransportChanged("Image companion request shape changed.")
     if any(type(value) is not int for value in option_ids) or len(set(option_ids)) != len(option_ids):
         raise WebWorkflowTransportChanged("Image companion choices are invalid.")
@@ -311,7 +360,7 @@ def apply_image_companion_options(inner_request: Any, option_ids: tuple[int, ...
     if not isinstance(media, list):
         raise WebWorkflowTransportChanged("Image content options shape changed.")
     media.extend([None] * max(0, 2 - len(media)))
-    if (media[0] not in (None, []) or any(value not in (None, []) for value in media[2:])):
+    if media[0] not in (None, []) or any(value not in (None, []) for value in media[2:]):
         raise WebWorkflowTransportChanged("Image content conflicts with another media type.")
     existing = media[1]
     if existing not in (None, []):
@@ -333,9 +382,13 @@ def apply_music_generation_transport(inner_request: Any) -> None:
     """Select the current official Web Create music composer feature."""
     # 2026-11-21 official BardChatUi.en.c3ZkJFn_XPs.2018.O frontend:
     # Create music.featureMode=21 -> Oxe(query, a.Ke) -> og(query,50,21).
-    if (not isinstance(inner_request, list) or len(inner_request) <= 49
-            or not isinstance(inner_request[0], list) or len(inner_request[0]) < 7
-            or inner_request[49] not in (None, 21)):
+    if (
+        not isinstance(inner_request, list)
+        or len(inner_request) <= 49
+        or not isinstance(inner_request[0], list)
+        or len(inner_request[0]) < 7
+        or inner_request[49] not in (None, 21)
+    ):
         raise WebWorkflowTransportChanged("Music generation request shape changed.")
     inner_request[49] = 21
 
@@ -355,12 +408,17 @@ def apply_music_companion_options(inner_request: Any, option_ids: tuple[int, ...
     Option41 means custom genre and deliberately has no fixed genre enum.
     Validate a copy completely before changing either part of the request.
     """
-    if (not isinstance(inner_request, list) or len(inner_request) <= 55
-            or inner_request[49] != 21 or not isinstance(inner_request[0], list)
-            or len(inner_request[0]) < 7 or not isinstance(option_ids, tuple) or not option_ids):
+    if (
+        not isinstance(inner_request, list)
+        or len(inner_request) <= 55
+        or inner_request[49] != 21
+        or not isinstance(inner_request[0], list)
+        or len(inner_request[0]) < 7
+        or not isinstance(option_ids, tuple)
+        or not option_ids
+    ):
         raise WebWorkflowTransportChanged("Music companion request shape changed.")
-    if (any(type(value) is not int for value in option_ids)
-            or len(set(option_ids)) != len(option_ids)):
+    if any(type(value) is not int for value in option_ids) or len(set(option_ids)) != len(option_ids):
         raise WebWorkflowTransportChanged("Music companion choices are invalid.")
     parameters: list[int | None] = [None, None, None]
     chosen_categories: set[int] = set()
@@ -381,10 +439,7 @@ def apply_music_companion_options(inner_request: Any, option_ids: tuple[int, ...
     while parameters and parameters[-1] is None:
         parameters.pop()
     has_only_custom_genre = (
-        not parameters
-        and len(option_ids) == 1
-        and option_ids[0] in _MUSIC_CUSTOM_GENRE_OPTIONS
-        and option_ids[0] != 41
+        not parameters and len(option_ids) == 1 and option_ids[0] in _MUSIC_CUSTOM_GENRE_OPTIONS and option_ids[0] != 41
     )
     if not parameters and not has_only_custom_genre:
         raise WebWorkflowTransportChanged("Music companion choices contain no observed native parameters.")
@@ -458,10 +513,16 @@ def apply_video_generation_transport(
     """
     if has_video_attachment:
         if duration_seconds is not None or aspect_ratio is not None or format_code is not None:
-            raise ValueError("duration_seconds, aspect_ratio, and format_code cannot be set when editing an uploaded video")
-    if duration_seconds is not None and (isinstance(duration_seconds, bool) or duration_seconds not in VIDEO_DURATION_CODES):
+            raise ValueError(
+                "duration_seconds, aspect_ratio, and format_code cannot be set when editing an uploaded video"
+            )
+    if duration_seconds is not None and (
+        isinstance(duration_seconds, bool) or duration_seconds not in VIDEO_DURATION_CODES
+    ):
         raise ValueError("duration_seconds must be 10 or 15")
-    if aspect_ratio is not None and (not isinstance(aspect_ratio, str) or aspect_ratio.strip() not in VIDEO_ASPECT_RATIO_CODES):
+    if aspect_ratio is not None and (
+        not isinstance(aspect_ratio, str) or aspect_ratio.strip() not in VIDEO_ASPECT_RATIO_CODES
+    ):
         raise ValueError("aspect_ratio must be '16:9' or '9:16'")
     if format_code is not None and (type(format_code) is not int or format_code not in VIDEO_FORMAT_CODES.values()):
         raise ValueError("format_code must be an observed video format code (1 for GIF or 2 for video)")
@@ -494,5 +555,3 @@ def apply_video_generation_transport(
     if format_code is not None:
         video_options.append(format_code)
     content[VIDEO_GENERATION_TRANSPORT.content_options_index] = [None] * 6 + [[video_options]]
-
-

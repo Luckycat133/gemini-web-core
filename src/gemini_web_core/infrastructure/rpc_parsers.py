@@ -34,18 +34,12 @@ from .rpc_parsers_chat import (  # noqa: F401, E402
     _task_timestamp as _task_timestamp,
     _truncate as _truncate,
     dataclass as dataclass,
-    datetime as datetime,
     extract_rpc_bodies as extract_rpc_bodies,
     field as field,
-    is_valid_remote_chat_id as is_valid_remote_chat_id,
     logger as logger,
-    native_clarification_card as native_clarification_card,
-    native_confirmation_card as native_confirmation_card,
-    parse_app_setup_card as parse_app_setup_card,
     parse_chat_metadata_page as parse_chat_metadata_page,
     parse_completed_empty_media_turn as parse_completed_empty_media_turn,
     parse_completed_music_failure_turn as parse_completed_music_failure_turn,
-    parse_confirmation_replies as parse_confirmation_replies,
     parse_conversation_metadata as parse_conversation_metadata,
     parse_conversation_page as parse_conversation_page,
     parse_conversation_presence as parse_conversation_presence,
@@ -92,8 +86,17 @@ from .rpc_parsers_chat import (  # noqa: F401, E402
     parse_workflow_turn as parse_workflow_turn,
     scheduled_task_state as scheduled_task_state,
     summarize_rpc_response as summarize_rpc_response,
+)
+
+from .rpc_parsers_chat_stream import (  # noqa: F401, E402
+    datetime as datetime,
+    native_clarification_card as native_clarification_card,
+    native_confirmation_card as native_confirmation_card,
+    parse_app_setup_card as parse_app_setup_card,
+    parse_confirmation_replies as parse_confirmation_replies,
     timezone as timezone,
 )
+from ..domain.conversations import is_valid_remote_chat_id as is_valid_remote_chat_id  # noqa: F401, E402
 
 from .rpc_parsers_account import (  # noqa: F401, E402
     AnimatedGifArtifact as AnimatedGifArtifact,

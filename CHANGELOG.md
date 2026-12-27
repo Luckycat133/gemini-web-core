@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.30 (2026-12-26)
+
+- **Stop 35s `cookie-refresh` Kickstart Loops (`services/browser_cookie_refresh.py`):**
+  - Skip redundant `launchctl kickstart` calls in `refresh_browser_cookies_on_demand()` when `cookie-refresh/status.json` already recorded `ok=true, verified=true` within the recent cooldown window (default `60s`, configurable via `GEMINI_COOKIE_REFRESH_COOLDOWN_SECONDS`), returning a fresher on-disk verified cache if available (fixes `gemini-web-mcp` Issue #73 part 1).
+
+## 0.1.29 (2026-12-26)
+
+- **Fix Browser Cookie Discovery `TypeError` Regression (`cookie_manager.py`, `cookie_browser_discovery.py`):**
+  - Accept optional `cookie_names: set[str] | None = None` on `CookieManager._read_browser_candidates()` and inspect callback compatibility in `cookie_browser_discovery.discover_browser_cookies()` so real browser cookie discovery no longer raises and swallows `TypeError` as `BROWSER_COOKIE_NOT_FOUND`.
+
+## 0.1.28 (2026-12-26)
+
+- **Prevent Background RPCs from Closing the Shared Client (`thinking_client.py`, `services/quota.py`):**
+  - Default `close_on_error=False` in `ThinkingLevelGeminiClient._batch_execute()` and pass `close_on_error=False` in `fetch_quota_summary()` (when supported) so transient non-200 errors on background `delete_chat` or `check_quota` RPCs never close the live shared `GeminiClient` (`_running=False`) or trigger full HTML `client.init()` re-initialization storms.
+- **Exponential Rate-Limit Backoff (`client_manager.py`):**
+  - Replace the flat 30s browser-probe rate-limit cooldown with an exponential backoff ladder (`30s -> 60s -> 120s -> 240s -> 300s` + jitter outside tests), expose `ClientManager.rate_limit_cooldown_remaining()`, preserve streak across `reset()`, and clear streak only on successful client initialization.
+- **Cooldown-Aware Quota & Cleanup Guards (`services/quota.py`, `remote_chat_cleanup_manager.py`):**
+  - Add `wait_on_cooldown: bool = True` to `fetch_initialized_quota_summary()` so non-interactive gateway polling can opt out of sleeping and immediately re-probing `client.init()`.
+  - Stop `RemoteChatCleanupManager.cleanup_due_chat_results()` immediately on rate-limit / `TemporarilyBlockedError` responses instead of hammering Google with remaining queued deletions.
+- **Hardening & Refactoring (PR #2):**
+  - Fix `CookieManager.list_browser_cookie_profiles()` recursion fallback and guard `CleanupStore._initialized_paths` with a thread lock and `OrderedDict` LRU eviction.
+  - Add generation-token isolation for delayed cleanup timers, lease-renewal mismatch/decline logging, `(st_dev, st_ino)` cache validation, and hardened `browser_session_cache.py` / `web_task_approval_actions.py` locking & helper extraction.
+
 ## 0.1.27 (2026-12-21)
 
 - **Fix Bootstrap Cache Cookie Fingerprint Parity (`thinking_client.py`):**
@@ -61,13 +84,12 @@
 
 ## 0.1.16 (2026-12-18)
 
-- Remove official Gemini API catalog and REST adapters (`gemini_api_models.py` and `NANO_BANANA_3` / `LYRIA_4` / `DECISION_2` / `LIVE_1` / `TRANSCRIBE_1` constants) to keep `gemini-web-core` strictly focused on reverse-engineered Gemini Web transport, models, and media options.
+- Remove official Gemini API catalog and REST adapters (`gemini_api_models.py` and `NANO_BANANA_3` / `LYRIA_4` / `DECISION_2` / `LIVE_1` / `TRANSCRIBE_1` constants) that were added in `0.1.15`, keeping `gemini-web-core` strictly focused on reverse-engineered Gemini Web transport, models, and media options.
 
 ## 0.1.15 (2026-12-18)
 
 - Support Gemini Web `auto` (`自动`, `1d44b34bcaa1c04d`, mode `6`) directly on `/v1/processSession`, prioritize live `_model_registry` model IDs in `_resolve_model_id()`, and map retired `argon`/`gemini-4-argon` to `carbon` (`95a4c0abcba24364`) when absent from the discovered registry.
 - Add Web media `output_format` (`"image"`/`"gif"` in `image_generation_scope` via companion option `65`/`64`, and `"video"`/`"gif"` in `video_generation_scope` via companion option `67`/`66`) and preserve `image_format`/`music_*`/`video_format` options when `thinking_level` is set in `_set_web_request()`.
-- Add `gemini_web_core.services.gemini_api_models` containing the official Dec 2026 Gemini API model catalog (`gemini-4-*`, `gemini-nano-banana-3`, `lyria-4`, `veo-3.1`, `gemini-decision-2`, `gemini-live-1`, `gemini-live-duplex-1`, `gemini-transcribe-1`, `gemini-transcribe-live-1`, `gemini-titanium`) and strictly opt-in `GEMINI_API_KEY` REST helpers (`call_gemini_image_api`, `call_gemini_music_api`, `call_gemini_decision_api`, `call_gemini_transcribe_api`).
 
 ## 0.1.14 (2026-12-17)
 
