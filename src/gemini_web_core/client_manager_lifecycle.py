@@ -1,0 +1,758 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from typing import Any, Dict, Optional
+
+from contextlib import suppress
+
+from .browser_session_cache import (
+    _browser_session_source_matches,
+    _load_verified_browser_session_cache,
+    _proactive_browser_refresh_seconds,
+    _save_verified_browser_session_cache,
+    _verified_browser_session_cache_path,
+    _verified_browser_session_cache_signature,
+    _verified_browser_session_cache_stat,
+    prepare_browser_cookie_cache,
+)
+from .client_manager_health import (
+    _configured_browser_profile,
+    _explicitly_unauthenticated,
+    browser_cookie_auto_load_enabled,
+    extract_client_abuse_status,
+)
+from .client_manager_models import (
+    ClientAuthenticationRequired,
+    ClientInitializationResetError,
+    ClientRateLimited,
+)
+from .client_manager_health import (
+    maybe_schedule_proactive_browser_refresh,
+    run_proactive_browser_refresh,
+)
+from .sdk_auth_logging import suppress_sdk_auth_logs
+from .client_manager_models import get_configured_proxy, get_extra_cookies
+
+try:
+    from .cookie_manager import COOKIE_MANAGER_AVAILABLE, get_cookie_manager
+except Exception:
+    COOKIE_MANAGER_AVAILABLE = False
+
+    def get_cookie_manager():
+        return None
+
+    def gemini_cookie_jar(cookies):
+        return cookies
+
+
+logger = logging.getLogger(__name__)
+
+
+def classify_exception(error):
+    class _Info:
+        error_code = 'AUTH_ERROR'
+    return _Info()
+
+
+async def await_before_deadline(coro, *, timeout=None):
+    if timeout is None:
+        return await coro
+    return await asyncio.wait_for(coro, timeout=timeout)
+
+
+class ClientManagerLifecycleMixin:
+    """Client initialization, browser cookie restoration, and retirement lifecycle."""
+
+    def ensure_browser_cookie(self) -> None:
+        """Bind a verified browser session when no credential is configured."""
+        self._check_rate_limit()
+        if os.environ.get("GEMINI_PSID"):
+            return
+        if not browser_cookie_auto_load_enabled():
+            raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_AUTO_LOAD_DISABLED")
+        if not COOKIE_MANAGER_AVAILABLE:
+            raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_DEPENDENCY_MISSING")
+
+        with self._browser_auth_lock:
+            self._check_rate_limit()
+            if os.environ.get("GEMINI_PSID"):
+                return
+            if self.browser_auth_reason and time.monotonic() < self._browser_retry_at:
+                current_sig = _verified_browser_session_cache_signature()
+                if (
+                    self.browser_auth_reason == "BROWSER_COOKIE_ACCESS_DENIED"
+                    and current_sig is not None
+                    and current_sig != self._rejected_stale_cache_sig
+                ):
+                    self.browser_auth_reason = None
+                    self._browser_retry_at = 0.0
+                    self._rejected_stale_cache_sig = None
+                else:
+                    raise ClientAuthenticationRequired(auth_reason=self.browser_auth_reason)
+            manager = get_cookie_manager()
+            cached_sig = _verified_browser_session_cache_signature()
+            cached = _load_verified_browser_session_cache()
+            used_stale_helper_cache = False
+            if cached is None and (cached_sig is None or cached_sig != self._rejected_stale_cache_sig):
+                from .services.browser_cookie_refresh import _installed_on_demand_helper
+
+                if _installed_on_demand_helper():
+                    cached = _load_verified_browser_session_cache(allow_stale=True)
+                    used_stale_helper_cache = cached is not None
+            if cached is not None and (cached_sig is None or cached_sig != self._rejected_stale_cache_sig):
+                cached_cookies, cached_source = cached
+                cached_psid = cached_cookies["__Secure-1PSID"]
+                cached_psidts = cached_cookies.get("__Secure-1PSIDTS", "")
+                if manager.update_cookie(
+                    cached_psid,
+                    cached_psidts,
+                    source=cached_source,
+                    extra_cookies=cached_cookies,
+                    notify=False,
+                    guard=lambda: not os.environ.get("GEMINI_PSID"),
+                ):
+                    os.environ["GEMINI_PSID"] = cached_psid
+                    if cached_psidts:
+                        os.environ["GEMINI_PSIDTS"] = cached_psidts
+                    else:
+                        os.environ.pop("GEMINI_PSIDTS", None)
+                    self.browser_auth_reason = None
+                    self._loaded_cache_sig = cached_sig
+                    if used_stale_helper_cache:
+                        logger.info(
+                            "Browser cookie loaded from cached verified session (on-demand helper active) source=%s",
+                            cached_source,
+                        )
+                    else:
+                        logger.info("Browser cookie loaded from verified session cache source=%s", cached_source)
+                    return
+            try:
+                discovery = manager.discover_browser_cookies(**_configured_browser_profile())
+            except Exception as error:
+                if classify_exception(error).error_code == "RATE_LIMITED":
+                    self._remember_rate_limit()
+                    raise self._rate_limit_error() from None
+                raise
+            if discovery.reason == "BROWSER_COOKIE_RATE_LIMITED":
+                self._remember_rate_limit()
+                raise self._rate_limit_error()
+            psid = discovery.cookies.get("__Secure-1PSID")
+            if not psid:
+                if discovery.reason == "BROWSER_COOKIE_ACCESS_DENIED":
+                    stale_sig = _verified_browser_session_cache_signature()
+                    if stale_sig is not None and stale_sig == self._rejected_stale_cache_sig:
+                        self.browser_auth_reason = "BROWSER_COOKIE_ACCESS_DENIED"
+                        self._browser_retry_at = time.monotonic() + 10
+                        raise ClientAuthenticationRequired(auth_reason=self.browser_auth_reason)
+                    fallback = _load_verified_browser_session_cache(allow_stale=True)
+                    if fallback is not None:
+                        fallback_cookies, fallback_source = fallback
+                        fallback_psid = fallback_cookies["__Secure-1PSID"]
+                        fallback_psidts = fallback_cookies.get("__Secure-1PSIDTS", "")
+                        if manager.update_cookie(
+                            fallback_psid,
+                            fallback_psidts,
+                            source=fallback_source,
+                            extra_cookies=fallback_cookies,
+                            notify=False,
+                            guard=lambda: not os.environ.get("GEMINI_PSID"),
+                        ):
+                            os.environ["GEMINI_PSID"] = fallback_psid
+                            if fallback_psidts:
+                                os.environ["GEMINI_PSIDTS"] = fallback_psidts
+                            else:
+                                os.environ.pop("GEMINI_PSIDTS", None)
+                            self.browser_auth_reason = None
+                            self._loaded_cache_sig = stale_sig
+                            logger.info(
+                                "Browser cookie loaded from verified session cache fallback after Chrome access denial source=%s",
+                                fallback_source,
+                            )
+                            return
+                self.browser_auth_reason = discovery.reason or "BROWSER_COOKIE_NOT_FOUND"
+                self._browser_retry_at = time.monotonic() + 30
+                raise ClientAuthenticationRequired(auth_reason=self.browser_auth_reason)
+            self._loaded_cache_sig = None
+            self._rejected_stale_cache_sig = None
+            psidts = discovery.cookies.get("__Secure-1PSIDTS", "")
+            resolved_source = discovery.source or "browser_chrome"
+            if manager.update_cookie(
+                psid,
+                psidts,
+                source=resolved_source,
+                extra_cookies=discovery.cookies,
+                notify=False,
+                guard=lambda: not os.environ.get("GEMINI_PSID"),
+            ):
+                os.environ["GEMINI_PSID"] = psid
+                if psidts:
+                    os.environ["GEMINI_PSIDTS"] = psidts
+                else:
+                    os.environ.pop("GEMINI_PSIDTS", None)
+                self.browser_auth_reason = None
+                _save_verified_browser_session_cache(dict(discovery.cookies), resolved_source)
+                self._loaded_cache_sig = _verified_browser_session_cache_signature()
+                self._loaded_cache_stat = _verified_browser_session_cache_stat()
+                logger.info("Browser cookie loaded from a verified Gemini session source=%s", discovery.source)
+            elif not os.environ.get("GEMINI_PSID"):
+                raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_AUTH_UNVERIFIED")
+
+    def get_client(self) -> Any:
+        """获取或初始化 GeminiClient 实例"""
+        self._check_rate_limit()
+        if self._client is None and not os.environ.get("GEMINI_PSID"):
+            self.ensure_browser_cookie()
+        with self._lock:
+            if self._client is None:
+                self._create_client()
+        return self._client
+
+    async def initialize(self) -> Any:
+        """Initialize one current client and share the attempt across callers."""
+        loop = asyncio.get_running_loop()
+        retried_closed_reset = False
+        retried_background_auth = False
+        retried_browser_reload = False
+
+        while True:
+            self._check_auth_retry()
+            if self._client is None and not os.environ.get("GEMINI_PSID"):
+                await asyncio.to_thread(self.ensure_browser_cookie)
+            client = self.get_client()
+            need_closed_reset = False
+            need_auth_restore = False
+            with self._lock:
+                if self._client is not client:
+                    continue
+                if self._initialized:
+                    if _explicitly_unauthenticated(client):
+                        cookie_source = ""
+                        if COOKIE_MANAGER_AVAILABLE:
+                            try:
+                                cookie_info = get_cookie_manager().get_cookie()
+                                cookie_source = str(getattr(cookie_info, "source", "") or "")
+                            except Exception:
+                                cookie_source = ""
+                        if (
+                            COOKIE_MANAGER_AVAILABLE
+                            and browser_cookie_auto_load_enabled()
+                            and cookie_source.startswith(("browser_", "browser_worker"))
+                        ):
+                            # Re-enter shared initialization under the same
+                            # account. Its restore path verifies a candidate
+                            # before replacing cookies; never delete the last
+                            # verified snapshot or clear credentials here.
+                            self._initialized = False
+                            need_auth_restore = True
+                        else:
+                            raise ClientAuthenticationRequired(auth_reason="GEMINI_SESSION_REJECTED")
+                    elif not retried_closed_reset and getattr(client, "_running", True) is False:
+                        retried_closed_reset = True
+                        need_closed_reset = True
+                    else:
+                        disk_stat = _verified_browser_session_cache_stat()
+                        if (
+                            not retried_browser_reload
+                            and disk_stat is not None
+                            and disk_stat != self._loaded_cache_stat
+                            and COOKIE_MANAGER_AVAILABLE
+                            and browser_cookie_auto_load_enabled()
+                        ):
+                            disk_sig = _verified_browser_session_cache_signature()
+                            self._loaded_cache_stat = disk_stat
+                            if (
+                                disk_sig is not None
+                                and disk_sig != self._loaded_cache_sig
+                                and disk_sig != self._rejected_stale_cache_sig
+                            ):
+                                disk_cached = _load_verified_browser_session_cache(allow_stale=True)
+                                bound_psid = os.environ.get("GEMINI_PSID", "")
+                                should_reload_disk = False
+                                if disk_cached is not None and bound_psid:
+                                    disk_psid = disk_cached[0].get("__Secure-1PSID", "")
+                                    if disk_psid == bound_psid and disk_cached[0].get(
+                                        "__Secure-1PSIDTS", ""
+                                    ) != os.environ.get("GEMINI_PSIDTS", ""):
+                                        should_reload_disk = True
+                                    elif disk_psid and disk_psid != bound_psid:
+                                        fresh_disk = _load_verified_browser_session_cache(allow_stale=False)
+                                        try:
+                                            bound_source = str(
+                                                getattr(get_cookie_manager().get_cookie(), "source", "") or ""
+                                            )
+                                        except Exception:
+                                            bound_source = ""
+                                        if (
+                                            fresh_disk is not None
+                                            and fresh_disk[0].get("__Secure-1PSID") == disk_psid
+                                            and _browser_session_source_matches(bound_source, fresh_disk[1])
+                                        ):
+                                            should_reload_disk = True
+                                if should_reload_disk:
+                                    retried_browser_reload = True
+                                    self._initialized = False
+                                    need_auth_restore = True
+                        if not need_auth_restore:
+                            self._maybe_schedule_proactive_browser_refresh(loop, disk_stat)
+                            return client
+                if need_closed_reset:
+                    pass
+                else:
+                    generation = self._generation
+                    init_task = self._init_task
+                    if init_task is not None and not init_task.done():
+                        if init_task.get_loop() is not loop:
+                            raise RuntimeError("client initialization is already running on another event loop")
+                    else:
+                        init_task = loop.create_task(
+                            self._initialize_generation(client, generation, restore_auth=need_auth_restore),
+                            name=f"gemini-client-init-{generation}",
+                        )
+                        self._init_task = init_task
+            if need_closed_reset:
+                logger.warning("检测到 Gemini 客户端已关闭 (_running=False)，正在重置并重新初始化")
+                await self.reset_async()
+                continue
+            # A cancelled caller must not cancel the shared initialization used by
+            # other requests. Reset explicitly cancels the underlying task.
+            assert init_task is not None
+            try:
+                return await asyncio.shield(init_task)
+            except ClientAuthenticationRequired:
+                from .services.browser_cookie_refresh import (
+                    _installed_on_demand_helper,
+                    browser_cookie_refresh_allowed,
+                )
+
+                if (
+                    not retried_background_auth
+                    and getattr(self, "_auth_retry_background_only", False)
+                    and browser_cookie_refresh_allowed()
+                    and _installed_on_demand_helper()
+                ):
+                    # A foreground request can have joined a metadata task
+                    # created under a context that cannot wake the helper.
+                    # Retry initialization once in this caller's context.
+                    retried_background_auth = True
+                    continue
+                raise
+
+    def _maybe_schedule_proactive_browser_refresh(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        disk_stat: Optional[tuple[int, int]],
+    ) -> None:
+        """Wake the macOS on-demand helper before __Secure-1PSIDTS silently expires under processSession-only traffic."""
+        maybe_schedule_proactive_browser_refresh(
+            self,
+            loop,
+            disk_stat,
+            cookie_manager_available=COOKIE_MANAGER_AVAILABLE,
+            browser_cookie_auto_load_enabled=browser_cookie_auto_load_enabled,
+            proactive_refresh_seconds=_proactive_browser_refresh_seconds,
+            get_cookie_manager=get_cookie_manager,
+            logger=logger,
+        )
+
+    async def _run_proactive_browser_refresh(self, expected_psid: str) -> None:
+        await run_proactive_browser_refresh(expected_psid, logger=logger)
+
+    async def _initialize_generation(self, client: Any, generation: int, *, restore_auth: bool = False) -> Any:
+        """Initialize one client generation without publishing stale state."""
+        current_task = asyncio.current_task()
+        attempt_inputs = self._authentication_inputs()
+        try:
+            suppress_sdk_auth_logs()
+            from gemini_webapi.exceptions import AuthError
+
+            cookie_source = ""
+            if COOKIE_MANAGER_AVAILABLE:
+                try:
+                    cookie_info = get_cookie_manager().get_cookie()
+                    cookie_source = str(getattr(cookie_info, "source", "") or "")
+                except Exception:
+                    cookie_source = ""
+            using_browser_session = cookie_source.startswith(("browser_", "browser_worker"))
+            raw_auto_refresh = os.environ.get("GEMINI_AUTO_REFRESH")
+            if using_browser_session:
+                # Never call RotateCookies outside the browser on a browser-borrowed session.
+                auto_refresh_enabled = False
+            elif raw_auto_refresh is None:
+                auto_refresh_enabled = True
+            else:
+                auto_refresh_enabled = raw_auto_refresh.lower() == "true"
+
+            if restore_auth:
+                from .browser_session_cache import clear_bootstrap_cache
+
+                clear_bootstrap_cache()
+            init_options = dict(timeout=30, verbose=False, auto_close=False, auto_refresh=auto_refresh_enabled)
+            auth_reason = "GEMINI_SESSION_REJECTED" if restore_auth else None
+            if (
+                using_browser_session
+                and self.browser_auth_reason == "BROWSER_COOKIE_ACCESS_DENIED"
+                and self._rejected_stale_cache_sig is not None
+            ):
+                current_sig = _verified_browser_session_cache_signature()
+                if current_sig == self._rejected_stale_cache_sig:
+                    from .services.browser_cookie_refresh import _installed_on_demand_helper
+
+                    if not _installed_on_demand_helper():
+                        raise ClientAuthenticationRequired(
+                            auth_reason="GEMINI_SESSION_REJECTED",
+                            browser_auth_reason="BROWSER_COOKIE_ACCESS_DENIED",
+                        )
+                auth_reason = "GEMINI_SESSION_REJECTED"
+            init_timeout = float(os.environ.get("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "45") or "45")
+            init_timeout = max(5.0, init_timeout)
+            if auth_reason is None:
+                try:
+                    logger.info("正在调用 client.init()...")
+                    await await_before_deadline(client.init(**init_options), timeout=init_timeout)
+                    if _explicitly_unauthenticated(client):
+                        auth_reason = "GEMINI_SESSION_REJECTED"
+                except (asyncio.TimeoutError, TimeoutError):
+                    logger.warning("GeminiClient.init() timed out after %.1fs; closing stalled client", init_timeout)
+                    with suppress(Exception):
+                        await asyncio.wait_for(client.close(), timeout=5.0)
+                    raise TimeoutError(f"GeminiClient.init() timed out after {init_timeout:.1f}s") from None
+                except AuthError as error:
+                    if classify_exception(error).error_code == "RATE_LIMITED":
+                        raise
+                    auth_reason = "GEMINI_SESSION_UNVERIFIED"
+            active_client = client
+            if auth_reason:
+                active_client = await self._restore_browser_authentication(
+                    client,
+                    generation,
+                    init_options,
+                    auth_reason=auth_reason,
+                    create_replacement=restore_auth,
+                )
+            replaced_old_client: Any = None
+            with self._lock:
+                if self._generation != generation or self._client is not client:
+                    if active_client is not client:
+                        with suppress(Exception):
+                            await asyncio.wait_for(active_client.close(), timeout=5.0)
+                    raise ClientInitializationResetError("client reset during initialization")
+                if active_client is not client:
+                    self._client = active_client
+                    replaced_old_client = client
+                self._initialized = True
+                self._client_loop = asyncio.get_running_loop()
+                self._auth_retry_failure = None
+                self._auth_retry_inputs = None
+                self._auth_retry_at = 0.0
+            if replaced_old_client is not None:
+                # Defer closing the previous live client so in-flight concurrent requests
+                # finish cleanly instead of hitting closed sockets mid-turn.
+                loop = asyncio.get_running_loop()
+                loop.call_later(60.0, self._start_retirement_task, replaced_old_client, None)
+            self.browser_auth_reason = None
+            self._browser_retry_at = 0.0
+            self._rate_limit_reset_timestamp = 0.0
+            self._rate_limit_streak = 0
+            self._rejected_stale_cache_sig = None
+            self._loaded_cache_stat = _verified_browser_session_cache_stat()
+            abuse = extract_client_abuse_status(active_client)
+            if abuse.get("checked") and abuse.get("is_clean") is False:
+                from .browser_session_cache import clear_bootstrap_cache
+
+                clear_bootstrap_cache()
+                logger.error(
+                    "⚠️ Gemini account abuse flag detected during init: status_code=%s signal=%s",
+                    abuse.get("status_code"),
+                    abuse.get("signal"),
+                )
+            logger.info("✅ GeminiClient 初始化完成！")
+            return active_client
+        except ClientAuthenticationRequired as error:
+            self._remember_auth_failure(error, client, generation, attempt_inputs)
+            with self._lock:
+                current = self._generation == generation and self._client is client
+            if current and not restore_auth:
+                try:
+                    await await_before_deadline(client.close(), timeout=5.0)
+                except Exception:
+                    # A late close must never retire a subsequently recovered
+                    # connection on this same object. Keep the auth retry gate.
+                    with self._lock:
+                        if self._generation == generation and self._client is client:
+                            self._generation += 1
+                            self._client = None
+                            self._initialized = False
+                            self._client_loop = None
+                            self._auth_retry_inputs = (self._generation, *attempt_inputs[1:])
+            raise
+        except Exception as error:
+            if classify_exception(error).error_code == "RATE_LIMITED":
+                self._remember_rate_limit()
+                if not restore_auth:
+                    with suppress(Exception):
+                        await client.close()
+                raise self._rate_limit_error() from None
+            raise
+        except asyncio.CancelledError:
+            with self._lock:
+                reset_superseded = self._generation != generation or self._client is not client
+            if reset_superseded:
+                raise ClientInitializationResetError("client reset during initialization") from None
+            raise
+        finally:
+            with self._lock:
+                if self._init_task is current_task:
+                    self._init_task = None
+
+    async def _restore_browser_authentication(
+        self,
+        client: Any,
+        generation: int,
+        options: dict[str, Any],
+        *,
+        auth_reason: str,
+        create_replacement: bool = False,
+    ) -> Any:
+        """Reinitialize an undispatched client or build a verified replacement for a live client."""
+        from gemini_webapi.exceptions import AuthError
+
+        if not COOKIE_MANAGER_AVAILABLE or not browser_cookie_auto_load_enabled():
+            reason = (
+                "BROWSER_COOKIE_AUTO_LOAD_DISABLED" if COOKIE_MANAGER_AVAILABLE else "BROWSER_COOKIE_DEPENDENCY_MISSING"
+            )
+            raise ClientAuthenticationRequired(auth_reason=auth_reason, browser_auth_reason=reason)
+        manager = get_cookie_manager()
+        old_psid = os.environ.get("GEMINI_PSID", "")
+        if not old_psid:
+            raise ClientAuthenticationRequired(auth_reason=auth_reason)
+        cookies: Dict[str, str] = {}
+        resolved_source = "browser_chrome"
+        from_disk_cache = False
+        rotated_from_disk_cache = False
+        target_psid = old_psid
+        disk_sig = _verified_browser_session_cache_signature()
+        published_payload: tuple[Dict[str, str], str] | None = None
+        current_cookie_source = str(getattr(manager.get_cookie(), "source", "") or "")
+
+        def generation_current() -> bool:
+            with self._lock:
+                current = (
+                    self._generation == generation
+                    and self._client is client
+                    and os.environ.get("GEMINI_PSID", "") == old_psid
+                )
+            cached = _load_verified_browser_session_cache(allow_stale=True)
+            cached_psid = cached[0].get("__Secure-1PSID", "") if cached else ""
+            return (
+                current
+                and (not cached_psid or cached_psid == target_psid)
+                and (published_payload is None or cached == published_payload)
+                and _verified_browser_session_cache_signature() == disk_sig
+            )
+
+        disk_cached = _load_verified_browser_session_cache(allow_stale=True)
+        if disk_cached is not None:
+            disk_cookies, disk_source = disk_cached
+            disk_psid = disk_cookies.get("__Secure-1PSID", "")
+            disk_psidts = disk_cookies.get("__Secure-1PSIDTS", "")
+            old_psidts = os.environ.get("GEMINI_PSIDTS", "")
+            if (
+                disk_psid == old_psid
+                and (disk_sig is None or disk_sig != self._rejected_stale_cache_sig)
+                and (
+                    (disk_psidts and disk_psidts != old_psidts)
+                    or (disk_sig is not None and disk_sig != self._loaded_cache_sig)
+                )
+            ):
+                cookies = disk_cookies
+                resolved_source = disk_source
+                from_disk_cache = True
+                logger.info("Reloading fresher verified browser session cache from disk source=%s", resolved_source)
+            elif (
+                disk_psid
+                and disk_psid != old_psid
+                and disk_sig is not None
+                and disk_sig != self._rejected_stale_cache_sig
+                and disk_sig != self._loaded_cache_sig
+                and _browser_session_source_matches(current_cookie_source, disk_source)
+            ):
+                fresh_disk = _load_verified_browser_session_cache(allow_stale=False)
+                if (
+                    fresh_disk is not None
+                    and fresh_disk[0].get("__Secure-1PSID") == disk_psid
+                    and _browser_session_source_matches(current_cookie_source, fresh_disk[1])
+                ):
+                    cookies = fresh_disk[0]
+                    resolved_source = fresh_disk[1]
+                    from_disk_cache = True
+                    rotated_from_disk_cache = True
+                    target_psid = disk_psid
+                    logger.info(
+                        "Reloading rotated verified browser session cache from disk source=%s",
+                        resolved_source,
+                    )
+        if not from_disk_cache:
+            from .services.browser_cookie_refresh import refresh_browser_cookies_on_demand
+
+            cookie_source = str(getattr(manager.get_cookie(), "source", "") or "")
+            refreshed = (
+                await refresh_browser_cookies_on_demand(old_psid)
+                if cookie_source.startswith(("browser_", "browser_worker"))
+                else None
+            )
+            if refreshed is not None:
+                cookies, resolved_source, disk_sig = refreshed.cookies, refreshed.source, refreshed.signature
+                published_payload = (cookies, resolved_source)
+                from_disk_cache = True
+        if not from_disk_cache:
+            try:
+                discovery = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        manager.discover_browser_cookies,
+                        expected_psid=old_psid,
+                        **_configured_browser_profile(),
+                    ),
+                    timeout=60,
+                )
+            except Exception as error:
+                if classify_exception(error).error_code == "RATE_LIMITED":
+                    raise ClientRateLimited() from None
+                self.browser_auth_reason = "BROWSER_COOKIE_AUTH_UNVERIFIED"
+                raise ClientAuthenticationRequired(
+                    auth_reason=auth_reason,
+                    browser_auth_reason=self.browser_auth_reason,
+                ) from None
+            if discovery.reason == "BROWSER_COOKIE_RATE_LIMITED":
+                raise ClientRateLimited()
+            cookies = discovery.cookies
+            resolved_source = discovery.source or "browser_chrome"
+        psid = cookies.get("__Secure-1PSID")
+        if psid != target_psid or os.environ.get("GEMINI_PSID", "") != old_psid:
+            self.browser_auth_reason = (
+                "BROWSER_COOKIE_ACCOUNT_MISMATCH"
+                if from_disk_cache
+                else (discovery.reason or "BROWSER_COOKIE_ACCOUNT_MISMATCH")
+            )
+            if self.browser_auth_reason == "BROWSER_COOKIE_ACCESS_DENIED":
+                stale_sig = self._loaded_cache_sig or disk_sig
+                if stale_sig is not None:
+                    self._rejected_stale_cache_sig = stale_sig
+                self._browser_retry_at = time.monotonic() + 10
+            raise ClientAuthenticationRequired(
+                auth_reason=auth_reason,
+                browser_auth_reason=self.browser_auth_reason,
+            )
+        if not generation_current():
+            raise ClientInitializationResetError("credentials changed during initialization")
+        assert client is not None
+        if create_replacement:
+            # Never close or mutate cookies on an already-dispatched live client while
+            # concurrent gateway requests hold references to it. Initialize a fresh
+            # candidate and only swap self._client after verification succeeds.
+            target = self._build_client(
+                psid=psid,
+                psidts=cookies.get("__Secure-1PSIDTS", ""),
+                extra_cookies=cookies,
+            )
+        else:
+            await client.close()
+            if not generation_current():
+                raise ClientInitializationResetError("credentials changed during initialization")
+            client._cookies.clear()
+            client.cookies = gemini_cookie_jar(cookies)
+            target = client
+        prepare_browser_cookie_cache(force=True, preserve_verified_session_cache=True)
+        init_timeout = max(5.0, float(os.environ.get("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "45") or "45"))
+        try:
+            await await_before_deadline(target.init(**options), timeout=init_timeout)
+        except (asyncio.TimeoutError, TimeoutError):
+            logger.warning("GeminiClient.init() during auth restore timed out after %.1fs", init_timeout)
+            with suppress(Exception):
+                await asyncio.wait_for(target.close(), timeout=5.0)
+            raise TimeoutError(f"GeminiClient.init() timed out after {init_timeout:.1f}s") from None
+        except AuthError as error:
+            if create_replacement:
+                with suppress(Exception):
+                    await asyncio.wait_for(target.close(), timeout=5.0)
+            if classify_exception(error).error_code == "RATE_LIMITED":
+                raise
+            if from_disk_cache and disk_sig is not None:
+                self._rejected_stale_cache_sig = disk_sig
+            raise ClientAuthenticationRequired(auth_reason="GEMINI_SESSION_UNVERIFIED") from None
+        if _explicitly_unauthenticated(target):
+            await target.close()
+            if from_disk_cache and disk_sig is not None:
+                self._rejected_stale_cache_sig = disk_sig
+            raise ClientAuthenticationRequired(auth_reason="GEMINI_SESSION_REJECTED")
+        if not generation_current():
+            if create_replacement:
+                with suppress(Exception):
+                    await asyncio.wait_for(target.close(), timeout=5.0)
+            raise ClientInitializationResetError("credentials changed during initialization")
+        if not from_disk_cache and _verified_browser_session_cache_path() is not None:
+            if not _save_verified_browser_session_cache(cookies, resolved_source, guard=generation_current):
+                if create_replacement:
+                    with suppress(Exception):
+                        await asyncio.wait_for(target.close(), timeout=5.0)
+                raise ClientInitializationResetError("verified credentials could not be published")
+            published_payload = (cookies, resolved_source)
+            disk_sig = _verified_browser_session_cache_signature()
+        if not manager.update_cookie(
+            psid,
+            cookies.get("__Secure-1PSIDTS", ""),
+            source=resolved_source,
+            extra_cookies=cookies,
+            notify=False,
+            guard=generation_current,
+        ):
+            if create_replacement:
+                with suppress(Exception):
+                    await asyncio.wait_for(target.close(), timeout=5.0)
+            raise ClientInitializationResetError("client reset during initialization")
+        if rotated_from_disk_cache or psid != old_psid:
+            os.environ["GEMINI_PSID"] = psid
+        new_psidts = cookies.get("__Secure-1PSIDTS", "")
+        if new_psidts:
+            os.environ["GEMINI_PSIDTS"] = new_psidts
+        else:
+            os.environ.pop("GEMINI_PSIDTS", None)
+        with suppress(Exception):
+            from .services.process_session_transport import invalidate_shell_config_cache
+
+            invalidate_shell_config_cache()
+        self._loaded_cache_sig = _verified_browser_session_cache_signature()
+        self._rejected_stale_cache_sig = None
+        self.browser_auth_reason = None
+        return target
+
+    def _build_client(
+        self,
+        *,
+        psid: Optional[str],
+        psidts: str,
+        extra_cookies: Optional[Dict[str, str]] = None,
+    ) -> Any:
+        try:
+            from .thinking_client import ThinkingLevelGeminiClient
+        except ImportError:
+            raise ImportError("请先安装 gemini-webapi")
+
+        proxy = get_configured_proxy()
+        instance = ThinkingLevelGeminiClient(psid, psidts, proxy=proxy)
+        if extra_cookies:
+            prepare_browser_cookie_cache()
+            instance.cookies = gemini_cookie_jar(extra_cookies)
+            logger.info(f"已加载 {len(extra_cookies)} 个完整认证 Cookie")
+        return instance
+
+    def _create_client(self) -> None:
+        """创建新的客户端实例"""
+        from .client_manager import validate_config
+        validate_config()
+        psid = os.environ.get("GEMINI_PSID")
+        psidts = os.environ.get("GEMINI_PSIDTS", "")
+        logger.info("正在初始化 GeminiClient...")
+        self._client = self._build_client(psid=psid, psidts=psidts, extra_cookies=get_extra_cookies() or None)
