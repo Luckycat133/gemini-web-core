@@ -362,12 +362,12 @@ def inject_web_request_options(
             inner_request,
             duration_seconds=None if options.video_has_video_attachment else options.video_duration_seconds,
             aspect_ratio=None if options.video_has_video_attachment else options.video_aspect_ratio,
-            **(
-                {"format_code": options.video_format_code}
+            format_code=(
+                options.video_format_code
                 if (options.video_format_code is not None and not options.video_has_video_attachment)
-                else {}
+                else None
             ),
-            **({"has_video_attachment": True} if options.video_has_video_attachment else {}),
+            has_video_attachment=bool(options.video_has_video_attachment),
         )
 
     if options.media_option_ids:

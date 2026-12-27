@@ -315,14 +315,16 @@ class RemoteChatCleanupManager:
         with self._lock:
             self._timer_generation += 1
             generation = self._timer_generation
-            task = loop.create_task(self._delete_after_delay(cid, delete_at, account=account, generation=generation))
+            timer_task = loop.create_task(
+                self._delete_after_delay(cid, delete_at, account=account, generation=generation)
+            )
             old_entry = self._scheduled_timers.get(timer_key)
             if old_entry is not None:
                 _old_gen, old_timer = old_entry
-                if old_timer is not task and not old_timer.done():
+                if old_timer is not timer_task and not old_timer.done():
                     old_timer.cancel()
-            self._scheduled_timers[timer_key] = (generation, task)
-            self._background_tasks.add(task)
+            self._scheduled_timers[timer_key] = (generation, timer_task)
+            self._background_tasks.add(timer_task)
 
         def _on_timer_done(done_task: asyncio.Task[Any]) -> None:
             self._background_tasks.discard(done_task)
@@ -331,7 +333,7 @@ class RemoteChatCleanupManager:
                 if entry is not None and entry[1] is done_task:
                     self._scheduled_timers.pop(timer_key, None)
 
-        task.add_done_callback(_on_timer_done)
+        timer_task.add_done_callback(_on_timer_done)
         return observation
 
     async def _delete_after_delay(

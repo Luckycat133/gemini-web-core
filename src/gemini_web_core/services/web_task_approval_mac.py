@@ -88,9 +88,15 @@ async def _approve_mac_gemini_app_card_locked(
                     },
                     timeout=15.0,
                 )
-                sb_snap = sidebar.get("snapshot_id") if isinstance(sidebar, dict) else None
-                sb_tree = sidebar.get("tree_markdown") if isinstance(sidebar, dict) else None
-                if isinstance(sb_snap, str) and isinstance(sb_tree, str) and not sidebar.get("truncated"):
+                sidebar_dict = sidebar if isinstance(sidebar, dict) else None
+                sb_snap = sidebar_dict.get("snapshot_id") if sidebar_dict is not None else None
+                sb_tree = sidebar_dict.get("tree_markdown") if sidebar_dict is not None else None
+                if (
+                    sidebar_dict is not None
+                    and isinstance(sb_snap, str)
+                    and isinstance(sb_tree, str)
+                    and not sidebar_dict.get("truncated")
+                ):
                     orig_title = orig_title or getattr(
                         _actions._parent(),
                         "_actions._extract_window_conversation_title",
@@ -379,9 +385,15 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                     },
                     timeout=25.0 if target_chat_id else 12.0,
                 )
-                sb_snap = sidebar.get("snapshot_id") if isinstance(sidebar, dict) else None
-                sb_tree = sidebar.get("tree_markdown") if isinstance(sidebar, dict) else None
-                if isinstance(sb_snap, str) and isinstance(sb_tree, str) and not sidebar.get("truncated"):
+                sidebar_dict = sidebar if isinstance(sidebar, dict) else None
+                sb_snap = sidebar_dict.get("snapshot_id") if sidebar_dict is not None else None
+                sb_tree = sidebar_dict.get("tree_markdown") if sidebar_dict is not None else None
+                if (
+                    sidebar_dict is not None
+                    and isinstance(sb_snap, str)
+                    and isinstance(sb_tree, str)
+                    and not sidebar_dict.get("truncated")
+                ):
                     orig_title = getattr(
                         parent, "_extract_window_conversation_title", _actions._extract_window_conversation_title
                     )(sb_tree)
@@ -414,9 +426,15 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
                                 },
                                 timeout=10.0,
                             )
-                            ref_snap = ref.get("snapshot_id") if isinstance(ref, dict) else None
-                            ref_tree = ref.get("tree_markdown") if isinstance(ref, dict) else None
-                            if not isinstance(ref_snap, str) or not isinstance(ref_tree, str) or ref.get("truncated"):
+                            ref_dict = ref if isinstance(ref, dict) else None
+                            ref_snap = ref_dict.get("snapshot_id") if ref_dict is not None else None
+                            ref_tree = ref_dict.get("tree_markdown") if ref_dict is not None else None
+                            if (
+                                ref_dict is None
+                                or not isinstance(ref_snap, str)
+                                or not isinstance(ref_tree, str)
+                                or ref_dict.get("truncated")
+                            ):
                                 continue
                             ref_rows = [
                                 r
