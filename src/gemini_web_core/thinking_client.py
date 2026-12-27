@@ -291,15 +291,21 @@ class ThinkingLevelGeminiClient(GeminiClient):
             raise ModelPolicyError("The model registry is unavailable before generation.")
         if not getattr(self, "_model_registry", None):
             try:
-                await self.init(
-                    timeout=self.timeout,
-                    auto_close=self.auto_close,
-                    close_delay=self.close_delay,
-                    auto_refresh=self.auto_refresh,
-                    refresh_interval=self.refresh_interval,
-                    verbose=self.verbose,
-                    watchdog_timeout=self.watchdog_timeout,
-                )
+                if self._running and hasattr(self, "_init_rpc"):
+                    await self._init_rpc()
+                if not getattr(self, "_model_registry", None):
+                    if self._running:
+                        self._running = False
+                    await self.init(
+                        timeout=self.timeout,
+                        auto_close=self.auto_close,
+                        close_delay=self.close_delay,
+                        auto_refresh=self.auto_refresh,
+                        refresh_interval=self.refresh_interval,
+                        verbose=self.verbose,
+                        watchdog_timeout=self.watchdog_timeout,
+                        use_bootstrap_cache=False,
+                    )
             except Exception as err:
                 if type(err).__name__ in {"AuthError", "ClientAuthenticationRequired"} or isinstance(
                     err, PermissionError

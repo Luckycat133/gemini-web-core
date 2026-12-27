@@ -17,6 +17,7 @@ from .process_session_protocol import (
     ProcessSessionAttachmentScopeChanged,
     ProcessSessionFile,
 )
+from .process_session_shell import _process_session_attachment_mime_type
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,13 @@ async def _upload_process_session_files(
                 expected_push_id=expected_push_id,
             )
             attachment_id = str(uuid.uuid4())
-            attachment_meta = process_session_file_attachment(raw_ref, path.name, attachment_id=attachment_id)
+            mime_type = _process_session_attachment_mime_type(path) or "text/plain"
+            attachment_meta = process_session_file_attachment(
+                raw_ref,
+                path.name,
+                attachment_id=attachment_id,
+                mime_type=mime_type,
+            )
             if isinstance(attachment_meta, dict) and attachment_meta.get("reference"):
                 reference = str(attachment_meta["reference"]).strip()
             elif isinstance(raw_ref, str):
@@ -150,6 +157,7 @@ async def _upload_process_session_files(
                 reference=reference,
                 filename=path.name,
                 attachment_id=attachment_id,
+                mime_type=mime_type,
             )
         )
     return uploaded

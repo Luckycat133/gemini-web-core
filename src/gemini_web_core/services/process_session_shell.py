@@ -100,9 +100,28 @@ def _session_kwargs(cookies: Mapping[str, str]) -> dict[str, Any]:
     return kwargs
 
 
+_PROCESS_SESSION_ATTACHMENT_MIME_TYPES: dict[str, str] = {
+    ".txt": "text/plain",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".heic": "image/heic",
+    ".heif": "image/heif",
+    ".pdf": "application/pdf",
+}
+
+
+def _process_session_attachment_mime_type(path: str | Path) -> str | None:
+    """Resolve supported MIME type for processSession attachments."""
+    return _PROCESS_SESSION_ATTACHMENT_MIME_TYPES.get(Path(path).suffix.lower())
+
+
 def supports_process_session_files(files: list[str]) -> bool:
-    """Only enable the ordinary text-file path verified against native Chat."""
-    return all(Path(path).suffix.lower() == ".txt" for path in files)
+    """Check whether all files use MIME types supported by native Chat."""
+    return all(_process_session_attachment_mime_type(path) is not None for path in files)
 
 
 async def _upload_process_session_files(
@@ -158,12 +177,18 @@ async def _upload_process_session_files(
             raise ProcessSessionAttachmentError("Chat attachment upload could not be verified.")
         reference = reference.strip()
         filename = Path(path).name
+        mime_type = _process_session_attachment_mime_type(path) or "text/plain"
         attachment_id = str(uuid.uuid4())
         try:
-            process_session_file_attachment(reference, filename, attachment_id=attachment_id)
+            process_session_file_attachment(
+                reference,
+                filename,
+                attachment_id=attachment_id,
+                mime_type=mime_type,
+            )
         except ValueError:
             raise ProcessSessionAttachmentError("Chat attachment upload could not be verified.") from None
-        uploaded.append(ProcessSessionFile(reference, filename, attachment_id))
+        uploaded.append(ProcessSessionFile(reference, filename, attachment_id, mime_type=mime_type))
     return tuple(uploaded)
 
 
