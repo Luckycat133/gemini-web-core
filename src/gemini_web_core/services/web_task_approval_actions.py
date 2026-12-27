@@ -6,11 +6,8 @@ import asyncio
 from collections.abc import Awaitable, Callable
 import hashlib
 from importlib.resources import files
-import json
 import logging
 import os
-from pathlib import Path
-import shutil
 import sys
 import threading
 import time
@@ -19,7 +16,6 @@ from typing import Any
 from gemini_auto_approver import approver as mac
 
 from ..infrastructure.account_identity import current_account_key
-from ..infrastructure.macos_ax import native_macos_ax_available, run_native_ax_tool
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.task_confirmation import (
     native_clarification_card,
@@ -40,6 +36,13 @@ from .web_task_approval_cards import (
     pending_web_task_card,
 )
 
+from .web_task_approval_cua import (
+    _cua_driver_bin as _cua_driver_bin,
+    _mac_gemini_app_is_frontmost as _mac_gemini_app_is_frontmost,
+    _run_cua_action as _run_cua_action,
+    _run_cua_tool as _run_cua_tool,
+    mac_app_ax_backend_status as mac_app_ax_backend_status,
+)
 from .web_task_approval_mac import (
     _approve_mac_gemini_app_card_locked as _approve_mac_gemini_app_card_locked,
     _approve_mac_gemini_app_unauthenticated_fallback as _approve_mac_gemini_app_unauthenticated_fallback,
@@ -154,25 +157,6 @@ def _mac_app_ax_lock() -> asyncio.Lock:
     return lock
 
 
-def mac_app_ax_backend_status() -> str:
-    if sys.platform != "darwin":
-        return "unsupported"
-    pref = os.environ.get("GEMINI_MAC_APP_AX_BACKEND", "auto").strip().lower()
-    if pref != "cua-driver" and native_macos_ax_available():
-        return "native"
-    if pref != "native" and _cua_driver_bin():
-        return "cua-driver"
-    return "unavailable"
-
-
-def _cua_driver_bin() -> str | None:
-    found = shutil.which("cua-driver")
-    if found:
-        return found
-    candidate = Path.home() / ".local" / "bin" / "cua-driver"
-    return str(candidate) if candidate.is_file() and os.access(candidate, os.X_OK) else None
-
-
 def _prune_retry_map(retry_map: dict[Any, float], now: float, *, max_entries: int = 128) -> None:
     expired = [key for key, deadline in retry_map.items() if deadline <= now]
     for key in expired:
@@ -196,90 +180,6 @@ def _sync_mac_unverified_retries_locked(owner: str | None, enabled: bool, now: f
     _MAC_UNVERIFIED_RETRIES.update({k: (_MAC_UNVERIFIED_RETRIES[k][0], v) for k, v in deadlines.items()})
     for k in [k for k in _MAC_UNVERIFIED_RETRIES if k not in deadlines]:
         del _MAC_UNVERIFIED_RETRIES[k]
-
-
-async def _run_cua_action(tool: str, payload: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any] | None:
-    return await getattr(_parent(), "_run_cua_tool", _run_cua_tool)(tool, payload, timeout=timeout)
-
-
-async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any] | None:
-    wta = sys.modules.get("gemini_web_core.services.web_task_approvals")
-    platform = getattr(getattr(wta, "sys", sys), "platform", sys.platform)
-    native_fn = getattr(wta, "run_native_ax_tool", run_native_ax_tool) if wta is not None else run_native_ax_tool
-    cua_bin_fn = getattr(wta, "_cua_driver_bin", _cua_driver_bin) if wta is not None else _cua_driver_bin
-    pref = os.environ.get("GEMINI_MAC_APP_AX_BACKEND", "auto").strip().lower()
-    if platform == "darwin" and pref != "cua-driver":
-        try:
-            native_res = await asyncio.wait_for(asyncio.to_thread(native_fn, tool, payload), timeout=timeout)
-        except (asyncio.TimeoutError, TimeoutError):
-            logger.debug("Native AX tool timed out tool=%s timeout=%.1fs", tool, timeout)
-            native_res = None
-        if isinstance(native_res, dict):
-            if tool == "list_windows" and not native_res.get("windows") and pref == "auto" and cua_bin_fn():
-                pass
-            else:
-                return native_res
-        if pref == "native":
-            return None
-
-    binary = cua_bin_fn()
-    if not binary:
-        return None
-    proc = await asyncio.create_subprocess_exec(
-        str(binary),
-        "call",
-        tool,
-        json.dumps(payload, ensure_ascii=False),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except (asyncio.TimeoutError, TimeoutError):
-        proc.kill()
-        await proc.wait()
-        logger.debug("cua-driver timed out tool=%s timeout=%.1fs", tool, timeout)
-        return None
-    except BaseException:
-        if proc.returncode is None:
-            try:
-                proc.kill()
-                await proc.wait()
-            except Exception:
-                pass
-        raise
-    if proc.returncode != 0:
-        stderr_text = stderr.decode("utf-8", errors="replace").strip()[:240] if stderr else ""
-        logger.warning("cua-driver failed tool=%s rc=%s stderr=%s", tool, proc.returncode, stderr_text)
-        return None
-    try:
-        raw_stdout = stdout.decode("utf-8", errors="replace")
-        parsed = json.loads(raw_stdout)
-    except ValueError:
-        preview = raw_stdout.strip()[:120] if stdout else ""
-        logger.debug("cua-driver invalid JSON tool=%s preview=%r", tool, preview)
-        return None
-    if (
-        not isinstance(parsed, dict)
-        or parsed.get("error")
-        or parsed.get("refused")
-        or parsed.get("success") is False
-        or parsed.get("ok") is False
-        or parsed.get("clicked") is False
-    ):
-        return None
-    return parsed
-
-
-async def _mac_gemini_app_is_frontmost(pid: int) -> bool:
-    listed = await getattr(_parent(), "_run_cua_tool", _run_cua_tool)("list_apps", {})
-    apps = listed.get("apps") if isinstance(listed, dict) else None
-    if not isinstance(apps, list):
-        return True
-    for app in apps:
-        if isinstance(app, dict) and app.get("pid") == pid:
-            return app.get("active") is not False
-    return True
 
 
 async def _query_mac_approval_button(
