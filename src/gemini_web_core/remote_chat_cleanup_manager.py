@@ -953,7 +953,7 @@ class RemoteChatCleanupManager:
             if observation.state is CleanupState.FAILED and self._observation_is_rate_limited(account, cid):
                 break
         if any(result.state is CleanupState.COMPLETED for result in results):
-            self._store.prune_completed()
+            await asyncio.to_thread(self._store.prune_completed)
         return tuple(results)
 
     @staticmethod

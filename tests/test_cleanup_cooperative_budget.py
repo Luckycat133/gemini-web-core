@@ -67,6 +67,23 @@ def test_prune_completed_noop_below_threshold(tmp_path: Path) -> None:
     assert store.prune_completed(keep_recent=5) == 0
 
 
+def test_prune_completed_respects_batch_limit(tmp_path: Path) -> None:
+    store = CleanupStore(tmp_path / "cleanup.sqlite3")
+    now = time.time()
+
+    for i in range(15):
+        cid = f"chat-batch-{i:02d}"
+        assert store.schedule("acct-1", cid, now - 100 + i, "test", retain=False)
+        token = store.claim("acct-1", cid, force=True)
+        assert token is not None
+        store.finish("acct-1", cid, token, verified=True, diagnostic_id=None)
+
+    pruned = store.prune_completed(keep_recent=3, batch_limit=4)
+    assert pruned == 4
+    completed_remaining = [r for r in store.all_records("acct-1") if r["state"] == "completed"]
+    assert len(completed_remaining) == 11
+
+
 def test_cleanup_due_fifo_and_max_items(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     manager, _delete_mock = _make_manager(tmp_path)
     now = time.time()
