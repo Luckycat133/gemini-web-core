@@ -577,3 +577,40 @@ def test_background_mac_approval_updates_telemetry():
     asyncio.run(run())
     assert int(w._WEB_APPROVAL_TELEMETRY["approved_total"]) == before_total + 1
     assert w._WEB_APPROVAL_TELEMETRY["recent_approvals"][0]["chat_id"] == "c_0123456789abcdef"
+
+
+def test_watcher_consecutive_timeout_errors_do_not_recover_client(monkeypatch, caplog):
+    from gemini_web_core import client_wrapper
+
+    monkeypatch.setattr(w, "web_task_approvals_enabled", lambda: True)
+    monkeypatch.setattr(client_wrapper, "initialize_client", AsyncMock())
+    monkeypatch.setattr(client_wrapper, "get_gemini_client", Mock())
+    monkeypatch.setattr(w, "OperationStore", Mock())
+    recover_mock = AsyncMock()
+    monkeypatch.setattr(client_wrapper, "recover_client_connection", recover_mock)
+    monkeypatch.setattr(w, "_has_active_gateway_requests", lambda: False)
+
+    async def _timeout_scan(self, *_args, **_kwargs):
+        raise TimeoutError("approval scan timed out")
+
+    monkeypatch.setattr(w.WebTaskApprovalWatcher, "scan", _timeout_scan)
+
+    sleeps = 0
+
+    async def _sleep(_delay):
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps >= 3:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(w.asyncio, "sleep", _sleep)
+
+    with caplog.at_level("WARNING", logger=w.logger.name):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(w.watch_web_task_approvals())
+
+    recover_mock.assert_not_awaited()
+    unavailable_logs = [rec.getMessage() for rec in caplog.records if "approval scan unavailable" in rec.getMessage()]
+    assert len(unavailable_logs) >= 2
+    assert any("error_type=TimeoutError" in msg and "failures=2" in msg and "recover=False" in msg for msg in unavailable_logs)
+

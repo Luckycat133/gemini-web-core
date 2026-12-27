@@ -807,14 +807,18 @@ async def watch_web_task_approvals() -> None:
                     is_managed_auth_error = isinstance(error, ClientAuthenticationRequired)
                     is_auth_error = is_managed_auth_error or type(error).__name__ == "AuthError"
                     is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
+                    is_transient_timeout = isinstance(error, TimeoutError)
                     active_busy = _has_active_gateway_requests()
                     # Metadata failures do not establish a broken shared transport.
+                    # Transient background scan timeouts also should back off rather
+                    # than resetting the shared client connection.
                     # The client manager owns authentication recovery and its retry gate;
                     # new verified credentials already bypass that gate without a reset.
                     should_recover = (
                         not active_busy
                         and not is_managed_auth_error
                         and not is_context_hiccup
+                        and not is_transient_timeout
                         and (is_auth_error or consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD)
                     )
                     logger.warning(
