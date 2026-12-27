@@ -83,6 +83,8 @@ def auth_status_snapshot_for_manager(
     if initialized and running and not explicitly_unauthenticated(client):
         return {"auth_status": "ready", "auth_reason": None}
     if manager.browser_auth_reason:
+        if manager.browser_auth_reason == "BROWSER_COOKIE_RATE_LIMITED":
+            return {"auth_status": "rate_limited", "auth_reason": manager.browser_auth_reason}
         return {"auth_status": "expired", "auth_reason": manager.browser_auth_reason}
     return {"auth_status": "uninitialized", "auth_reason": None}
 

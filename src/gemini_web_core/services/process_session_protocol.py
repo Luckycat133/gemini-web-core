@@ -40,6 +40,7 @@ class ProcessSessionFile:
     reference: str
     filename: str
     attachment_id: str
+    mime_type: str = "text/plain"
 
 
 class ProcessSessionAttachmentError(RuntimeError):
@@ -325,6 +326,7 @@ def build_init_frame(
                 attachment.reference,
                 attachment.filename,
                 attachment_id=attachment.attachment_id,
+                mime_type=attachment.mime_type,
             ),
         )
     inner += pb_bytes(1, query)
@@ -379,6 +381,7 @@ def build_prompt_frame(prompt: str, *, files: tuple[ProcessSessionFile, ...] = (
                         attachment.reference,
                         attachment.filename,
                         attachment_id=attachment.attachment_id,
+                        mime_type=attachment.mime_type,
                     ),
                 )
                 for attachment in files

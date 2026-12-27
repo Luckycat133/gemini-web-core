@@ -508,15 +508,17 @@ async def cleanup_due_remote_chats(
     *,
     max_items: int | None = None,
     time_budget_seconds: float | None = None,
+    allow_init: bool = True,
 ) -> int:
     """清理已经到期的远端 Gemini chat。"""
-    if client is None:
+    if client is None and allow_init:
         await initialize_client()
         client = get_gemini_client()
     return await _lifecycle_service.cleanup_due_chats(
         client=client,
         max_items=max_items,
         time_budget_seconds=time_budget_seconds,
+        allow_init=allow_init,
     )
 
 

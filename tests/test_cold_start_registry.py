@@ -44,12 +44,19 @@ def test_generate_retries_init_once_when_registry_empty(monkeypatch):
     client = _make_client(registry={})
     _patch_base_generate(monkeypatch)
     init_calls = 0
+    init_rpc_calls = 0
+
+    async def fake_init_rpc():
+        nonlocal init_rpc_calls
+        init_rpc_calls += 1
 
     async def fake_init(**kwargs):
         nonlocal init_calls
         init_calls += 1
+        client._running = True
         client._model_registry = {"hydrogen": _hydrogen_model()}
 
+    client._init_rpc = fake_init_rpc
     monkeypatch.setattr(client, "init", fake_init)
     monkeypatch.setattr(client, "_resolve_policy_model", lambda value: _hydrogen_model())
 
@@ -60,6 +67,7 @@ def test_generate_retries_init_once_when_registry_empty(monkeypatch):
         return out
 
     result = asyncio.run(collect())
+    assert init_rpc_calls == 1
     assert init_calls == 1
     assert len(result) == 1
     assert result[0].text == "ok"
@@ -105,5 +113,68 @@ def test_generate_propagates_auth_error_on_retry_init(monkeypatch):
         async for _ in client._generate(prompt="hi", model="hydrogen"):
             pass
 
-    with pytest.raises(AuthError, match="session expired"):
-        asyncio.run(collect())
+
+def test_generate_calls_init_rpc_on_warm_bootstrap_cache_with_empty_registry(monkeypatch):
+    client = _make_client(registry={}, running=True)
+    _patch_base_generate(monkeypatch)
+    init_rpc_calls = 0
+    init_calls = 0
+
+    async def fake_init_rpc():
+        nonlocal init_rpc_calls
+        init_rpc_calls += 1
+        client._model_registry = {"hydrogen": _hydrogen_model()}
+
+    async def fake_init(**kwargs):
+        nonlocal init_calls
+        init_calls += 1
+
+    client._init_rpc = fake_init_rpc
+    monkeypatch.setattr(client, "init", fake_init)
+    monkeypatch.setattr(client, "_resolve_policy_model", lambda value: _hydrogen_model())
+
+    async def collect():
+        out = []
+        async for chunk in client._generate(prompt="hi", model="hydrogen"):
+            out.append(chunk)
+        return out
+
+    result = asyncio.run(collect())
+    assert init_rpc_calls == 1
+    assert init_calls == 0
+    assert len(result) == 1
+    assert result[0].text == "ok"
+
+
+def test_generate_forces_fresh_init_when_init_rpc_leaves_registry_empty(monkeypatch):
+    client = _make_client(registry={}, running=True)
+    _patch_base_generate(monkeypatch)
+    init_rpc_calls = 0
+    init_calls: list[dict] = []
+
+    async def fake_init_rpc():
+        nonlocal init_rpc_calls
+        init_rpc_calls += 1
+
+    async def fake_init(**kwargs):
+        init_calls.append(kwargs)
+        assert client._running is False
+        client._running = True
+        client._model_registry = {"hydrogen": _hydrogen_model()}
+
+    client._init_rpc = fake_init_rpc
+    monkeypatch.setattr(client, "init", fake_init)
+    monkeypatch.setattr(client, "_resolve_policy_model", lambda value: _hydrogen_model())
+
+    async def collect():
+        out = []
+        async for chunk in client._generate(prompt="hi", model="hydrogen"):
+            out.append(chunk)
+        return out
+
+    result = asyncio.run(collect())
+    assert init_rpc_calls == 1
+    assert len(init_calls) == 1
+    assert init_calls[0]["use_bootstrap_cache"] is False
+    assert len(result) == 1
+

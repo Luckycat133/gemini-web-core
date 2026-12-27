@@ -333,6 +333,23 @@ def test_cleanup_due_chats_with_explicit_client_skips_resolution():
     explicit_client.delete_chat.assert_awaited_once_with("c_x")
 
 
+def test_cleanup_due_chats_allow_init_false_skips_initializer_without_running_client():
+    """allow_init=False skips client_initializer and returns 0 when no running client exists."""
+    init_calls = []
+    non_running = SimpleNamespace(_running=False, delete_chat=AsyncMock())
+    manager = RemoteChatCleanupManager(client_provider=lambda: non_running)
+    _register_due(manager, "c_skip")
+
+    def _initializer():
+        init_calls.append("init")
+        return SimpleNamespace(_running=True, delete_chat=AsyncMock())
+
+    deleted = _run(manager.cleanup_due_chats(client_initializer=_initializer, allow_init=False))
+    assert deleted == 0
+    assert init_calls == []
+    non_running.delete_chat.assert_not_awaited()
+
+
 def test_task_delete_settles_eventual_consistency_before_failing(monkeypatch):
     """DeleteRemyGoal 存在 0.5-1.5s 最终一致性延迟时，短重试读回可正常确认删除完成。"""
     import gemini_web_core.remote_chat_cleanup_manager as rcm
