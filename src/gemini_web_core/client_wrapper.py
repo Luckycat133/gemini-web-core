@@ -503,12 +503,21 @@ async def delete_remote_chat_result(
     return await _lifecycle_service.delete_chat_result(cid, client=client, expected_account=expected_account)
 
 
-async def cleanup_due_remote_chats(client: Any = None) -> int:
+async def cleanup_due_remote_chats(
+    client: Any = None,
+    *,
+    max_items: int | None = None,
+    time_budget_seconds: float | None = None,
+) -> int:
     """清理已经到期的远端 Gemini chat。"""
     if client is None:
         await initialize_client()
         client = get_gemini_client()
-    return await _lifecycle_service.cleanup_due_chats(client=client)
+    return await _lifecycle_service.cleanup_due_chats(
+        client=client,
+        max_items=max_items,
+        time_budget_seconds=time_budget_seconds,
+    )
 
 
 def list_pending_remote_chat_cleanup() -> Dict[str, Dict[str, Any]]:

@@ -489,3 +489,23 @@ class CleanupStore:
                 WHERE account_key=? AND chat_id=? AND lease_token=?""",
                 ("completed" if verified else "pending", diagnostic_id, retry_at, account, cid, token),
             )
+
+    def prune_completed(self, keep_recent: int = 5000) -> int:
+        """Prune oldest completed rows when total completed count exceeds keep_recent * 2."""
+        keep = max(0, int(keep_recent))
+        with self._connect() as db:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            total = db.execute("SELECT COUNT(*) AS cnt FROM cleanup WHERE state='completed'").fetchone()["cnt"]
+            if total <= keep * 2:
+                return 0
+            excess = total - keep
+            cursor = db.execute(
+                """DELETE FROM cleanup WHERE rowid IN (
+                    SELECT rowid FROM cleanup WHERE state='completed'
+                    ORDER BY delete_at ASC, rowid ASC
+                    LIMIT ?
+                )""",
+                (excess,),
+            )
+            return max(0, cursor.rowcount)

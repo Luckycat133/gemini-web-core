@@ -880,11 +880,16 @@ class RemoteChatCleanupManager:
         self,
         client: Any = None,
         client_initializer: Callable[[], Any] | None = None,
+        *,
+        max_items: int | None = None,
+        time_budget_seconds: float | None = None,
     ) -> int:
         """清理已经到期的远端 Gemini chat。"""
         results = await self.cleanup_due_chat_results(
             client=client,
             client_initializer=client_initializer,
+            max_items=max_items,
+            time_budget_seconds=time_budget_seconds,
         )
         return sum(result.state is CleanupState.COMPLETED for result in results)
 
@@ -892,13 +897,21 @@ class RemoteChatCleanupManager:
         self,
         client: Any = None,
         client_initializer: Callable[[], Any] | None = None,
+        *,
+        max_items: int | None = None,
+        time_budget_seconds: float | None = None,
     ) -> tuple[CleanupObservation, ...]:
         """Clean due chats and retain a diagnosable result for every attempt."""
         account = self._account()
         if not account:
             return ()
         now = time.time()
-        due_cids = [cid for cid, data in self.list_pending_cleanup().items() if data.delete_at <= now]
+        pending = self.list_pending_cleanup()
+        due_items = sorted(
+            ((cid, data) for cid, data in pending.items() if data.delete_at <= now),
+            key=lambda item: (item[1].delete_at, item[0]),
+        )
+        due_cids = [cid for cid, _data in due_items]
 
         if not due_cids:
             return ()
@@ -921,14 +934,26 @@ class RemoteChatCleanupManager:
             elif self._client_provider is not None:
                 client = self._client_provider()
 
+        started = time.monotonic()
         results = []
-        for cid in due_cids:
+        for idx, cid in enumerate(due_cids):
+            if idx > 0:
+                if max_items is not None and max_items > 0 and len(results) >= max_items:
+                    break
+                if (
+                    time_budget_seconds is not None
+                    and time_budget_seconds > 0
+                    and (time.monotonic() - started) >= time_budget_seconds
+                ):
+                    break
             if not account_matches(self._account_key_provider(), account):
                 break
             observation = await self.delete_chat_result(cid, client=client, _expected_account=account)
             results.append(observation)
             if observation.state is CleanupState.FAILED and self._observation_is_rate_limited(account, cid):
                 break
+        if any(result.state is CleanupState.COMPLETED for result in results):
+            self._store.prune_completed()
         return tuple(results)
 
     @staticmethod

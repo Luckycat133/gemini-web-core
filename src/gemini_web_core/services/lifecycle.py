@@ -323,8 +323,18 @@ class ConversationLifecycleService:
             attempts=1,
         )
 
-    async def cleanup_due_chats(self, *, client: Any = None) -> int:
-        return await self._cleanup().cleanup_due_chats(client=client)
+    async def cleanup_due_chats(
+        self,
+        *,
+        client: Any = None,
+        max_items: int | None = None,
+        time_budget_seconds: float | None = None,
+    ) -> int:
+        return await self._cleanup().cleanup_due_chats(
+            client=client,
+            max_items=max_items,
+            time_budget_seconds=time_budget_seconds,
+        )
 
     def observe_cleanup(self, cid: str | None) -> CleanupObservation | None:
         cleanup = self._cleanup()
