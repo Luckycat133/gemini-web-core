@@ -233,7 +233,7 @@ async def stream_process_session(
     prompt_ready = asyncio.Event()
     get_connected = asyncio.Event()
     noop_stall_seconds = _noop_stall_timeout_seconds()
-    generation_deadline = math.inf
+    generation_deadline = started + timeout if math.isfinite(timeout) else math.inf
     channel_valid = False
     sid_failure: RuntimeError | None = None
     early_auth_error: ProcessSessionAuthError | None = None
@@ -241,6 +241,8 @@ async def stream_process_session(
     recovered_rid: str | None = None
     recovered_rcid: str | None = None
     recovery_identity_confirmed = False
+
+    shared_state: dict[str, Any] | None = None
 
     async with AsyncSession(**_session_kwargs(cookies)) as session:
 
@@ -261,7 +263,7 @@ async def stream_process_session(
             def _set_submitted(val: bool) -> None:
                 nonlocal prompt_submitted
                 prompt_submitted = val
-                if "shared_state" in locals() or "prompt_submitted" in shared_state:
+                if shared_state is not None:
                     shared_state["prompt_submitted"] = val
 
             return await post_prompt_with_retry(
@@ -321,103 +323,124 @@ async def stream_process_session(
             init_payload.update({"count": "2", "req1___data__": prompt_b64})
         reader_task: asyncio.Task[None] | None = None
         try:
-            max_init_attempts = 1 if uploaded_files else 3
-            r2 = None
-            gsessionid = ""
-            sid = ""
-            for init_attempt in range(max_init_attempts):
-                gsessionid, sid = await handshake(min(20.0, timeout), retry_transient=True)
-                channel_valid = True
-                rid_counter += 1
-                init_cause = ""
-                try:
-                    r2 = await (post_prompt if uploaded_files else post_checked)(
-                        PROCESS_SESSION_URL,
-                        params={
-                            "VER": "8",
-                            "gsessionid": gsessionid,
-                            "SID": sid,
-                            "RID": str(rid_counter),
-                            "AID": "0",
-                            "zx": _rand_zx(),
-                            "t": "1",
-                        },
-                        data=urllib.parse.urlencode(init_payload),
-                        headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
-                        timeout=min(20.0, timeout),
+            try:
+                max_init_attempts = 1 if uploaded_files else 3
+                r2 = None
+                gsessionid = ""
+                sid = ""
+                for init_attempt in range(max_init_attempts):
+                    gsessionid, sid = await handshake(min(20.0, timeout), retry_transient=True)
+                    channel_valid = True
+                    rid_counter += 1
+                    init_cause = ""
+                    try:
+                        r2 = await (post_prompt if uploaded_files else post_checked)(
+                            PROCESS_SESSION_URL,
+                            params={
+                                "VER": "8",
+                                "gsessionid": gsessionid,
+                                "SID": sid,
+                                "RID": str(rid_counter),
+                                "AID": "0",
+                                "zx": _rand_zx(),
+                                "t": "1",
+                            },
+                            data=urllib.parse.urlencode(init_payload),
+                            headers={**common_headers, "Content-Type": "application/x-www-form-urlencoded"},
+                            timeout=min(20.0, timeout),
+                        )
+                    except RequestException as error:
+                        if (
+                            uploaded_files
+                            or init_attempt == max_init_attempts - 1
+                            or int(error.code) not in _TRANSIENT_TRANSPORT_CODES
+                        ):
+                            raise
+                        channel_valid = False
+                        init_cause = f"error_type={type(error).__name__} code={int(error.code)}"
+                    else:
+                        if (
+                            uploaded_files
+                            or r2 is None
+                            or init_attempt == max_init_attempts - 1
+                            or r2.status_code not in {500, 502, 503, 504}
+                        ):
+                            break
+                        channel_valid = False
+                        init_cause = f"status={r2.status_code}"
+                    invalidate_shell_config_cache(account_key)
+                    remaining = started + timeout - time.monotonic()
+                    if remaining <= 0.2:
+                        raise asyncio.TimeoutError("processSession init timed out")
+                    delay = min(0.5 * (2**init_attempt) + random.uniform(0.0, 0.25), remaining)
+                    logger.warning(
+                        "process_session init_retry request=%s attempt=%d %s backoff_s=%.3f",
+                        req_uuid,
+                        init_attempt + 1,
+                        init_cause,
+                        delay,
                     )
-                except RequestException as error:
-                    if (
-                        uploaded_files
-                        or init_attempt == max_init_attempts - 1
-                        or int(error.code) not in _TRANSIENT_TRANSPORT_CODES
-                    ):
-                        raise
-                    channel_valid = False
-                    init_cause = f"error_type={type(error).__name__} code={int(error.code)}"
-                else:
-                    if (
-                        uploaded_files
-                        or r2 is None
-                        or init_attempt == max_init_attempts - 1
-                        or r2.status_code not in {500, 502, 503, 504}
-                    ):
-                        break
-                    channel_valid = False
-                    init_cause = f"status={r2.status_code}"
-                invalidate_shell_config_cache(account_key)
-                remaining = started + timeout - time.monotonic()
-                if remaining <= 0.2:
-                    raise asyncio.TimeoutError("processSession init timed out")
-                delay = min(0.5 * (2**init_attempt) + random.uniform(0.0, 0.25), remaining)
-                logger.warning(
-                    "process_session init_retry request=%s attempt=%d %s backoff_s=%.3f",
-                    req_uuid,
-                    init_attempt + 1,
-                    init_cause,
-                    delay,
-                )
-                rid_counter += 1
-                await asyncio.sleep(delay)
-            if r2 is not None and r2.status_code in {401, 403}:
-                channel_valid = False
-                invalidate_shell_config_cache(account_key)
-                raise ProcessSessionAuthError(
-                    f"processSession init rejected authentication (HTTP {r2.status_code})",
-                    status_code=r2.status_code,
-                )
-            if r2 is not None and r2.status_code != 200:
-                if r2.status_code == 400:
+                    rid_counter += 1
+                    await asyncio.sleep(delay)
+                if r2 is not None and r2.status_code in {401, 403}:
                     channel_valid = False
                     invalidate_shell_config_cache(account_key)
-                raise RuntimeError(f"processSession init failed (HTTP {r2.status_code})")
+                    raise ProcessSessionAuthError(
+                        f"processSession init rejected authentication (HTTP {r2.status_code})",
+                        status_code=r2.status_code,
+                    )
+                if r2 is not None and r2.status_code != 200:
+                    if r2.status_code == 400:
+                        channel_valid = False
+                        invalidate_shell_config_cache(account_key)
+                    raise RuntimeError(f"processSession init failed (HTTP {r2.status_code})")
 
-            reader_deadline = time.monotonic() + timeout + 10.0
-            shared_state: dict[str, Any] = {
-                "gsessionid": gsessionid,
-                "sid": sid,
-                "rid_counter": rid_counter,
-                "last_seq": last_seq,
-                "cid": cid,
-                "r_id": r_id,
-                "rcid": rcid,
-                "cont_token": cont_token,
-                "best_text": best_text,
-                "best_thoughts": best_thoughts,
-                "identity_reported": identity_reported,
-                "server_cid_observed": server_cid_observed,
-                "emitted_any_chunk": emitted_any_chunk,
-                "terminal_observed": terminal_observed,
-                "channel_valid": channel_valid,
-                "sid_failure": sid_failure,
-                "early_auth_error": early_auth_error,
-                "recovered_cid": recovered_cid,
-                "recovered_rid": recovered_rid,
-                "recovered_rcid": recovered_rcid,
-                "recovery_identity_confirmed": recovery_identity_confirmed,
-                "prompt_submitted": prompt_submitted,
-                "generation_deadline": generation_deadline,
-            }
+                reader_deadline = time.monotonic() + timeout + 10.0
+                shared_state: dict[str, Any] = {
+                    "gsessionid": gsessionid,
+                    "sid": sid,
+                    "rid_counter": rid_counter,
+                    "last_seq": last_seq,
+                    "cid": cid,
+                    "r_id": r_id,
+                    "rcid": rcid,
+                    "cont_token": cont_token,
+                    "best_text": best_text,
+                    "best_thoughts": best_thoughts,
+                    "identity_reported": identity_reported,
+                    "server_cid_observed": server_cid_observed,
+                    "emitted_any_chunk": emitted_any_chunk,
+                    "terminal_observed": terminal_observed,
+                    "channel_valid": channel_valid,
+                    "sid_failure": sid_failure,
+                    "early_auth_error": early_auth_error,
+                    "recovered_cid": recovered_cid,
+                    "recovered_rid": recovered_rid,
+                    "recovered_rcid": recovered_rcid,
+                    "recovery_identity_confirmed": recovery_identity_confirmed,
+                    "prompt_submitted": prompt_submitted,
+                    "generation_deadline": generation_deadline,
+                }
+            except asyncio.CancelledError as error:
+                if prompt_submitted and not terminal_observed:
+                    error.process_session_uncertain = True
+                    error.process_session_cid = cid
+                raise
+            except Exception as error:
+                if (
+                    prompt_submitted
+                    and not terminal_observed
+                    and not isinstance(
+                        error,
+                        (
+                            ProcessSessionAttachmentError,
+                            ProcessSessionContinuationRejectedError,
+                            ProcessSessionUncertainError,
+                        ),
+                    )
+                ):
+                    raise ProcessSessionUncertainError(str(error)) from error
+                raise
             shared_config: dict[str, Any] = {
                 "reader_deadline": reader_deadline,
                 "max_poll_failures": _MAX_CONSECUTIVE_POLL_FAILURES,
@@ -442,6 +465,8 @@ async def stream_process_session(
                 "timeout": timeout,
                 "first_content_timeout": first_content_timeout,
                 "started": started,
+                "parse_process_session_frame": parse_process_session_frame,
+                "time_mod": time,
             }
 
             async def _reader() -> None:
