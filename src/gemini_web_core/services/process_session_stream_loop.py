@@ -49,6 +49,7 @@ async def run_stream_turn(
     first_content_timeout = config["first_content_timeout"]
     req_uuid = config["req_uuid"]
     started = config["started"]
+    time_mod = config.get("time_mod", time)
 
     try:
         if not uploaded_files:
@@ -114,7 +115,7 @@ async def run_stream_turn(
                     invalidate_shell_config_cache(account_key)
                 raise RuntimeError(f"processSession prompt send failed (HTTP {r3.status_code})")
 
-        now_mono = time.monotonic()
+        now_mono = time_mod.monotonic()
         deadline = now_mono + timeout
         state["generation_deadline"] = deadline
         prompt_ready.set()
@@ -126,7 +127,7 @@ async def run_stream_turn(
         emitted_any_content = False
         while True:
             active_deadline = deadline if emitted_any_content else first_deadline
-            remaining = active_deadline - time.monotonic()
+            remaining = active_deadline - time_mod.monotonic()
             if remaining <= 0:
                 msg = (
                     "processSession response timed out"
@@ -156,7 +157,7 @@ async def run_stream_turn(
                     logger.info(
                         "process_session first_content request=%s elapsed_ms=%d",
                         req_uuid,
-                        (time.monotonic() - started) * 1000,
+                        (time_mod.monotonic() - started) * 1000,
                     )
                 emitted_any_content = True
             yield item
@@ -164,7 +165,7 @@ async def run_stream_turn(
             raise ProcessSessionUncertainError("processSession response ended before verified completion")
         if not emitted_any_content:
             raise ProcessSessionEmptyOutputError("processSession stream completed without output")
-        logger.info("process_session completed request=%s elapsed_ms=%d", req_uuid, (time.monotonic() - started) * 1000)
+        logger.info("process_session completed request=%s elapsed_ms=%d", req_uuid, (time_mod.monotonic() - started) * 1000)
     except asyncio.CancelledError as error:
         if state["prompt_submitted"] and not state["terminal_observed"]:
             setattr(error, "process_session_uncertain", True)

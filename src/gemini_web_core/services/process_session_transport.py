@@ -466,6 +466,7 @@ async def stream_process_session(
                 "first_content_timeout": first_content_timeout,
                 "started": started,
                 "parse_process_session_frame": parse_process_session_frame,
+                "time_mod": time,
             }
 
             async def _reader() -> None:

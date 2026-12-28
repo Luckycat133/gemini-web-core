@@ -71,6 +71,7 @@ async def run_stream_reader(
     language = config["language"]
     prompt = config["prompt"]
     parse_frame = config.get("parse_process_session_frame", parse_process_session_frame)
+    time_mod = config.get("time_mod", time)
 
     poll_failures = 0
     recovery_attempted = False
@@ -106,7 +107,7 @@ async def run_stream_reader(
                 raise original_error
 
         def network_timeout() -> float:
-            remaining = state["generation_deadline"] - time.monotonic()
+            remaining = state["generation_deadline"] - time_mod.monotonic()
             if remaining <= 0:
                 raise original_error
             return min(20.0, remaining)
@@ -175,10 +176,10 @@ async def run_stream_reader(
         if poll_failures > max_poll_failures:
             raise RuntimeError(f"processSession GET stream failed after {poll_failures} consecutive retries")
         delay = min(15.0, 0.5 * 2 ** min(poll_failures - 1, 5))
-        server_delay = parse_retry_after_seconds(retry_after, now=time.time())
+        server_delay = parse_retry_after_seconds(retry_after, now=time_mod.time())
         if server_delay is not None:
             delay = max(delay, server_delay)
-        remaining_wait = reader_deadline - time.monotonic()
+        remaining_wait = reader_deadline - time_mod.monotonic()
         if remaining_wait <= 0:
             raise asyncio.TimeoutError("processSession GET stream timed out")
         await asyncio.sleep(min(delay, remaining_wait))
@@ -189,7 +190,7 @@ async def run_stream_reader(
         while True:
             verify_attachment_account()
             verify_recovery_owner()
-            remaining = reader_deadline - time.monotonic()
+            remaining = reader_deadline - time_mod.monotonic()
             if remaining <= 0:
                 await queue.put(asyncio.TimeoutError("processSession GET stream timed out"))
                 return
@@ -254,7 +255,7 @@ async def run_stream_reader(
                     get_connected.set()
                     chunk_iter = resp.aiter_content().__aiter__()
                     while True:
-                        rem_chunk = reader_deadline - time.monotonic()
+                        rem_chunk = reader_deadline - time_mod.monotonic()
                         if rem_chunk <= 0:
                             await queue.put(asyncio.TimeoutError("processSession GET stream timed out"))
                             return
@@ -467,13 +468,13 @@ async def run_stream_reader(
                                     if payload == ["noop"]:
                                         noop_streak += 1
                                         if noop_started is None:
-                                            noop_started = time.monotonic()
+                                            noop_started = time_mod.monotonic()
                                         elif (
                                             noop_stall_seconds > 0
                                             and noop_streak >= 6
-                                            and (time.monotonic() - noop_started) >= noop_stall_seconds
+                                            and (time_mod.monotonic() - noop_started) >= noop_stall_seconds
                                         ):
-                                            elapsed_noop = time.monotonic() - noop_started
+                                            elapsed_noop = time_mod.monotonic() - noop_started
                                             logger.warning(
                                                 "process_session noop_stall request=%s cid=%s noops=%d elapsed_s=%.1f",
                                                 req_uuid,
