@@ -70,6 +70,7 @@ async def run_stream_reader(
     temporary = config["temporary"]
     language = config["language"]
     prompt = config["prompt"]
+    parse_frame = config.get("parse_process_session_frame", parse_process_session_frame)
 
     poll_failures = 0
     recovery_attempted = False
@@ -317,7 +318,7 @@ async def run_stream_reader(
                                         raw_pb = base64.b64decode(b64 + "=" * (-len(b64) % 4))
                                     except Exception:
                                         continue
-                                    frame = parse_process_session_frame(raw_pb)
+                                    frame = parse_frame(raw_pb)
                                     if state["recovered_cid"] is not None:
                                         if (
                                             (frame.cid is not None and frame.cid != state["recovered_cid"])
