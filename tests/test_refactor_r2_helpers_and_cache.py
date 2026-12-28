@@ -119,11 +119,7 @@ def test_process_session_transport_shared_state_closure_guard() -> None:
     from pathlib import Path
 
     source = (
-        Path(__file__).resolve().parents[1]
-        / "src"
-        / "gemini_web_core"
-        / "services"
-        / "process_session_transport.py"
+        Path(__file__).resolve().parents[1] / "src" / "gemini_web_core" / "services" / "process_session_transport.py"
     ).read_text(encoding="utf-8")
     assert "shared_state: dict[str, Any] | None = None" in source
     assert "if shared_state is not None:" in source

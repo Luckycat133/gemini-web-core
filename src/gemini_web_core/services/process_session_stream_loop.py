@@ -165,7 +165,9 @@ async def run_stream_turn(
             raise ProcessSessionUncertainError("processSession response ended before verified completion")
         if not emitted_any_content:
             raise ProcessSessionEmptyOutputError("processSession stream completed without output")
-        logger.info("process_session completed request=%s elapsed_ms=%d", req_uuid, (time_mod.monotonic() - started) * 1000)
+        logger.info(
+            "process_session completed request=%s elapsed_ms=%d", req_uuid, (time_mod.monotonic() - started) * 1000
+        )
     except asyncio.CancelledError as error:
         if state["prompt_submitted"] and not state["terminal_observed"]:
             setattr(error, "process_session_uncertain", True)
