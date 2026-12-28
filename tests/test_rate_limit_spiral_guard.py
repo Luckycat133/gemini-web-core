@@ -26,7 +26,9 @@ def test_batch_execute_defaults_close_on_error_false_outside_readback() -> None:
             captured.append(dict(kwargs))
             return SimpleNamespace(text="")
 
-        with patch.object(ThinkingLevelGeminiClient.__mro__[1], "_batch_execute", new=fake_parent_batch_execute):
+        from gemini_web_core.thinking_client import GeminiClient
+
+        with patch.object(GeminiClient, "_batch_execute", new=fake_parent_batch_execute):
             await client._batch_execute([], source_path="/usage")
 
         assert len(captured) == 1

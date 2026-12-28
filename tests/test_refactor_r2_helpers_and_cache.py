@@ -92,3 +92,35 @@ def test_extracted_submodules_expose_expected_symbols() -> None:
     assert hasattr(operation_store_artifacts, "save_media_artifacts")
     assert hasattr(operation_store_cleanup, "prune_expired_operations")
     assert SimpleNamespace(ok=True).ok is True
+
+
+def test_thinking_client_mro_and_super_delegation() -> None:
+    from gemini_web_core.thinking_client import GeminiClient
+    from gemini_web_core.thinking_client_generation import ThinkingClientGenerationMixin
+    from gemini_web_core.thinking_client_media import ThinkingClientMediaMixin
+    from gemini_web_core.thinking_client_models import ThinkingClientModelsMixin
+    from gemini_web_core.thinking_client_transport import ThinkingClientTransportMixin
+
+    mro = ThinkingLevelGeminiClient.mro()
+    gemini_idx = mro.index(GeminiClient)
+    for mixin in (
+        ThinkingClientGenerationMixin,
+        ThinkingClientMediaMixin,
+        ThinkingClientModelsMixin,
+        ThinkingClientTransportMixin,
+    ):
+        assert mixin in mro
+        assert mro.index(mixin) < gemini_idx
+
+    assert ThinkingLevelGeminiClient.generate_content_stream is ThinkingClientGenerationMixin.generate_content_stream
+
+
+def test_process_session_transport_shared_state_closure_guard() -> None:
+    from pathlib import Path
+
+    source = Path(
+        "/Users/jack/.worktrees/gemini-web-core/fix-gateway-ci-regressions/src/gemini_web_core/services/process_session_transport.py"
+    ).read_text(encoding="utf-8")
+    assert "shared_state: dict[str, Any] | None = None" in source
+    assert "if shared_state is not None:" in source
+    assert '"shared_state" in locals()' not in source

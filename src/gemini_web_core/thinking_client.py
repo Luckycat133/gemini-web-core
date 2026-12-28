@@ -75,11 +75,11 @@ class AnimatedGeneratedImage(GeneratedImage):
 
 
 class ThinkingLevelGeminiClient(
-    GeminiClient,
     ThinkingClientGenerationMixin,
     ThinkingClientMediaMixin,
     ThinkingClientModelsMixin,
     ThinkingClientTransportMixin,
+    GeminiClient,
 ):
     """Gemini client that carries the current Web UI thinking-level selector."""
 

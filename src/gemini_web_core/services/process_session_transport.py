@@ -242,6 +242,8 @@ async def stream_process_session(
     recovered_rcid: str | None = None
     recovery_identity_confirmed = False
 
+    shared_state: dict[str, Any] | None = None
+
     async with AsyncSession(**_session_kwargs(cookies)) as session:
 
         def mark_http_unhealthy() -> None:
@@ -261,7 +263,7 @@ async def stream_process_session(
             def _set_submitted(val: bool) -> None:
                 nonlocal prompt_submitted
                 prompt_submitted = val
-                if "shared_state" in locals() or "prompt_submitted" in shared_state:
+                if shared_state is not None:
                     shared_state["prompt_submitted"] = val
 
             return await post_prompt_with_retry(
