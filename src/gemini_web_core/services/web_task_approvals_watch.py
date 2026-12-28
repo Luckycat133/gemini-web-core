@@ -204,6 +204,7 @@ async def watch_web_task_approvals() -> None:
                     )
                     is_auth_error = is_managed_auth_error or type(error).__name__ == "AuthError"
                     is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
+                    is_transient_timeout = isinstance(error, TimeoutError)
                     active_busy = _attr("_has_active_gateway_requests")()
                     # Metadata failures do not establish a broken shared transport.
                     # The client manager owns authentication recovery and its retry gate;
@@ -212,6 +213,7 @@ async def watch_web_task_approvals() -> None:
                         not active_busy
                         and not is_managed_auth_error
                         and not is_context_hiccup
+                        and not is_transient_timeout
                         and (is_auth_error or consecutive_failures >= _attr("_WATCHER_RECOVERY_FAILURE_THRESHOLD"))
                     )
                     logger.warning(
