@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from gemini_web_core.browser_session_cache import isolated_worker_cookie_cache
+from gemini_web_core.cookie_manager import CookieManager
+from gemini_web_core.cookie_manager_ops import CookieManagerOpsMixin
 import gemini_web_core.infrastructure.operation_store_approvals as operation_store_approvals
 import gemini_web_core.infrastructure.operation_store_artifacts as operation_store_artifacts
 import gemini_web_core.infrastructure.operation_store_cleanup as operation_store_cleanup
@@ -124,3 +126,41 @@ def test_process_session_transport_shared_state_closure_guard() -> None:
     assert "shared_state: dict[str, Any] | None = None" in source
     assert "if shared_state is not None:" in source
     assert '"shared_state" in locals()' not in source
+
+
+_COOKIE_MANAGER_OPS_STATICMETHODS = [
+    "_browser_base_paths",
+    "_browser_cookie_access_error_row",
+    "_browser_cookie_candidates",
+    "_chrome_base_path",
+    "_chrome_selected_profile_directory",
+    "_make_browser_cookie_probe_client",
+    "_read_browser_candidates",
+    "_read_cookie_jar",
+    "_select_named_cookie_candidate",
+    "_validate_browser_candidates",
+    "_validate_cookie_candidate_profiles",
+    "_validate_cookie_candidate_profiles_async",
+    "_validate_cookie_candidates_async",
+    "_verify_cookie_candidates",
+    "discover_browser_cookies",
+    "get_cookies_from_browser",
+    "list_browser_cookie_profiles",
+    "load_cookies_file",
+    "write_cookies_file",
+]
+
+
+def test_cookie_manager_ops_mixin_methods_are_staticmethods() -> None:
+    for name in _COOKIE_MANAGER_OPS_STATICMETHODS:
+        assert name in CookieManagerOpsMixin.__dict__, f"{name} missing from CookieManagerOpsMixin.__dict__"
+        attr = CookieManagerOpsMixin.__dict__[name]
+        assert isinstance(attr, staticmethod), f"{name} is not a staticmethod: {type(attr)!r}"
+
+
+def test_list_browser_cookie_profiles_returns_error_not_manager_for_unsupported_browser() -> None:
+    result = CookieManager().list_browser_cookie_profiles("invalid-browser")
+    assert isinstance(result, list) and len(result) == 1
+    assert result[0]["error_code"] == "BROWSER_COOKIE_NOT_FOUND"
+    assert result[0]["browser"] == "invalid-browser"
+    assert not any("CookieManager object" in str(row) for row in result)
