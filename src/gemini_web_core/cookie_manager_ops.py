@@ -61,6 +61,7 @@ def _cm_mod():
 class CookieManagerOpsMixin:
     """Browser cookie discovery, candidate validation, and file I/O operations."""
 
+    @staticmethod
     def _browser_cookie_access_error_row(browser: str, exc: Exception) -> dict[str, Any]:
         if isinstance(exc, _BrowserCookieAccessTimeout):
             return {
@@ -86,6 +87,7 @@ class CookieManagerOpsMixin:
             "error_type": type(exc).__name__,
         }
 
+    @staticmethod
     def list_browser_cookie_profiles(
         browser: str = "chrome",
         validate: bool = False,
@@ -180,6 +182,7 @@ class CookieManagerOpsMixin:
 
         return profiles
 
+    @staticmethod
     def get_cookies_from_browser(
         browser: str = "chrome",
         profile: str = "",
@@ -216,6 +219,7 @@ class CookieManagerOpsMixin:
             return {}
         return _cm_mod().CookieManager._select_named_cookie_candidate(candidates, profile)
 
+    @staticmethod
     def discover_browser_cookies(
         browser: str = "chrome",
         profile: str = "",
@@ -233,6 +237,7 @@ class CookieManagerOpsMixin:
             validate_candidates_fn=_cm_mod().CookieManager._validate_browser_candidates,
         )
 
+    @staticmethod
     def _read_browser_candidates(
         browser: str,
         timeout_seconds: float | None,
@@ -252,15 +257,19 @@ class CookieManagerOpsMixin:
             read_jar_fn=_cm_mod().CookieManager._read_cookie_jar,
         )
 
+    @staticmethod
     def _read_cookie_jar(cookie_jar, cookie_names: set[str]) -> Dict[str, str]:
         return _discovery_read_cookie_jar(cookie_jar, cookie_names)
 
+    @staticmethod
     def _chrome_base_path() -> Optional[Path]:
         return _discovery_chrome_base_path()
 
+    @staticmethod
     def _browser_base_paths(browser: str) -> list[Path]:
         return _discovery_browser_base_paths(browser)
 
+    @staticmethod
     def _browser_cookie_candidates(
         browser_cookie3,
         browser: str,
@@ -283,6 +292,7 @@ class CookieManagerOpsMixin:
             firefox_reader_fn=_discovery_read_firefox_profile_cookies,
         )
 
+    @staticmethod
     def write_cookies_file(path: Path | str, payload: Dict[str, Any]) -> Path:
         """Atomically persist cookie data with 0o700 dir and 0o600 file permissions."""
         target = Path(path).expanduser()
@@ -300,6 +310,7 @@ class CookieManagerOpsMixin:
             raise OSError(f"Failed to atomically write cookies file: {target.name}")
         return target
 
+    @staticmethod
     def load_cookies_file(path: Path | str) -> Dict[str, Any]:
         """Load cookie data from a regular file, rejecting symlinks."""
         target = Path(path).expanduser()
@@ -311,12 +322,14 @@ class CookieManagerOpsMixin:
             raise ValueError("Invalid cookie payload")
         return data
 
+    @staticmethod
     def _chrome_selected_profile_directory() -> str:
         return _discovery_chrome_selected_profile_directory(
             base_path_fn=_cm_mod().CookieManager._chrome_base_path,
             read_file_fn=_read_regular_file_bounded,
         )
 
+    @staticmethod
     def _validate_browser_candidates(
         candidates: list[tuple[str, dict[str, str]]],
     ) -> BrowserCookieDiscovery:
@@ -343,9 +356,11 @@ class CookieManagerOpsMixin:
             return BrowserCookieDiscovery(reason="BROWSER_COOKIE_AUTH_TIMEOUT")
         return result
 
+    @staticmethod
     def _select_named_cookie_candidate(candidates: list[tuple[str, Dict[str, str]]], profile: str) -> Dict[str, str]:
         return _discovery_select_named_cookie_candidate(candidates, profile)
 
+    @staticmethod
     def _validate_cookie_candidate_profiles(candidates: list[tuple[str, Dict[str, str]]]) -> list[dict[str, object]]:
         result: dict[str, list[dict[str, object]]] = {}
 
@@ -359,9 +374,11 @@ class CookieManagerOpsMixin:
         thread.join(timeout=45)
         return result.get("profiles", [])
 
+    @staticmethod
     async def _validate_cookie_candidates_async(candidates: list[tuple[str, Dict[str, str]]]) -> Dict[str, str]:
         return (await _cm_mod().CookieManager._verify_cookie_candidates(candidates)).cookies
 
+    @staticmethod
     def _make_browser_cookie_probe_client(cookies: dict[str, str]) -> Any:
         from gemini_webapi import GeminiClient
         from gemini_webapi.constants import AccountStatus, Endpoint
@@ -433,6 +450,7 @@ class CookieManagerOpsMixin:
         client.account_status = None  # The SDK starts with a synthetic AVAILABLE default.
         return client
 
+    @staticmethod
     async def _verify_cookie_candidates(candidates: list[tuple[str, dict[str, str]]]) -> BrowserCookieDiscovery:
         from gemini_webapi.exceptions import AuthError
 
@@ -494,6 +512,7 @@ class CookieManagerOpsMixin:
         )
         return BrowserCookieDiscovery(reason=reason)
 
+    @staticmethod
     async def _validate_cookie_candidate_profiles_async(
         candidates: list[tuple[str, Dict[str, str]]],
     ) -> list[dict[str, object]]:
