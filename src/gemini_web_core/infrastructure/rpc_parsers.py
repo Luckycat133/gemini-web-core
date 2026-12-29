@@ -88,7 +88,7 @@ from .rpc_parsers_chat import (  # noqa: F401, E402
     summarize_rpc_response as summarize_rpc_response,
 )
 
-from .rpc_parsers_chat_stream import (  # noqa: F401, E402
+from .rpc_parsers_chat import (  # noqa: F401, E402
     datetime as datetime,
     native_clarification_card as native_clarification_card,
     native_confirmation_card as native_confirmation_card,
