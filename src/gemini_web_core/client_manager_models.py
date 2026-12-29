@@ -3,9 +3,15 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from typing import Any, Dict, Optional, TypedDict
+from typing import Dict, Optional, TypedDict
 
-from .client_manager_health import get_configured_proxy_with_cache
+from .client_manager_health import (  # noqa: F401
+    _configured_browser_profile as _configured_browser_profile,
+    _explicitly_unauthenticated as _explicitly_unauthenticated,
+    browser_cookie_auto_load_enabled as browser_cookie_auto_load_enabled,
+    extract_client_abuse_status as extract_client_abuse_status,
+    get_configured_proxy_with_cache,
+)
 from .constants import DEFAULT_CHAT_RETENTION_SECONDS
 
 
@@ -109,34 +115,5 @@ class ClientRateLimited(RuntimeError):
         super().__init__(message + ".")
 
 
-def browser_cookie_auto_load_enabled() -> bool:
-    return os.environ.get("GEMINI_BROWSER_AUTO_LOAD", "true").lower() == "true"
-
-
 class _ConfiguredBrowserProfile(TypedDict, total=False):
     profile: str
-
-
-def _configured_browser_profile() -> _ConfiguredBrowserProfile:
-    profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip()
-    return {"profile": profile} if profile else {}
-
-
-def _explicitly_unauthenticated(client: Any) -> bool:
-    from gemini_webapi.constants import AccountStatus
-
-    return bool(getattr(client, "account_status", None) == AccountStatus.UNAUTHENTICATED)
-
-
-def extract_client_abuse_status(client: Any) -> dict[str, Any]:
-    """Return normalized Gemini Web account abuse status observed on the client."""
-    raw = getattr(client, "_abuse_status", None) if client is not None else None
-    if not isinstance(raw, dict):
-        return {"checked": False, "is_clean": None, "status_code": None, "signal": None}
-    is_clean = raw.get("is_clean")
-    return {
-        "checked": True,
-        "is_clean": bool(is_clean) if isinstance(is_clean, bool) else None,
-        "status_code": raw.get("status_code"),
-        "signal": raw.get("signal"),
-    }
