@@ -9,6 +9,7 @@ from typing import Any, Dict
 from .browser_session_cache import _browser_session_source_matches, _load_verified_browser_session_cache
 from .client_manager_health import _configured_browser_profile
 from .client_manager_models import ClientAuthenticationRequired, ClientRateLimited
+from .domain.results import classify_exception
 
 logger = logging.getLogger(__name__)
 
@@ -20,13 +21,6 @@ def _cm_attr(name: str, default: Any) -> Any:
     return default
 
 
-def classify_exception(error):
-    class _Info:
-        error_code = "AUTH_ERROR"
-
-    return _Info()
-
-
 async def discover_restore_cookies(
     lifecycle: Any,
     manager: Any,
@@ -34,7 +28,7 @@ async def discover_restore_cookies(
     current_cookie_source: str,
     disk_sig: Any,
     auth_reason: str,
-) -> tuple[Dict[str, str], str, bool, bool, str, Any, tuple[Dict[str, str], str] | None]:
+) -> tuple[Dict[str, str], str, bool, bool, str, Any, tuple[Dict[str, str], str] | None, str | None]:
     cookies: Dict[str, str] = {}
     resolved_source = "browser_chrome"
     from_disk_cache = False
@@ -116,7 +110,7 @@ async def discover_restore_cookies(
                 timeout=60,
             )
         except Exception as error:
-            if classify_exception(error).error_code == "RATE_LIMITED":
+            if _cm_attr("classify_exception", classify_exception)(error).error_code == "RATE_LIMITED":
                 raise ClientRateLimited() from None
             lifecycle.browser_auth_reason = "BROWSER_COOKIE_AUTH_UNVERIFIED"
             raise ClientAuthenticationRequired(

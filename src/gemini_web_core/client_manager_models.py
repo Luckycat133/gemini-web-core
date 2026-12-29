@@ -5,19 +5,14 @@ import os
 import threading
 from typing import Any, Dict, Optional, TypedDict
 
+from .client_manager_health import get_configured_proxy_with_cache
 from .constants import DEFAULT_CHAT_RETENTION_SECONDS
 
 
-def get_configured_proxy_with_cache(cache, ttl_seconds, logger_obj=None):
-    for key in ("GEMINI_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
-        val = os.environ.get(key, "").strip()
-        if val:
-            return val
-    return None
-
-
 try:
-    from .cookie_manager import COOKIE_MANAGER_AVAILABLE, get_cookie_manager
+    from .cookie_manager import get_cookie_manager
+
+    COOKIE_MANAGER_AVAILABLE = True
 except Exception:
     COOKIE_MANAGER_AVAILABLE = False
 
