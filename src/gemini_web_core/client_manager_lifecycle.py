@@ -36,9 +36,14 @@ from .client_manager_health import (
 from .sdk_auth_logging import suppress_sdk_auth_logs
 from .client_manager_restore import discover_restore_cookies
 from .client_manager_models import get_configured_proxy, get_extra_cookies
+from .domain.results import classify_exception
+from .services.deadlines import await_before_deadline
 
 try:
-    from .cookie_manager import COOKIE_MANAGER_AVAILABLE, get_cookie_manager
+    from .cookie_manager import get_cookie_manager
+    from .cookie_types import gemini_cookie_jar
+
+    COOKIE_MANAGER_AVAILABLE = True
 except Exception:
     COOKIE_MANAGER_AVAILABLE = False
 
@@ -57,19 +62,6 @@ def _cm_attr(name: str, default: Any) -> Any:
     if cm is not None and hasattr(cm, name):
         return getattr(cm, name)
     return default
-
-
-def classify_exception(error):
-    class _Info:
-        error_code = "AUTH_ERROR"
-
-    return _Info()
-
-
-async def await_before_deadline(coro, *, timeout=None):
-    if timeout is None:
-        return await coro
-    return await asyncio.wait_for(coro, timeout=timeout)
 
 
 class ClientManagerLifecycleMixin:
@@ -144,7 +136,7 @@ class ClientManagerLifecycleMixin:
             try:
                 discovery = manager.discover_browser_cookies(**_configured_browser_profile())
             except Exception as error:
-                if classify_exception(error).error_code == "RATE_LIMITED":
+                if _cm_attr("classify_exception", classify_exception)(error).error_code == "RATE_LIMITED":
                     self._remember_rate_limit()
                     raise self._rate_limit_error() from None
                 raise
@@ -435,7 +427,9 @@ class ClientManagerLifecycleMixin:
             if auth_reason is None:
                 try:
                     logger.info("正在调用 client.init()...")
-                    await await_before_deadline(client.init(**init_options), timeout=init_timeout)
+                    await _cm_attr("await_before_deadline", await_before_deadline)(
+                        client.init(**init_options), timeout=init_timeout
+                    )
                     if _explicitly_unauthenticated(client):
                         auth_reason = "GEMINI_SESSION_REJECTED"
                 except (asyncio.TimeoutError, TimeoutError):
@@ -444,7 +438,7 @@ class ClientManagerLifecycleMixin:
                         await asyncio.wait_for(client.close(), timeout=5.0)
                     raise TimeoutError(f"GeminiClient.init() timed out after {init_timeout:.1f}s") from None
                 except AuthError as error:
-                    if classify_exception(error).error_code == "RATE_LIMITED":
+                    if _cm_attr("classify_exception", classify_exception)(error).error_code == "RATE_LIMITED":
                         raise
                     auth_reason = "GEMINI_SESSION_UNVERIFIED"
             active_client = client
@@ -500,7 +494,7 @@ class ClientManagerLifecycleMixin:
                 current = self._generation == generation and self._client is client
             if current and not restore_auth:
                 try:
-                    await await_before_deadline(client.close(), timeout=5.0)
+                    await _cm_attr("await_before_deadline", await_before_deadline)(client.close(), timeout=5.0)
                 except Exception:
                     # A late close must never retire a subsequently recovered
                     # connection on this same object. Keep the auth retry gate.
@@ -513,7 +507,7 @@ class ClientManagerLifecycleMixin:
                             self._auth_retry_inputs = (self._generation, *attempt_inputs[1:])
             raise
         except Exception as error:
-            if classify_exception(error).error_code == "RATE_LIMITED":
+            if _cm_attr("classify_exception", classify_exception)(error).error_code == "RATE_LIMITED":
                 self._remember_rate_limit()
                 if not restore_auth:
                     with suppress(Exception):
@@ -634,7 +628,7 @@ class ClientManagerLifecycleMixin:
         prepare_browser_cookie_cache(force=True, preserve_verified_session_cache=True)
         init_timeout = max(5.0, float(os.environ.get("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "45") or "45"))
         try:
-            await await_before_deadline(target.init(**options), timeout=init_timeout)
+            await _cm_attr("await_before_deadline", await_before_deadline)(target.init(**options), timeout=init_timeout)
         except (asyncio.TimeoutError, TimeoutError):
             logger.warning("GeminiClient.init() during auth restore timed out after %.1fs", init_timeout)
             with suppress(Exception):
@@ -644,7 +638,7 @@ class ClientManagerLifecycleMixin:
             if create_replacement:
                 with suppress(Exception):
                     await asyncio.wait_for(target.close(), timeout=5.0)
-            if classify_exception(error).error_code == "RATE_LIMITED":
+            if _cm_attr("classify_exception", classify_exception)(error).error_code == "RATE_LIMITED":
                 raise
             if from_disk_cache and disk_sig is not None:
                 self._rejected_stale_cache_sig = disk_sig
@@ -707,7 +701,7 @@ class ClientManagerLifecycleMixin:
         except ImportError:
             raise ImportError("请先安装 gemini-webapi")
 
-        proxy = get_configured_proxy()
+        proxy = _cm_attr("get_configured_proxy", get_configured_proxy)()
         instance = ThinkingLevelGeminiClient(psid, psidts, proxy=proxy)
         if extra_cookies:
             prepare_browser_cookie_cache()
@@ -723,4 +717,6 @@ class ClientManagerLifecycleMixin:
         psid = os.environ.get("GEMINI_PSID")
         psidts = os.environ.get("GEMINI_PSIDTS", "")
         logger.info("正在初始化 GeminiClient...")
-        self._client = self._build_client(psid=psid, psidts=psidts, extra_cookies=get_extra_cookies() or None)
+        self._client = self._build_client(
+            psid=psid, psidts=psidts, extra_cookies=_cm_attr("get_extra_cookies", get_extra_cookies)() or None
+        )
