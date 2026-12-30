@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Bound unverified Web media cleanup protection (`infrastructure/operation_store_cleanup.py`):**
+  - `is_cleanup_protected()` now ignores abandoned read-back rows older than `GEMINI_UNVERIFIED_MEDIA_PROTECTION_SECONDS` (default `6 * 60 * 60`) so orphaned `media_readback_paused` / `media_identity_incomplete` operations stop shielding their remote Gemini Web chats forever; explicit `cleanup_protected=1` rows keep protecting indefinitely.
+  - Cover env parsing, recent-row protection, aged-row expiry, and never-expiring explicit flags in `tests/test_unverified_media_protection_expiry.py`.
+
 ## 0.1.30 (2026-12-26)
 
 - **Stop 35s `cookie-refresh` Kickstart Loops (`services/browser_cookie_refresh.py`):**

@@ -2,13 +2,29 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 from gemini_web_core.constants import OMNI_VIDEO_API_BACKEND
 from .account_identity import account_matches
 from .operation_schema import OperationRecord, RETENTION_SECONDS, _UNVERIFIED_WEB_MEDIA, _account_parameters
+
+UNVERIFIED_MEDIA_PROTECTION_SECONDS = 6 * 60 * 60
+
+
+def unverified_media_protection_seconds() -> float:
+    """Bound how long unresolved Web media keeps its remote chat from being deleted."""
+    raw = os.environ.get("GEMINI_UNVERIFIED_MEDIA_PROTECTION_SECONDS", "").strip()
+    if not raw:
+        return UNVERIFIED_MEDIA_PROTECTION_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return UNVERIFIED_MEDIA_PROTECTION_SECONDS
+    return value if value > 0 else 0.0
 
 
 def prune_expired_operations(
@@ -61,21 +77,22 @@ def is_cleanup_protected(
 
     if TaskScheduleGuardStore(store_path).protects(chat_id):
         return True
+    stale_before = time.time() - unverified_media_protection_seconds()
     if account_key:
         return (
             db.execute(
                 f"""SELECT 1 FROM operations WHERE upstream_chat_id=?
                  AND account_key IN (?,?)
-                 AND (cleanup_protected=1 OR ({_UNVERIFIED_WEB_MEDIA})) LIMIT 1""",
-                (chat_id, *_account_parameters(account_key), OMNI_VIDEO_API_BACKEND),
+                 AND (cleanup_protected=1 OR (updated_at >= ? AND {_UNVERIFIED_WEB_MEDIA})) LIMIT 1""",
+                (chat_id, *_account_parameters(account_key), stale_before, OMNI_VIDEO_API_BACKEND),
             ).fetchone()
             is not None
         )
     return (
         db.execute(
             f"""SELECT 1 FROM operations WHERE upstream_chat_id=?
-             AND (cleanup_protected=1 OR ({_UNVERIFIED_WEB_MEDIA})) LIMIT 1""",
-            (chat_id, OMNI_VIDEO_API_BACKEND),
+             AND (cleanup_protected=1 OR (updated_at >= ? AND {_UNVERIFIED_WEB_MEDIA})) LIMIT 1""",
+            (chat_id, stale_before, OMNI_VIDEO_API_BACKEND),
         ).fetchone()
         is not None
     )
