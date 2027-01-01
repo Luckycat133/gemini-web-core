@@ -4,25 +4,10 @@ Cookie 管理模块 - 自动刷新、监控和浏览器Cookie获取
 
 import logging
 import os
-from pathlib import Path as Path  # noqa: F401
 import threading
 import time
+from pathlib import Path as Path  # noqa: F401
 from typing import Any, Callable, Dict, Optional, Tuple
-
-
-from .cookie_types import (  # noqa: F401
-    BrowserCookieDiscovery as BrowserCookieDiscovery,
-    CookieData,
-    CookieStatus,
-    _BrowserCookieAccessTimeout as _BrowserCookieAccessTimeout,
-    _GEMINI_SECURE_SESSION_COOKIE,
-    _GEMINI_SESSION_COOKIE,
-    _GOOGLE_ACCOUNTS_COOKIE,
-    _GOOGLE_ACCOUNTS_HOST as _GOOGLE_ACCOUNTS_HOST,
-    _GOOGLE_CHALLENGE_COOKIE,
-    _SUPPORTED_BROWSERS as _SUPPORTED_BROWSERS,
-    gemini_cookie_jar as gemini_cookie_jar,
-)
 
 from .cookie_browser_discovery import (  # noqa: F401
     browser_base_paths as _discovery_browser_base_paths,
@@ -37,7 +22,27 @@ from .cookie_browser_discovery import (  # noqa: F401
     read_regular_file_bounded as _read_regular_file_bounded,
     select_named_cookie_candidate as _discovery_select_named_cookie_candidate,
 )
+from .cookie_manager_helpers import (
+    browser_auth_reason as _browser_auth_reason_impl,
+    google_cookie_names as _google_cookie_names_impl,
+    load_extra_cookies_from_env as _load_extra_cookies_from_env_impl,
+    probe_scheduled_registry_count as _probe_scheduled_registry_count_impl,
+    redact_log_text as _redact_log_text_impl,
+)
 from .cookie_manager_ops import CookieManagerOpsMixin
+from .cookie_types import (  # noqa: F401
+    BrowserCookieDiscovery as BrowserCookieDiscovery,
+    CookieData,
+    CookieStatus,
+    _BrowserCookieAccessTimeout as _BrowserCookieAccessTimeout,
+    _GEMINI_SECURE_SESSION_COOKIE,
+    _GEMINI_SESSION_COOKIE,
+    _GOOGLE_ACCOUNTS_COOKIE,
+    _GOOGLE_ACCOUNTS_HOST as _GOOGLE_ACCOUNTS_HOST,
+    _GOOGLE_CHALLENGE_COOKIE,
+    _SUPPORTED_BROWSERS as _SUPPORTED_BROWSERS,
+    gemini_cookie_jar as gemini_cookie_jar,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -84,123 +89,33 @@ class CookieManager(CookieManagerOpsMixin):
 
         if psid:
             self._cookie_data = CookieData(
-                psid=psid, psidts=psidts, extra_cookies=self._load_extra_cookies_from_env(psid, psidts), source="manual"
+                psid=psid,
+                psidts=psidts,
+                extra_cookies=self._load_extra_cookies_from_env(psid, psidts),
+                source="manual",
             )
             self._cookie_data.status = CookieStatus.VALID
             logger.info("✅ 从环境变量加载 Cookie")
 
     @staticmethod
     def _load_extra_cookies_from_env(psid: str = "", psidts: str = "") -> Dict[str, str]:
-        cookies: Dict[str, str] = {}
-        if psid:
-            cookies["__Secure-1PSID"] = psid
-        if psidts:
-            cookies["__Secure-1PSIDTS"] = psidts
-        psidcc = os.environ.get("GEMINI_PSIDCC", "")
-        if psidcc:
-            cookies["__Secure-1PSIDCC"] = psidcc
-        return cookies
+        return _load_extra_cookies_from_env_impl(psid, psidts)
 
     @staticmethod
     def _google_cookie_names() -> set[str]:
-        return {
-            "__Secure-1PSID",
-            "__Secure-1PSIDTS",
-            "__Secure-1PSIDCC",
-            "__Secure-1PAPISID",
-            "__Secure-3PSID",
-            "__Secure-3PSIDTS",
-            "__Secure-3PSIDCC",
-            "__Secure-3PAPISID",
-            "__Secure-BUCKET",
-            "SID",
-            "SIDCC",
-            "HSID",
-            "SSID",
-            "APISID",
-            "SAPISID",
-            "NID",
-            "AEC",
-            _GOOGLE_CHALLENGE_COOKIE,
-            "COMPASS",
-            "GCL_AW_P",
-            "SEARCH_SAMESITE",
-            "_ga",
-            "_ga_BF8Q35BMLM",
-            "_ga_WC57KJ50ZZ",
-            "_gcl_au",
-            "S",
-            "SNID",
-            _GOOGLE_ACCOUNTS_COOKIE,
-            _GEMINI_SESSION_COOKIE,
-            _GEMINI_SECURE_SESSION_COOKIE,
-        }
+        return _google_cookie_names_impl()
 
     @staticmethod
     def _redact_log_text(text: str) -> str:
-        """Redact raw cookie values before logging."""
-        if not text:
-            return text
-        redacted = text
-        for cookie_name in ("__Secure-1PSID", "__Secure-1PSIDTS", "__Secure-1PSIDCC"):
-            marker = f"{cookie_name}="
-            if marker in redacted:
-                parts: list[str] = []
-                for segment in redacted.split(marker):
-                    if not parts:
-                        parts.append(segment)
-                        continue
-                    sep_idx = next(
-                        (i for i, ch in enumerate(segment) if ch in ";& \t\r\n'\""),
-                        len(segment),
-                    )
-                    parts.append("<redacted>" + segment[sep_idx:])
-                redacted = marker.join(parts)
-        return redacted
+        return _redact_log_text_impl(text)
 
     @staticmethod
     def _browser_auth_reason(client: Any) -> str | None:
-        from gemini_webapi.constants import AccountStatus
-
-        status = getattr(client, "account_status", None)
-        if status is None:
-            return "BROWSER_COOKIE_AUTH_UNVERIFIED"
-        if status != AccountStatus.AVAILABLE:
-            return "BROWSER_COOKIE_AUTH_REJECTED"
-        return None
+        return _browser_auth_reason_impl(client)
 
     @staticmethod
-    async def _probe_scheduled_registry_count(client) -> int:
-        try:
-            from gemini_webapi.types import RPCData
-            from .infrastructure.rpc_contracts import get_contract
-            from .infrastructure.rpc_parsers import extract_rpc_bodies, parse_contract_body
-        except ImportError as e:
-            logger.warning("gemini_webapi 不可用，无法探测定时操作 registry error_type=%s", type(e).__name__)
-            return 0
-
-        previous_language = getattr(client, "language", None)
-        try:
-            contract = get_contract("scheduled.registry")
-            client.language = "zh-CN"
-            response = await client._batch_execute(
-                [RPCData(contract.rpc_id, contract.build_payload())],
-                source_path=contract.source_path,
-                close_on_error=False,
-            )
-            bodies = extract_rpc_bodies(response.text, contract.rpc_id)
-            parsed = parse_contract_body(contract, bodies[0] if bodies else [])
-            return len(parsed.value) if isinstance(parsed.value, list) else 0
-        except Exception as e:
-            from .domain.results import classify_exception
-
-            if classify_exception(e).error_code == "RATE_LIMITED":
-                raise
-            logger.debug("Chrome profile 定时操作 registry 探测失败 error_type=%s", type(e).__name__)
-        finally:
-            if previous_language:
-                client.language = previous_language
-        return 0
+    async def _probe_scheduled_registry_count(client: Any) -> int:
+        return await _probe_scheduled_registry_count_impl(client)
 
     @staticmethod
     def get_cookie_from_browser(browser: str = "chrome", profile: str = "") -> Tuple[Optional[str], Optional[str]]:
@@ -226,17 +141,7 @@ class CookieManager(CookieManagerOpsMixin):
         guard: Optional[Callable[[], bool]] = None,
         expected_psid: Optional[str] = None,
     ) -> bool:
-        """
-        更新 Cookie
-
-        Args:
-            psid: 新的 PSID
-            psidts: 新的 PSIDTS
-            source: Cookie 来源
-
-        Returns:
-            是否更新成功
-        """
+        """更新 Cookie"""
         with self._lock:
             if expected_psid is not None and self._cookie_data is not None and self._cookie_data.psid != expected_psid:
                 return False
@@ -265,22 +170,12 @@ class CookieManager(CookieManagerOpsMixin):
             return True
 
     def get_cookie(self) -> Optional[CookieData]:
-        """
-        获取当前 Cookie
-
-        Returns:
-            CookieData 对象或 None
-        """
+        """获取当前 Cookie"""
         with self._lock:
             return self._cookie_data
 
     def get_cookie_status(self) -> Tuple[CookieStatus, Dict[str, Any]]:
-        """
-        获取 Cookie 状态
-
-        Returns:
-            (状态, 详细信息)
-        """
+        """获取 Cookie 状态"""
         with self._lock:
             if not self._cookie_data:
                 return CookieStatus.UNKNOWN, {"has_cookie": False, "message": "未设置 Cookie"}
@@ -306,25 +201,12 @@ class CookieManager(CookieManagerOpsMixin):
             return status, info
 
     def needs_refresh(self) -> bool:
-        """
-        检查是否需要刷新 Cookie
-
-        Returns:
-            是否需要刷新
-        """
+        """检查是否需要刷新 Cookie"""
         status, _ = self.get_cookie_status()
         return status == CookieStatus.EXPIRED
 
     def refresh_cookie(self, browser: Optional[str] = None) -> bool:
-        """
-        刷新 Cookie
-
-        Args:
-            browser: 浏览器类型（如果指定，则尝试从浏览器获取）
-
-        Returns:
-            是否刷新成功
-        """
+        """刷新 Cookie"""
         with self._lock:
             if not self._cookie_data:
                 logger.error("❌ 没有可用的 Cookie 进行刷新")
@@ -368,12 +250,7 @@ class CookieManager(CookieManagerOpsMixin):
                 time.sleep(60)
 
     def start_monitor(self, interval: int = 3600) -> None:
-        """
-        启动 Cookie 监控
-
-        Args:
-            interval: 监控间隔（秒）
-        """
+        """启动 Cookie 监控"""
         with self._lock:
             if self._monitor_running:
                 logger.warning("⚠️ Cookie 监控已在运行")
@@ -395,12 +272,7 @@ class CookieManager(CookieManagerOpsMixin):
             logger.info("🛑 Cookie 监控已停止")
 
     def to_env_vars(self) -> Dict[str, str]:
-        """
-        将 Cookie 转换为环境变量字典
-
-        Returns:
-            环境变量字典
-        """
+        """将 Cookie 转换为环境变量字典"""
         with self._lock:
             if not self._cookie_data:
                 return {}
@@ -419,12 +291,7 @@ _cookie_manager_lock = threading.Lock()
 
 
 def get_cookie_manager() -> CookieManager:
-    """
-    获取全局 Cookie 管理器实例（单例模式）
-
-    Returns:
-        CookieManager 实例
-    """
+    """获取全局 Cookie 管理器实例（单例模式）"""
     global _cookie_manager
 
     with _cookie_manager_lock:
@@ -436,16 +303,7 @@ def get_cookie_manager() -> CookieManager:
 def init_cookie_manager(
     auto_refresh: bool = True, on_cookie_update: Optional[Callable[[CookieData], None]] = None
 ) -> CookieManager:
-    """
-    初始化全局 Cookie 管理器
-
-    Args:
-        auto_refresh: 是否启用自动刷新
-        on_cookie_update: Cookie 更新回调
-
-    Returns:
-        CookieManager 实例
-    """
+    """初始化全局 Cookie 管理器"""
     global _cookie_manager
 
     with _cookie_manager_lock:

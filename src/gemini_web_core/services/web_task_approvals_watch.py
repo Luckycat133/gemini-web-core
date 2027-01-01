@@ -77,8 +77,16 @@ class _ApprovalConnection:
                     await self.close()
                 raise
             logger.info("Web Task approval client reconnected independently")
+        target_client = self.client if self.client is not None else shared
+        from ..client_manager import ClientAuthenticationRequired
+        from ..client_manager_health import _explicitly_unauthenticated
+
+        if target_client is not None and _explicitly_unauthenticated(target_client):
+            if self.private is not None:
+                await self.close()
+            raise ClientAuthenticationRequired(auth_reason="GEMINI_SESSION_REJECTED")
         try:
-            await watcher.scan(self.client if self.client is not None else shared, store)
+            await watcher.scan(target_client, store)
         except WebContextUnavailable:
             self.failures += 1
             raise

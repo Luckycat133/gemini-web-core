@@ -190,6 +190,11 @@ class _RemoteChatCleanupExecutionMixin(_ExecutionHost):
                     client = self._client_provider()
             if client is None:
                 raise RuntimeError("Cleanup client unavailable")
+            from .client_manager import ClientAuthenticationRequired
+            from .client_manager_health import _explicitly_unauthenticated
+
+            if _explicitly_unauthenticated(client):
+                raise ClientAuthenticationRequired(auth_reason="GEMINI_SESSION_REJECTED")
             if not account_matches(self._account_key_provider(), account):
                 raise RuntimeError("Cleanup account changed before execution")
             lost_lease = self._check_cleanup_lease(account, cid, token, source)

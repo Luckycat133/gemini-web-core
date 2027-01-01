@@ -185,3 +185,104 @@ def test_web_task_approval_actions_reexports_native_ax_helpers(monkeypatch: pyte
     monkeypatch.setattr(web_task_approvals, "native_macos_ax_available", lambda: True)
     monkeypatch.setattr(web_task_approvals, "_cua_driver_bin", lambda: None)
     assert web_task_approvals.mac_app_ax_backend_status() == "native"
+
+
+def test_client_init_gprihf_failure_reloads_disk_session_before_chrome_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#137 P1: GPRiHf auth failure during init reloads refreshed disk session before blocked Chrome DB read."""
+    import json
+    import time
+
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery, CookieManager
+
+    cache_file = tmp_path / ".cli_browser_session.json"
+    cache_file.write_text(
+        json.dumps(
+            {
+                "verified_at": time.time(),
+                "profile": "",
+                "source": "browser_chrome:Default",
+                "cookies": {"__Secure-1PSID": "psid-1", "__Secure-1PSIDTS": "ts-fresh"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("GEMINI_PSID", "psid-1")
+    monkeypatch.setenv("GEMINI_PSIDTS", "ts-stale")
+    monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: cache_file)
+    monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
+    monkeypatch.setattr(client_manager, "prepare_browser_cookie_cache", lambda **_kw: None)
+
+    chrome_calls = 0
+    cookie_mgr = CookieManager(auto_refresh=False)
+    cookie_mgr.update_cookie("psid-1", "ts-stale", source="browser_chrome:Default", notify=False)
+
+    def blocked_chrome_discover(**_kw):
+        nonlocal chrome_calls
+        chrome_calls += 1
+        return BrowserCookieDiscovery(reason="BROWSER_COOKIE_ACCESS_DENIED")
+
+    monkeypatch.setattr(cookie_mgr, "discover_browser_cookies", blocked_chrome_discover)
+    monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: cookie_mgr)
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self._running = False
+            self._cookies: dict[str, str] = {}
+            self.cookies: dict[str, str] = {"__Secure-1PSID": "psid-1", "__Secure-1PSIDTS": "ts-stale"}
+            self.account_status = None
+
+        async def init(self, **_kw) -> None:
+            if self.cookies.get("__Secure-1PSIDTS") != "ts-fresh":
+                raise RuntimeError("RPC request GPRiHf failed: Permission denied or unauthenticated")
+            self._running = True
+            self.account_status = None
+
+        async def close(self) -> None:
+            self._running = False
+
+    mgr = client_manager.ClientManager()
+    mgr._client = FakeClient()
+
+    healed = asyncio.run(mgr.initialize())
+    assert healed.cookies["__Secure-1PSIDTS"] == "ts-fresh"
+    assert chrome_calls == 0
+    assert mgr.auth_status_snapshot() == {"auth_status": "ready", "auth_reason": None}
+
+
+def test_unauthenticated_client_blocked_from_direct_cleanup_and_approval_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#137 P1: UNAUTHENTICATED client is never treated as ready for cleanup or approval dispatch."""
+    from gemini_webapi.constants import AccountStatus
+
+    from gemini_web_core.client_manager import ClientAuthenticationRequired
+    from gemini_web_core.services.web_task_approvals_watch import _ApprovalConnection
+
+    unauth_client = SimpleNamespace(_running=True, account_status=AccountStatus.UNAUTHENTICATED)
+
+    # 1. Direct remote chat cleanup must not dispatch delete_chat_result RPC
+    mgr = RemoteChatCleanupManager(
+        store_path=tmp_path / "cleanup.sqlite3",
+        account_key_provider=lambda: "acct_1",
+        cleanup_guard=lambda _cid: False,
+    )
+    delete_rpc = AsyncMock()
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", delete_rpc)
+    obs = asyncio.run(mgr.delete_chat_result("c_1111111111111111", client=unauth_client))
+    assert obs.state.value == "failed"
+    delete_rpc.assert_not_awaited()
+
+    # 2. Web task approval connection must not dispatch watcher.scan on UNAUTHENTICATED client
+    watcher = SimpleNamespace(
+        scan=AsyncMock(),
+        has_inflight_mac_approvals=lambda: False,
+    )
+    monkeypatch.setattr(web_task_approvals, "current_account_key", lambda: "acct_1")
+    conn = _ApprovalConnection()
+    with pytest.raises(ClientAuthenticationRequired):
+        asyncio.run(conn.scan(watcher, unauth_client, OperationStore(tmp_path / "ops.sqlite3")))
+    watcher.scan.assert_not_awaited()
