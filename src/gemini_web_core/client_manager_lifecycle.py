@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import sys
 import time
@@ -62,6 +63,19 @@ def _cm_attr(name: str, default: Any) -> Any:
     if cm is not None and hasattr(cm, name):
         return getattr(cm, name)
     return default
+
+
+def _client_init_timeout_seconds() -> float:
+    raw = os.environ.get("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return 45.0
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return 45.0
+    if not math.isfinite(parsed):
+        return 45.0
+    return max(5.0, parsed)
 
 
 class ClientManagerLifecycleMixin:
@@ -422,8 +436,7 @@ class ClientManagerLifecycleMixin:
                             browser_auth_reason="BROWSER_COOKIE_ACCESS_DENIED",
                         )
                 auth_reason = "GEMINI_SESSION_REJECTED"
-            init_timeout = float(os.environ.get("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "45") or "45")
-            init_timeout = max(5.0, init_timeout)
+            init_timeout = _client_init_timeout_seconds()
             if auth_reason is None:
                 try:
                     logger.info("正在调用 client.init()...")
@@ -625,8 +638,10 @@ class ClientManagerLifecycleMixin:
             client._cookies.clear()
             client.cookies = gemini_cookie_jar(cookies)
             target = client
-        prepare_browser_cookie_cache(force=True, preserve_verified_session_cache=True)
-        init_timeout = max(5.0, float(os.environ.get("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "45") or "45"))
+        _cm_attr("prepare_browser_cookie_cache", prepare_browser_cookie_cache)(
+            force=True, preserve_verified_session_cache=True
+        )
+        init_timeout = _client_init_timeout_seconds()
         try:
             await _cm_attr("await_before_deadline", await_before_deadline)(target.init(**options), timeout=init_timeout)
         except (asyncio.TimeoutError, TimeoutError):
@@ -704,7 +719,7 @@ class ClientManagerLifecycleMixin:
         proxy = _cm_attr("get_configured_proxy", get_configured_proxy)()
         instance = ThinkingLevelGeminiClient(psid, psidts, proxy=proxy)
         if extra_cookies:
-            prepare_browser_cookie_cache()
+            _cm_attr("prepare_browser_cookie_cache", prepare_browser_cookie_cache)()
             instance.cookies = gemini_cookie_jar(extra_cookies)
             logger.info(f"已加载 {len(extra_cookies)} 个完整认证 Cookie")
         return instance

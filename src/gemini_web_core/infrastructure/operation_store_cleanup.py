@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import sqlite3
@@ -23,6 +24,8 @@ def unverified_media_protection_seconds() -> float:
     try:
         value = float(raw)
     except ValueError:
+        return UNVERIFIED_MEDIA_PROTECTION_SECONDS
+    if not math.isfinite(value):
         return UNVERIFIED_MEDIA_PROTECTION_SECONDS
     return value if value > 0 else 0.0
 
@@ -71,13 +74,16 @@ def is_cleanup_protected(
     store_path: Path,
     chat_id: str,
     account_key: str | None = None,
+    *,
+    now: float | None = None,
 ) -> bool:
     """Protect unresolved Web media and explicitly protected operations from automatic deletion."""
     from .task_schedule_store import TaskScheduleGuardStore
 
     if TaskScheduleGuardStore(store_path).protects(chat_id):
         return True
-    stale_before = time.time() - unverified_media_protection_seconds()
+    current_now = time.time() if now is None else now
+    stale_before = current_now - unverified_media_protection_seconds()
     if account_key:
         return (
             db.execute(

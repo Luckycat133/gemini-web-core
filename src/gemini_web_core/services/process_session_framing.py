@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from collections.abc import Mapping
 from typing import Any
@@ -69,6 +70,8 @@ def _noop_stall_timeout_seconds() -> float:
     try:
         value = float(raw)
     except ValueError:
+        return 0.0
+    if not math.isfinite(value):
         return 0.0
     return value if value > 0 else 0.0
 

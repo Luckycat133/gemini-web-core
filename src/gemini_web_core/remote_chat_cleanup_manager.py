@@ -75,6 +75,7 @@ class RemoteChatCleanupManager(_RemoteChatCleanupExecutionMixin, _RemoteChatClea
         self._scheduled_timers: dict[tuple[str | None, str], tuple[int, asyncio.Task[Any]]] = {}
         self._timer_generation = 0
         self._recent_rate_limit_keys: dict[tuple[str, str], float] = {}
+        self._recent_auth_error_keys: dict[tuple[str, str], float] = {}
         self._lock = threading.Lock()
         self._default_retention = default_retention_seconds
         self._client_provider = client_provider
@@ -509,15 +510,3 @@ class RemoteChatCleanupManager(_RemoteChatCleanupExecutionMixin, _RemoteChatClea
                 self._completed_cleanup.pop(cid, None)
                 self._cleanup_observations.pop(cid, None)
         return await self.delete_chat_result(cid, client=client, _expected_account=account)
-
-    def list_cleanup_observations(self) -> dict[str, CleanupObservation]:
-        """Return a snapshot of pending, completed, retained, and failed states."""
-        account = self._account()
-        if not account:
-            return {}
-        result: dict[str, CleanupObservation] = {}
-        for row in self._store.all_records(account):
-            observation = self.get_cleanup_observation(row["chat_id"])
-            if observation is not None:
-                result[row["chat_id"]] = observation
-        return result

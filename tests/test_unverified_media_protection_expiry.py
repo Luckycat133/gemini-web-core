@@ -37,12 +37,26 @@ def _unverified_media_row(
 def test_default_window_is_positive_and_rejects_malformed_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GEMINI_UNVERIFIED_MEDIA_PROTECTION_SECONDS", raising=False)
     assert unverified_media_protection_seconds() == UNVERIFIED_MEDIA_PROTECTION_SECONDS
-    monkeypatch.setenv("GEMINI_UNVERIFIED_MEDIA_PROTECTION_SECONDS", "garbage")
-    assert unverified_media_protection_seconds() == UNVERIFIED_MEDIA_PROTECTION_SECONDS
+    for bad in ("garbage", "nan", "NaN", "inf", "+inf", "-inf", "Infinity", "-Infinity"):
+        monkeypatch.setenv("GEMINI_UNVERIFIED_MEDIA_PROTECTION_SECONDS", bad)
+        assert unverified_media_protection_seconds() == UNVERIFIED_MEDIA_PROTECTION_SECONDS, bad
     monkeypatch.setenv("GEMINI_UNVERIFIED_MEDIA_PROTECTION_SECONDS", "-1")
     assert unverified_media_protection_seconds() == 0.0
     monkeypatch.setenv("GEMINI_UNVERIFIED_MEDIA_PROTECTION_SECONDS", "42.5")
     assert unverified_media_protection_seconds() == 42.5
+
+
+def test_is_cleanup_protected_uses_store_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("gemini_web_core.infrastructure.task_schedule_store.current_account_key", lambda: None)
+    now = [1000.0]
+    db_path = tmp_path / "ops.sqlite3"
+    store = OperationStore(db_path, clock=lambda: now[0])
+    store.create("op_clock", "gemini_generate_image")
+    _unverified_media_row(db_path, "op_clock", "c_clock", updated_at=now[0])
+
+    assert store.is_cleanup_protected("c_clock") is True
+    now[0] += UNVERIFIED_MEDIA_PROTECTION_SECONDS + 5
+    assert store.is_cleanup_protected("c_clock") is False
 
 
 def test_recent_unverified_media_stays_protected(tmp_path: Path) -> None:

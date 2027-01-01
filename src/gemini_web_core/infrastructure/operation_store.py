@@ -251,7 +251,7 @@ class OperationStore:
                 response_id,
                 candidate_id,
                 owner=owner,
-                current_account=current_account_key(),
+                current_account_fn=lambda: current_account_key(),
                 title_digest=title_digest,
                 allow_owned=allow_owned,
             )
@@ -264,7 +264,7 @@ class OperationStore:
             return
         with self._connect() as db:
             _release_unmatched_web_task_approval_impl(
-                db, chat_id, response_id, candidate_id, owner=owner, current_account=current_account_key()
+                db, chat_id, response_id, candidate_id, owner=owner, current_account_fn=lambda: current_account_key()
             )
 
     def release_unmatched_web_task_delete(
@@ -281,7 +281,7 @@ class OperationStore:
                 candidate_id,
                 title_digest=title_digest,
                 owner=owner,
-                current_account=current_account_key(),
+                current_account_fn=lambda: current_account_key(),
             )
 
     def finish_web_task_approval(
@@ -298,7 +298,7 @@ class OperationStore:
                 candidate_id,
                 continuation_verified=continuation_verified,
                 owner=owner,
-                current_account=current_account_key(),
+                current_account_fn=lambda: current_account_key(),
             )
 
     def begin_task_input(
@@ -351,7 +351,7 @@ class OperationStore:
 
     def is_cleanup_protected(self, chat_id: str, account_key: str | None = None) -> bool:
         with self._connect(read_only=True) as db:
-            return _is_cleanup_protected_impl(db, self.path, chat_id, account_key)
+            return _is_cleanup_protected_impl(db, self.path, chat_id, account_key, now=self.clock())
 
     def has_owned_task_chat(self, account_key: str, chat_id: str) -> bool:
         with self._connect(read_only=True) as db:

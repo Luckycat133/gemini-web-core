@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import sqlite3
 
 from .account_identity import account_matches
 from .operation_schema import _account_parameters
+
+
+def _resolve_current_account(
+    current_account: str | None,
+    current_account_fn: Callable[[], str | None] | None,
+) -> str | None:
+    return current_account_fn() if current_account_fn is not None else current_account
 
 
 def has_web_task_delete_claim(db: sqlite3.Connection, account: str, chat_id: str, title_digest: str) -> bool:
@@ -26,11 +34,12 @@ def claim_web_task_approval(
     candidate_id: str,
     *,
     owner: str,
-    current_account: str | None,
+    current_account: str | None = None,
+    current_account_fn: Callable[[], str | None] | None = None,
     title_digest: str | None = None,
     allow_owned: bool = False,
 ) -> bool:
-    if not account_matches(owner, current_account):
+    if not account_matches(owner, _resolve_current_account(current_account, current_account_fn)):
         return False
     scope = _account_parameters(owner)
     owned = db.execute(
@@ -69,7 +78,7 @@ def claim_web_task_approval(
         return False
     if title_digest is not None:
         db.execute("INSERT INTO web_task_delete_claims VALUES (?,?,?)", (owner, chat_id, title_digest))
-    if not account_matches(owner, current_account):
+    if not account_matches(owner, _resolve_current_account(current_account, current_account_fn)):
         raise PermissionError("Approval claim account changed")
     return True
 
@@ -81,9 +90,10 @@ def release_unmatched_web_task_approval(
     candidate_id: str,
     *,
     owner: str,
-    current_account: str | None,
+    current_account: str | None = None,
+    current_account_fn: Callable[[], str | None] | None = None,
 ) -> None:
-    if not account_matches(owner, current_account):
+    if not account_matches(owner, _resolve_current_account(current_account, current_account_fn)):
         return
     claims = db.execute(
         """SELECT account_key,state FROM web_task_approval_claims
@@ -97,7 +107,7 @@ def release_unmatched_web_task_approval(
                   AND candidate_id=? AND state='claimed'""",
         (claims[0]["account_key"], chat_id, response_id, candidate_id),
     )
-    if not account_matches(owner, current_account):
+    if not account_matches(owner, _resolve_current_account(current_account, current_account_fn)):
         raise PermissionError("Approval release account changed")
 
 
@@ -109,9 +119,10 @@ def release_unmatched_web_task_delete(
     *,
     title_digest: str,
     owner: str,
-    current_account: str | None,
+    current_account: str | None = None,
+    current_account_fn: Callable[[], str | None] | None = None,
 ) -> None:
-    if not account_matches(owner, current_account):
+    if not account_matches(owner, _resolve_current_account(current_account, current_account_fn)):
         return
     scope = _account_parameters(owner)
     claims = db.execute(
@@ -141,7 +152,7 @@ def release_unmatched_web_task_delete(
             "DELETE FROM web_task_delete_claims WHERE account_key=? AND chat_id=? AND title_digest=?",
             (stored_owner, chat_id, title_digest),
         )
-    if not account_matches(owner, current_account):
+    if not account_matches(owner, _resolve_current_account(current_account, current_account_fn)):
         raise PermissionError("Approval release account changed")
 
 
@@ -153,9 +164,10 @@ def finish_web_task_approval(
     *,
     continuation_verified: bool,
     owner: str,
-    current_account: str | None,
+    current_account: str | None = None,
+    current_account_fn: Callable[[], str | None] | None = None,
 ) -> None:
-    if not account_matches(owner, current_account):
+    if not account_matches(owner, _resolve_current_account(current_account, current_account_fn)):
         return
     state = "continuation_observed" if continuation_verified else "dispatch_unverified"
     claims = db.execute(
@@ -170,7 +182,7 @@ def finish_web_task_approval(
                   AND response_id=? AND candidate_id=? AND state='claimed'""",
         (state, claims[0]["account_key"], chat_id, response_id, candidate_id),
     )
-    if not account_matches(owner, current_account):
+    if not account_matches(owner, _resolve_current_account(current_account, current_account_fn)):
         raise PermissionError("Approval finish account changed")
 
 

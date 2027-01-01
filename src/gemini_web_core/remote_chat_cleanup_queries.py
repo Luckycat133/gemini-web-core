@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         _lock: threading.Lock
         _cleanup_observations: dict[str, CleanupObservation]
         _recent_rate_limit_keys: dict[tuple[str, str], float]
+        _recent_auth_error_keys: dict[tuple[str, str], float]
         _store: CleanupStore
         _client_provider: Callable[[], Any] | None
         _account_key_provider: Callable[[], str | None]
@@ -39,6 +40,9 @@ if TYPE_CHECKING:
         @staticmethod
         def _is_rate_limit_error(error: BaseException) -> bool: ...
         def _observation_is_rate_limited(self, account: str, cid: str) -> bool: ...
+        @staticmethod
+        def _is_auth_error(error: BaseException) -> bool: ...
+        def _observation_is_auth_error(self, account: str, cid: str) -> bool: ...
 else:
     _QueryHost = object
 
@@ -113,9 +117,23 @@ class _RemoteChatCleanupQueryMixin(_QueryHost):
                             type(error).__name__,
                         )
                         return ()
+                    if self._is_auth_error(error):
+                        logger.warning(
+                            "Deferring due remote chat cleanup while session is unauthenticated due=%d error_type=%s",
+                            len(due_cids),
+                            type(error).__name__,
+                        )
+                        return ()
                     raise
             elif self._client_provider is not None:
                 client = self._client_provider()
+
+        if client is not None and self._client_is_unauthenticated(client):
+            logger.warning(
+                "Deferring due remote chat cleanup because client session is UNAUTHENTICATED due=%d",
+                len(due_cids),
+            )
+            return ()
 
         started = time.monotonic()
         results: list[CleanupObservation] = []
@@ -131,9 +149,17 @@ class _RemoteChatCleanupQueryMixin(_QueryHost):
                     break
             if not account_matches(self._account_key_provider(), account):
                 break
+            if client is not None and self._client_is_unauthenticated(client):
+                logger.warning(
+                    "Stopping due remote chat cleanup batch after client became UNAUTHENTICATED remaining=%d",
+                    len(due_cids) - idx,
+                )
+                break
             observation = await self.delete_chat_result(cid, client=client, _expected_account=account)
             results.append(observation)
-            if observation.state is CleanupState.FAILED and self._observation_is_rate_limited(account, cid):
+            if observation.state is CleanupState.FAILED and (
+                self._observation_is_rate_limited(account, cid) or self._observation_is_auth_error(account, cid)
+            ):
                 break
         if any(result.state is CleanupState.COMPLETED for result in results):
             await asyncio.to_thread(self._store.prune_completed)
@@ -154,6 +180,30 @@ class _RemoteChatCleanupQueryMixin(_QueryHost):
         with self._lock:
             if (account, cid) in self._recent_rate_limit_keys:
                 self._recent_rate_limit_keys.pop((account, cid), None)
+                return True
+        return False
+
+    @staticmethod
+    def _is_auth_error(error: BaseException) -> bool:
+        from .client_manager import ClientAuthenticationRequired
+        from .domain.results import classify_exception
+
+        if isinstance(error, ClientAuthenticationRequired):
+            return True
+        if type(error).__name__ == "AuthError":
+            return True
+        return classify_exception(error).error_code in {"AUTH_REQUIRED", "AUTH_EXPIRED"}
+
+    @staticmethod
+    def _client_is_unauthenticated(client: Any) -> bool:
+        from .client_manager_health import _explicitly_unauthenticated
+
+        return _explicitly_unauthenticated(client)
+
+    def _observation_is_auth_error(self, account: str, cid: str) -> bool:
+        with self._lock:
+            if (account, cid) in self._recent_auth_error_keys:
+                self._recent_auth_error_keys.pop((account, cid), None)
                 return True
         return False
 

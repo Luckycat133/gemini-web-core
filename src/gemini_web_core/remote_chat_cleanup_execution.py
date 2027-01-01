@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         _cleanup_observations: dict[str, CleanupObservation]
         _completed_cleanup: dict[str, CleanupObservation]
         _recent_rate_limit_keys: dict[tuple[str, str], float]
+        _recent_auth_error_keys: dict[tuple[str, str], float]
         _store: CleanupStore
         _client_provider: Callable[[], Any] | None
         _account_key_provider: Callable[[], str | None]
@@ -46,6 +47,8 @@ if TYPE_CHECKING:
         ) -> CleanupObservation | None: ...
         @staticmethod
         def _is_rate_limit_error(error: BaseException) -> bool: ...
+        @staticmethod
+        def _is_auth_error(error: BaseException) -> bool: ...
 else:
     _ExecutionHost = object
 
@@ -176,6 +179,7 @@ class _RemoteChatCleanupExecutionMixin(_ExecutionHost):
         renew_task = asyncio.create_task(renew())
         with self._lock:
             self._recent_rate_limit_keys.pop((account, cid), None)
+            self._recent_auth_error_keys.pop((account, cid), None)
         try:
             if client is None:
                 if client_initializer is not None:
@@ -283,6 +287,11 @@ class _RemoteChatCleanupExecutionMixin(_ExecutionHost):
                     if len(self._recent_rate_limit_keys) >= 128:
                         self._recent_rate_limit_keys.clear()
                     self._recent_rate_limit_keys[(account, cid)] = time.monotonic()
+            elif self._is_auth_error(error):
+                with self._lock:
+                    if len(self._recent_auth_error_keys) >= 128:
+                        self._recent_auth_error_keys.clear()
+                    self._recent_auth_error_keys[(account, cid)] = time.monotonic()
             failure = self._record_failure(
                 cid,
                 attempts=attempts,
