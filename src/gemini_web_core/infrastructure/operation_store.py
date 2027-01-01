@@ -21,6 +21,7 @@ from .operation_store_approvals import (
     claim_web_task_approval as _claim_web_task_approval_impl,
     finish_web_task_approval as _finish_web_task_approval_impl,
     has_web_task_delete_claim as _has_web_task_delete_claim_impl,
+    latest_task_input_previous_turn as _latest_task_input_previous_turn_impl,
     release_unmatched_web_task_approval as _release_unmatched_web_task_approval_impl,
     release_unmatched_web_task_delete as _release_unmatched_web_task_delete_impl,
 )
@@ -220,6 +221,10 @@ class OperationStore:
     def has_task_input(self, operation_id: str) -> bool:
         with self._connect(read_only=True) as db:
             return _has_task_input_impl(db, operation_id, current_account=current_account_key())
+
+    def latest_task_input_previous_turn(self, operation_id: str) -> tuple[str, str] | None:
+        with self._connect(read_only=True) as db:
+            return _latest_task_input_previous_turn_impl(db, operation_id, current_account=current_account_key())
 
     def has_web_task_delete_claim(self, account: str, chat_id: str, title_digest: str) -> bool:
         with self._connect(read_only=True) as db:

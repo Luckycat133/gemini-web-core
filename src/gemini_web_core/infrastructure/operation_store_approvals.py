@@ -225,3 +225,25 @@ def begin_task_input(
         ),
     )
     return True
+
+
+def latest_task_input_previous_turn(
+    db: sqlite3.Connection, operation_id: str, *, current_account: str | None
+) -> tuple[str, str] | None:
+    if not current_account:
+        return None
+    row = db.execute(
+        """SELECT previous_response_id, previous_candidate_id FROM task_inputs
+           WHERE operation_id=? AND account_key IN (?,?)
+           ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+        (operation_id, *_account_parameters(current_account)),
+    ).fetchone()
+    if row is None:
+        return None
+    previous_response_id = row["previous_response_id"]
+    previous_candidate_id = row["previous_candidate_id"]
+    if not isinstance(previous_response_id, str) or not previous_response_id:
+        return None
+    if not isinstance(previous_candidate_id, str) or not previous_candidate_id:
+        return None
+    return (previous_response_id, previous_candidate_id)
