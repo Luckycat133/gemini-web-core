@@ -10,15 +10,17 @@ from .deadlines import await_before_deadline
 import contextlib
 import os
 import sys
-from . import web_task_approvals as _mod
 
 
 def _approvals_mod() -> Any:
-    return sys.modules.get("gemini_web_core.services.web_task_approvals", _mod)
+    mod = sys.modules.get("gemini_web_core.services.web_task_approvals")
+    if mod is None:
+        from . import web_task_approvals as mod
+    return mod
 
 
 def _attr(name: str, default: Any = None) -> Any:
-    return getattr(_approvals_mod(), name, getattr(_mod, name, default))
+    return getattr(_approvals_mod(), name, default)
 
 
 logger = logging.getLogger(__name__)

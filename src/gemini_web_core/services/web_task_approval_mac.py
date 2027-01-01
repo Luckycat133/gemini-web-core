@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import time
 from typing import Any
 
 from ..infrastructure.operation_store import OperationStore
-from . import web_task_approval_actions as _actions
 from .web_context_transport import fetch_task_progress_turn
 from .web_task_approval_cards import PendingWebTaskCard, pending_web_task_card
 from .web_task_approval_mac_fallback import (  # noqa: F401
@@ -20,9 +20,17 @@ from .web_task_approval_mac_fallback import (  # noqa: F401
 logger = logging.getLogger(__name__)
 
 
+def _actions_mod() -> Any:
+    mod = sys.modules.get("gemini_web_core.services.web_task_approval_actions")
+    if mod is None:
+        from . import web_task_approval_actions as mod
+    return mod
+
+
 async def _approve_mac_gemini_app_card_locked(
     client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
 ) -> bool:
+    _actions = _actions_mod()
     parent = _actions._parent()
     listed = await getattr(parent, "_run_cua_tool", _actions._run_cua_tool)(
         "list_windows", {"app": "Gemini", "session": _actions._CUA_SESSION}
@@ -102,8 +110,8 @@ async def _approve_mac_gemini_app_card_locked(
                     and not sidebar_dict.get("truncated")
                 ):
                     orig_title = orig_title or getattr(
-                        _actions._parent(),
-                        "_actions._extract_window_conversation_title",
+                        parent,
+                        "_extract_window_conversation_title",
                         _actions._extract_window_conversation_title,
                     )(sb_tree)
                     rows = getattr(parent, "_parse_sidebar_conversations", _actions._parse_sidebar_conversations)(

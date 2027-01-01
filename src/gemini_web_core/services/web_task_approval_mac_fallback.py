@@ -5,13 +5,21 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 import logging
-
-from . import web_task_approval_actions as _actions
+import sys
+from typing import Any
 
 logger = logging.getLogger("gemini_web_core.services.web_task_approval_mac")
 
 
+def _actions_mod() -> Any:
+    mod = sys.modules.get("gemini_web_core.services.web_task_approval_actions")
+    if mod is None:
+        from . import web_task_approval_actions as mod
+    return mod
+
+
 async def _restore_mac_tab(pid: int, wid: int, switched_from: str) -> None:
+    _actions = _actions_mod()
     parent = _actions._parent()
     restore = await getattr(parent, "_run_cua_tool", _actions._run_cua_tool)(
         "get_window_state",
@@ -53,6 +61,7 @@ async def _restore_mac_tab(pid: int, wid: int, switched_from: str) -> None:
 
 
 async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
+    _actions = _actions_mod()
     parent = _actions._parent()
     if not parent.mac_app_approvals_enabled():
         return 0
@@ -74,6 +83,7 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
     target_chat_id: str | None = None,
     before_click: Callable[[], Awaitable[bool]] | None = None,
 ) -> int:
+    _actions = _actions_mod()
     parent = _actions._parent()
     listed = await getattr(parent, "_run_cua_tool", _actions._run_cua_tool)(
         "list_windows", {"app": "Gemini", "session": _actions._CUA_SESSION}, timeout=8.0
