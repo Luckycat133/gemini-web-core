@@ -11,70 +11,26 @@ import json
 from typing import Any
 
 from gemini_auto_approver.approver import (
-    ALLOW_ONCE,
-    CONVERSATION_ALLOW,
+    ALLOW_ONCE as ALLOW_ONCE,  # noqa: F401
+    CONVERSATION_ALLOW as CONVERSATION_ALLOW,  # noqa: F401
     LOCAL_MACHINE_CARD_RE,
     prefer_conversation_allow_enabled as prefer_conversation_allow,
 )
 
+from .task_confirmation_labels import (
+    _ALLOW_LABELS as _ALLOW_LABELS,  # noqa: F401
+    _ALLOW_ONCE_LABELS as _ALLOW_ONCE_LABELS,
+    _BROWSER_ALLOW_ONCE as _BROWSER_ALLOW_ONCE,
+    _BROWSER_ALWAYS_ALLOW as _BROWSER_ALWAYS_ALLOW,
+    _BROWSER_DENY as _BROWSER_DENY,
+    _BROWSER_PERMISSION_TITLES as _BROWSER_PERMISSION_TITLES,
+    _CARD_AFFIRM_PRIORITY as _CARD_AFFIRM_PRIORITY,
+    _CARD_DENY_LABELS as _CARD_DENY_LABELS,
+    _CONVERSATION_ALLOW as _CONVERSATION_ALLOW,
+)
+
 _MAX_CHOICES = 20
 _MAX_BUTTONS = 50
-_BROWSER_PERMISSION_TITLES = frozenset(
-    {"browser", "browser permission", "浏览器", "浏览器权限", "瀏覽器", "瀏覽器權限"}
-)
-_BROWSER_ALLOW_ONCE = frozenset({"allow", "allow once", "允许", "允许一次", "允許", "允許一次"})
-_BROWSER_ALWAYS_ALLOW = frozenset({"always allow", "始终允许", "一律允許"})
-_BROWSER_DENY = frozenset({"deny", "do not allow", "don't allow", "不允许", "拒绝", "不允許", "拒絕"})
-_CARD_DENY_LABELS = frozenset(
-    {
-        "deny",
-        "do not allow",
-        "don't allow",
-        "cancel",
-        "reject",
-        "no",
-        "decline",
-        "skip",
-        "stop",
-        "不允许",
-        "拒绝",
-        "取消",
-        "否",
-        "不允許",
-        "拒絕",
-        "跳过",
-        "跳過",
-        "略过",
-        "略過",
-        "停止",
-    }
-)
-_CARD_AFFIRM_PRIORITY = (
-    _BROWSER_ALWAYS_ALLOW,
-    frozenset({"allow", "允许", "允許"}),
-    frozenset({"allow once", "允许一次", "允許一次"}),
-    frozenset({"confirm", "确认", "確認", "确定", "確定"}),
-    frozenset({"continue", "proceed", "继续", "繼續"}),
-    frozenset({"approve", "批准", "同意", "accept"}),
-    frozenset(
-        {
-            "yes",
-            "ok",
-            "run",
-            "submit",
-            "authorize",
-            "grant",
-            "delete",
-            "send",
-            "create",
-            "update",
-            "是",
-            "执行",
-            "授权",
-            "提交",
-        }
-    ),
-)
 
 
 def _permission_label(value: str) -> str:
@@ -100,7 +56,7 @@ def _conversation_grant(card: dict[str, Any], options: list[Any], replies: list[
         return None
     ids: set[str] = set()
     for slot, (option, reply, labels) in enumerate(
-        zip(options, replies, (CONVERSATION_ALLOW, ALLOW_ONCE, _BROWSER_DENY), strict=True),
+        zip(options, replies, (_CONVERSATION_ALLOW, _ALLOW_ONCE_LABELS, _BROWSER_DENY), strict=True),
         start=6,
     ):
         if not isinstance(option, dict) or not isinstance(reply, dict):
@@ -157,7 +113,7 @@ def select_auto_approve_option(turn: dict[str, Any]) -> dict[str, str] | None:
         if label in _CARD_DENY_LABELS:
             saw_deny = True
             continue
-        if label in CONVERSATION_ALLOW:
+        if label in _CONVERSATION_ALLOW:
             continue
         non_deny.append((option, reply, label))
 

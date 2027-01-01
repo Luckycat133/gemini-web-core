@@ -15,6 +15,9 @@ from ..domain.task_progress import TaskPendingApproval
 from ..domain.web_tasks import TASK_STATUS_INPUT_REQUIRED
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.task_confirmation import (
+    _BROWSER_ALLOW_ONCE,
+    _BROWSER_DENY,
+    _permission_label,
     is_local_machine_card as _is_local_machine_card,
     native_clarification_card,
     native_confirmation_card,
@@ -26,6 +29,13 @@ from ..infrastructure.task_setup import parse_app_setup_card
 from .model_policy import model_policy_family
 
 _TASK_CHAT_ID = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
+_GOOGLE_TASKS_DELETE_INTENT_RE = re.compile(
+    r"删除任务|刪除工作|刪除任務|\bdelete(?:\s+a)?\s+tasks?\b"
+    r"|タスク[をの]削除|작업\s*삭제|\belimin(?:ar|e)(?:\s+una)?\s+tareas?\b"
+    r"|\bsupprimer(?:\s+(?:des|une|la|les))?\s+tâches?\b"
+    r"|\baufgaben?\s+löschen\b|\bexcluir(?:\s+uma)?\s+tarefas?\b|\bудалить\s+задач[уи]\b",
+    flags=re.IGNORECASE,
+)
 _DELETE_RULES_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
 _MAC_DESKTOP_CLIENT_ORIGIN = 41
 _MAC_ATTACHED_CHATS_LOCK = threading.Lock()
@@ -88,15 +98,26 @@ def _delete_rules() -> frozenset[tuple[str, str]]:
 
 def _delete_title(native: list[Any], candidate: list[Any], confirmation: dict[str, Any]) -> str | None:
     """Require the observed single-item Google Tasks card and its matching reply text."""
-    if len(native) <= 11 or native[2] != "要允许 Gemini **删除任务**吗？":
+    if (
+        len(native) <= 11
+        or native[1] != "Google Tasks"
+        or not isinstance(native[2], str)
+        or _GOOGLE_TASKS_DELETE_INTENT_RE.search(native[2]) is None
+    ):
         return None
     card = confirmation["input_card"]
     options = confirmation["input_options"]
     if (
         card.get("unsupported")
         or card.get("requires_option_id") is not False
-        or [(option["label"], option["prompt"]) for option in options] != [("允许", "允许"), ("不允许", "不允许")]
+        or len(options) != 2
         or [reply["action_path"] for reply in card["replies"]] != [[6, 0], [8, 0]]
+        or any(
+            not isinstance(option.get("label"), str) or option.get("prompt") != option.get("label")
+            for option in options
+        )
+        or _permission_label(options[0]["label"]) not in _BROWSER_ALLOW_ONCE
+        or _permission_label(options[1]["label"]) not in _BROWSER_DENY
     ):
         return None
     details = native[11]
@@ -114,11 +135,11 @@ def _delete_title(native: list[Any], candidate: list[Any], confirmation: dict[st
     ):
         return None
     title = item[2][2:-2]
-    text = candidate[1]
-    if not title or not isinstance(text, list) or not text or not isinstance(text[0], str):
+    text = candidate[1] if len(candidate) > 1 else None
+    if not title or not title.strip() or not isinstance(text, list) or not text or not isinstance(text[0], str):
         return None
     first_line, _, _ = text[0].strip().partition("\n")
-    return title if first_line.strip() == f"确定要删除“{title}”吗？" else None
+    return title if title in first_line else None
 
 
 def _card_option(confirmation: dict[str, Any]) -> dict[str, str] | None:
@@ -221,7 +242,7 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
         len(native) > 2
         and native[1] == "Google Tasks"
         and isinstance(native[2], str)
-        and re.search(r"删除任务|刪除工作|\bdelete tasks?\b", native[2], flags=re.IGNORECASE)
+        and _GOOGLE_TASKS_DELETE_INTENT_RE.search(native[2])
     ):
         delete_title = _delete_title(native, candidate, confirmation)
         configured = delete_title is not None and (chat_id, delete_title) in _delete_rules()
