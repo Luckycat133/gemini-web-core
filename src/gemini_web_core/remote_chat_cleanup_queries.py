@@ -192,7 +192,10 @@ class _RemoteChatCleanupQueryMixin(_QueryHost):
             return True
         if type(error).__name__ == "AuthError":
             return True
-        return classify_exception(error).error_code in {"AUTH_REQUIRED", "AUTH_EXPIRED"}
+        if classify_exception(error).error_code in {"AUTH_REQUIRED", "AUTH_EXPIRED"}:
+            return True
+        msg = str(error).lower()
+        return "unauthenticated" in msg or "permission denied or unauthenticated" in msg
 
     @staticmethod
     def _client_is_unauthenticated(client: Any) -> bool:

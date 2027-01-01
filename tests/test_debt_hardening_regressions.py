@@ -152,6 +152,31 @@ def test_cleanup_due_chats_stops_batch_on_auth_error(tmp_path: Path, monkeypatch
     assert calls == ["c_1111111111111111"]
 
 
+def test_cleanup_due_chats_stops_batch_on_raw_unauthenticated_runtime_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mgr = RemoteChatCleanupManager(
+        store_path=tmp_path / "cleanup.sqlite3",
+        account_key_provider=lambda: "acct_1",
+        cleanup_guard=lambda _cid: False,
+    )
+    mgr.schedule_cleanup("c_1111111111111111", delete_after_seconds=0, source="test")
+    mgr.schedule_cleanup("c_2222222222222222", delete_after_seconds=0, source="test")
+
+    calls: list[str] = []
+
+    async def fail_rpc_unauth(_client, cid, **_kwargs):
+        calls.append(cid)
+        raise RuntimeError("RPC request GPRiHf failed: Permission denied or unauthenticated")
+
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", fail_rpc_unauth)
+    client = SimpleNamespace(_running=True, account_status=None)
+    results = asyncio.run(mgr.cleanup_due_chat_results(client=client))
+
+    assert len(results) == 1
+    assert calls == ["c_1111111111111111"]
+
+
 def test_web_task_approval_actions_reexports_native_ax_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
     assert hasattr(web_task_approval_actions, "run_native_ax_tool")
     assert hasattr(web_task_approval_actions, "native_macos_ax_available")
