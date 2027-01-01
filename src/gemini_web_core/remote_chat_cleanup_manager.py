@@ -8,27 +8,31 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from .constants import DEFAULT_CHAT_RETENTION_SECONDS
-from .infrastructure.cleanup_store import CleanupStore
-from .infrastructure.account_identity import account_matches, current_account_key
-
-if TYPE_CHECKING:
-    from .infrastructure.operation_store import OperationStore
 from .domain import (
     CleanupObservation,
     CleanupState,
     is_valid_remote_chat_id,
     new_diagnostic_id,
 )
-from .utils import extract_remote_chat_id
+from .infrastructure.account_identity import account_matches, current_account_key
+from .infrastructure.cleanup_store import CleanupStore
 from .remote_chat_cleanup_execution import (
     _RemoteChatCleanupExecutionMixin,
     _TASK_DELETE_READBACK_DELAYS as _TASK_DELETE_READBACK_DELAYS,
 )
 from .remote_chat_cleanup_queries import _RemoteChatCleanupQueryMixin
+from .remote_chat_cleanup_recheck import (
+    delete_after_delay as _delete_after_delay_impl,
+    recheck_cleanup_result as _recheck_cleanup_result_impl,
+)
+from .utils import extract_remote_chat_id
+
+if TYPE_CHECKING:
+    from .infrastructure.operation_store import OperationStore
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +97,8 @@ class RemoteChatCleanupManager(_RemoteChatCleanupExecutionMixin, _RemoteChatClea
         self._active_account: str | None = None
 
     def _get_operation_store(self) -> "OperationStore":
-        from .infrastructure.operation_store import OperationStore
         from .infrastructure.operation_schema import default_operation_db_path
+        from .infrastructure.operation_store import OperationStore
 
         path = default_operation_db_path()
         if self._operation_store is None or self._operation_store_path != path:
@@ -229,16 +233,11 @@ class RemoteChatCleanupManager(_RemoteChatCleanupExecutionMixin, _RemoteChatClea
         if record and record["state"] == "completed":
             return CleanupObservation(state=CleanupState.ALREADY_COMPLETED, upstream_chat_id=cid, idempotent=True)
         if not account_matches(account, active_account):
-            # A late frame still belongs to the account that started its
-            # request. Persist metadata for that account without touching the
-            # newly active account's caches or dispatching a delete with it.
             state = CleanupState.RETAINED if record and record["state"] == "retained" else CleanupState.PENDING
             return CleanupObservation(
                 state=state, upstream_chat_id=cid, source=source, delete_at=record["delete_at"] if record else delete_at
             )
         if retain_chat and record and record["state"] == "pending":
-            # Another worker has already claimed deletion; an in-flight remote
-            # request cannot safely be represented as a retained conversation.
             return CleanupObservation(
                 state=CleanupState.FAILED,
                 upstream_chat_id=cid,
@@ -273,7 +272,6 @@ class RemoteChatCleanupManager(_RemoteChatCleanupExecutionMixin, _RemoteChatClea
 
             pending = self._pending_cleanup.get(cid)
             if pending is not None and pending.delete_at != delete_at:
-                # Invalidate the old timer when an explicit policy changes the deadline.
                 self._pending_cleanup.pop(cid, None)
                 old_entry = self._scheduled_timers.pop((account, cid), None)
                 if old_entry is not None and not old_entry[1].done():
@@ -343,33 +341,7 @@ class RemoteChatCleanupManager(_RemoteChatCleanupExecutionMixin, _RemoteChatClea
     async def _delete_after_delay(
         self, cid: str, delete_at: float, *, account: str | None = None, generation: int = 0
     ) -> None:
-        """延迟删除任务"""
-        try:
-            remaining = max(0.0, delete_at - time.time())
-            deadline = time.monotonic() + remaining
-            while True:
-                now_mono = time.monotonic()
-                if now_mono >= deadline:
-                    break
-                await asyncio.sleep(min(remaining, deadline - now_mono))
-                remaining = max(0.0, delete_at - time.time())
-                if remaining <= 0:
-                    break
-                deadline = time.monotonic() + remaining
-        except asyncio.CancelledError:
-            return
-
-        with self._lock:
-            entry = self._scheduled_timers.get((account, cid))
-            if generation and (entry is None or entry[0] != generation):
-                return
-            pending = self._pending_cleanup.get(cid)
-            if not pending or pending.delete_at != delete_at:
-                return
-
-        if account is not None and not account_matches(self._account_key_provider(), account):
-            return
-        await self.delete_chat_result(cid, _expected_account=account)
+        await _delete_after_delay_impl(self, cid, delete_at, account=account, generation=generation)
 
     async def delete_chat(
         self,
@@ -417,11 +389,7 @@ class RemoteChatCleanupManager(_RemoteChatCleanupExecutionMixin, _RemoteChatClea
                 )
                 return CleanupObservation(state=state, upstream_chat_id=cid, idempotent=True)
 
-        inflight_key = (
-            account,
-            cid,
-            force,
-        )
+        inflight_key = (account, cid, force)
         with self._lock:
             task = self._inflight_cleanup.get(inflight_key)
             joined_existing = task is not None
@@ -455,58 +423,4 @@ class RemoteChatCleanupManager(_RemoteChatCleanupExecutionMixin, _RemoteChatClea
         return observation
 
     async def recheck_cleanup_result(self, cid: str, *, client: Any) -> CleanupObservation:
-        """Freshly verify a known owned record; never select targets by title."""
-        from .services.history import observe_chat_absence
-
-        account = self._account()
-        record = self._store.get(account, cid) if account else None
-        if record is None:
-            return CleanupObservation(state=CleanupState.NOT_APPLICABLE, upstream_chat_id=cid)
-        if record["state"] == "retained":
-            return CleanupObservation(state=CleanupState.RETAINED, upstream_chat_id=cid)
-        assert account is not None
-        deferred = self._defer_if_protected(account, cid, source=record["source"])
-        if deferred is not None:
-            return replace(deferred, state=CleanupState.PENDING)
-        try:
-            known_task = self._is_known_task(account, cid, record["source"])
-            absent: bool | None
-            if known_task and await self._task_is_present(client, account, cid):
-                absent = False
-            else:
-                absent, _details = await observe_chat_absence(
-                    client,
-                    cid,
-                    expected_account=account,
-                    account_key_provider=self._account_key_provider,
-                )
-        except Exception:
-            return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid)
-        if not account_matches(self._account_key_provider(), account):
-            return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid)
-        deferred = self._defer_if_protected(account, cid, source=record["source"])
-        if deferred is not None:
-            return replace(deferred, state=CleanupState.PENDING)
-        if absent is True:
-            updated = self._store.record_verified_absence(account, cid)
-            current = self._store.get(account, cid)
-            if not updated or current is None or current["state"] != "completed":
-                state = CleanupState.RETAINED if current and current["state"] == "retained" else CleanupState.PENDING
-                return CleanupObservation(state=state, upstream_chat_id=cid)
-            if not account_matches(self._account_key_provider(), account):
-                return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid)
-            observation = CleanupObservation(
-                state=CleanupState.ALREADY_COMPLETED, upstream_chat_id=cid, idempotent=True
-            )
-            with self._lock:
-                if account_matches(self._active_account, account):
-                    self._completed_cleanup[cid] = observation
-            return observation
-        if absent is not False:
-            return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid)
-        if record["state"] == "completed":
-            self._store.reopen_verified_present(account, cid)
-            with self._lock:
-                self._completed_cleanup.pop(cid, None)
-                self._cleanup_observations.pop(cid, None)
-        return await self.delete_chat_result(cid, client=client, _expected_account=account)
+        return await _recheck_cleanup_result_impl(self, cid, client=client)

@@ -15,6 +15,7 @@ from .thinking_client_models import (
     ThinkingClientModelsMixin,
     _ObservedChatSession as _ObservedChatSession,
 )
+from .thinking_client_scopes import ThinkingClientScopesMixin
 from .thinking_client_transport import ThinkingClientTransportMixin
 
 
@@ -45,6 +46,7 @@ __all__ = [
 
 class ThinkingLevelGeminiClient(
     ThinkingClientGenerationMixin,
+    ThinkingClientScopesMixin,
     ThinkingClientMediaMixin,
     ThinkingClientModelsMixin,
     ThinkingClientTransportMixin,
@@ -57,6 +59,7 @@ class ThinkingLevelGeminiClient(
 
 for _mixin in (
     ThinkingClientGenerationMixin,
+    ThinkingClientScopesMixin,
     ThinkingClientMediaMixin,
     ThinkingClientModelsMixin,
     ThinkingClientTransportMixin,

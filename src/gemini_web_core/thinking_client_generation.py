@@ -3,34 +3,25 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
-from dataclasses import replace
 import logging
 import os
 import sys
-from typing import Any, AsyncGenerator, Iterator
+from dataclasses import replace
+from typing import Any, AsyncGenerator
 
 from gemini_webapi.client import ChatSession, GeminiClient
-from gemini_webapi.constants import Model
-from gemini_webapi.exceptions import UsageLimitExceededError, TimeoutError as SDKTimeoutError
-from gemini_webapi.types import AvailableModel, ModelOutput
-
-from .services.cleanup_scope import observe_upstream_identity
-from .thinking_client_models import AnimatedGeneratedImage as AnimatedGeneratedImage, _ObservedChatSession
+from gemini_webapi.exceptions import TimeoutError as SDKTimeoutError, UsageLimitExceededError
+from gemini_webapi.types import ModelOutput
 
 from .constants import (
     gemini_4_model_family,
     is_generation_failure_reply,
-    resolve_learning_mode_config,
-)
-from .infrastructure.rpc_contracts import (
-    VIDEO_FORMAT_CODES,
-)
-from .infrastructure.rpc_parsers import (
-    AnimatedGifArtifact,
 )
 from .infrastructure.account_identity import current_account_key
 from .infrastructure.model_policy_store import ModelPolicyStore
+from .infrastructure.rpc_contracts import VIDEO_FORMAT_CODES
+from .infrastructure.rpc_parsers import AnimatedGifArtifact
+from .services.cleanup_scope import observe_upstream_identity
 from .services.model_policy import (
     ModelPolicyError,
     ModelSelection,
@@ -38,34 +29,30 @@ from .services.model_policy import (
     current_model_policy,
     membership_restriction,
 )
-
+from .thinking_client_models import AnimatedGeneratedImage as AnimatedGeneratedImage, _ObservedChatSession
+from .thinking_client_scopes import ThinkingClientScopesMixin
 from .thinking_request_options import (
     _FLASH_COMPAT_NAMES,
     WebRequestOptions,
+    _MediaReadback as _MediaReadback,
+    _apply_no_hang_slots as _apply_no_hang_slots,
     _candidate_evidence,
+    _encode_learning_goa as _encode_learning_goa,
+    _encode_learning_x9b as _encode_learning_x9b,
     _no_hang_enabled,
     _notebook_context,
     _policy_family,
     _read_chat_animated_gifs,
     _scoped_generation_timeout,
     _strict_session_recovery,
-    _task_action_choice,
-    _task_conversation,
     _task_generation,
     _task_model_supported,
     _uncapped_generation,
-    _video_aspect_ratio,
-    _video_duration_seconds,
-    _video_format,
     _video_generation,
     _web_request,
     gem_mutation_scope,
     inject_thinking_level,
     mutation_scope,
-    _MediaReadback as _MediaReadback,
-    _apply_no_hang_slots as _apply_no_hang_slots,
-    _encode_learning_goa as _encode_learning_goa,
-    _encode_learning_x9b as _encode_learning_x9b,
     strict_session_recovery_scope as strict_session_recovery_scope,
 )
 
@@ -85,7 +72,7 @@ def _tc_attr(name: str, default: Any) -> Any:
     return default
 
 
-class ThinkingClientGenerationMixin:
+class ThinkingClientGenerationMixin(ThinkingClientScopesMixin):
     def __getattribute__(self, name: str) -> Any:
         if name in {"timeout", "watchdog_timeout"}:
             owner = _uncapped_generation.get()
@@ -112,10 +99,6 @@ class ThinkingClientGenerationMixin:
 
     async def read_chat(self, cid: str, limit: int = 10) -> Any:
         if _strict_session_recovery.get():
-            # The SDK fallback accepts any latest candidate other than the
-            # previous one and then rewrites its RID. Do not let it manufacture
-            # a completed session reply from another turn. The caller retains
-            # observed identities and performs exact read-only recovery.
             raise SDKTimeoutError("The session stream is incomplete; exact-turn recovery is required.")
         gif_sink: dict[str, tuple[AnimatedGifArtifact, ...]] = {}
         gif_token = _read_chat_animated_gifs.set(gif_sink)
@@ -154,78 +137,9 @@ class ThinkingClientGenerationMixin:
             return await self.read_chat(cid, limit=limit)
 
     async def _generate(self, *args: Any, **kwargs: Any) -> AsyncGenerator[ModelOutput, None]:
-        # A failed stream can already have created a remote turn. Replaying it
-        # inside the SDK retry decorator could start the generation twice.
         kwargs["current_retry"] = 0
-        if not self._running:
-            await self.init(
-                timeout=self.timeout,
-                auto_close=self.auto_close,
-                close_delay=self.close_delay,
-                auto_refresh=self.auto_refresh,
-                refresh_interval=self.refresh_interval,
-                verbose=self.verbose,
-                watchdog_timeout=self.watchdog_timeout,
-            )
-        if not self._running:
-            raise ModelPolicyError("The model registry is unavailable before generation.")
-        if not getattr(self, "_model_registry", None):
-            try:
-                _tl_cls = getattr(sys.modules.get("gemini_web_core.thinking_client"), "ThinkingLevelGeminiClient", None)
-                if (
-                    self._running
-                    and (
-                        "_init_rpc" in self.__dict__
-                        or (_tl_cls is not None and type(self)._init_rpc is not _tl_cls._init_rpc)
-                    )
-                    and hasattr(self, "_init_rpc")
-                ):
-                    await self._init_rpc()
-                if not getattr(self, "_model_registry", None):
-                    was_running = bool(self._running)
-                    if was_running:
-                        self._running = False
-                    await self.init(
-                        timeout=self.timeout,
-                        auto_close=self.auto_close,
-                        close_delay=self.close_delay,
-                        auto_refresh=self.auto_refresh,
-                        refresh_interval=self.refresh_interval,
-                        verbose=self.verbose,
-                        watchdog_timeout=self.watchdog_timeout,
-                        use_bootstrap_cache=False,
-                    )
-                    if was_running and not self._running:
-                        self._running = True
-            except Exception as err:
-                if type(err).__name__ in {"AuthError", "ClientAuthenticationRequired"} or isinstance(
-                    err, PermissionError
-                ):
-                    raise
-                logger.warning("Cold-start model registry refresh failed: %s", err)
-            if not self._running:
-                raise ModelPolicyError("The model registry is unavailable before generation.")
-        requested = kwargs.get("model")
-        if requested is None or requested == Model.UNSPECIFIED:
-            requested_name = "flash"
-            selected = self._resolve_policy_model("flash")
-        elif isinstance(requested, str):
-            requested_name = requested
-            selected = self._resolve_policy_model(requested)
-        elif isinstance(requested, Model):
-            requested_name = requested.model_name
-            resolved = self._resolve_enum_model(requested)
-            selected = self._resolve_policy_model(resolved)
-        elif isinstance(requested, dict):
-            try:
-                descriptor = AvailableModel.from_dict(requested)
-            except (ValueError, TypeError) as error:
-                raise ModelPolicyError("The requested model is unavailable in the discovered registry.") from error
-            requested_name = descriptor.model_name
-            selected = self._resolve_policy_model(descriptor)
-        else:
-            requested_name = str(getattr(requested, "model_name", ""))
-            selected = self._resolve_policy_model(requested)
+        await self._ensure_running_and_registry()
+        requested_name, selected = self._resolve_requested_model(kwargs.get("model"))
         account = _tc_attr("current_account_key", current_account_key)()
         policy = current_model_policy()
         store = _tc_attr("ModelPolicyStore", ModelPolicyStore)()
@@ -278,7 +192,6 @@ class ThinkingClientGenerationMixin:
         if options and (options.image_generation or options.music_generation or options.video_generation):
             has_video_upload = options.video_generation and self._has_video_file_attachment(kwargs)
             if has_video_upload:
-                # Live PI8Ctf strips jDe/kDe/lDe companions (groups 11, 12, 21) when editing an uploaded video.
                 options = replace(
                     options,
                     media_option_ids=(),
@@ -337,9 +250,6 @@ class ThinkingClientGenerationMixin:
         basic_thinking = (options is None or options.thinking_level_id in (None, 1)) and not kwargs.get(
             "extended_thinking"
         )
-        # curl's per-request timeout=0 disables its streaming cutoff. The SDK
-        # also reads client timeout attributes for its independent watchdog.
-        # Scope that override to this generator task so other calls keep their limits.
         if policy.purpose == "research" or kwargs.get("deep_research"):
             kwargs["timeout"] = 0
         wait_token = _uncapped_generation.set((self, asyncio.current_task())) if kwargs.get("timeout") == 0 else None
@@ -401,59 +311,16 @@ class ThinkingClientGenerationMixin:
                 store.clear_flash_exhausted(account, observed_before=request_started)
 
     async def init(self, *args: Any, **kwargs: Any) -> None:
-        from contextlib import suppress
-        from .browser_session_cache import clear_bootstrap_cache, load_bootstrap_cache, save_bootstrap_cache
-
         use_bootstrap_cache = bool(kwargs.pop("use_bootstrap_cache", True))
-        fresh_env = os.environ.get("GEMINI_API_FRESH_INIT", "").strip().lower() in {"1", "true", "yes"}
         auto_refresh = bool(kwargs.get("auto_refresh", True))
-        already_used_cache = bool(getattr(self, "_bootstrap_cache_used", False))
         pre_init_cookies = dict(getattr(self, "cookies", {}) or {})
-        if use_bootstrap_cache and not fresh_env and not already_used_cache and not getattr(self, "_running", False):
-            cached = load_bootstrap_cache(pre_init_cookies)
-            if cached is not None:
-                import random
-                import uuid
-                from curl_cffi.requests import AsyncSession
-                from gemini_webapi.constants import BROWSER_TYPE, DEFAULT_LANGUAGE, DEFAULT_PUSH_ID
-
-                timeout = float(kwargs.get("timeout", 450))
-                impersonate = kwargs.get("impersonate", BROWSER_TYPE)
-                self.verbose = bool(kwargs.get("verbose", False))
-                self.watchdog_timeout = float(kwargs.get("watchdog_timeout", 120))
-                self.impersonate = impersonate
-                client: Any = AsyncSession(
-                    cookies=self.cookies,
-                    proxy=self.proxy,
-                    timeout=timeout,
-                    impersonate=impersonate,
-                    verify=self.kwargs.get("verify", True),
-                )
-                self.client = client
-                self._cookie_source = "bootstrap_cache"
-                self.access_token = cached["access_token"]
-                self.build_label = cached["build_label"]
-                self.session_id = cached["session_id"]
-                self.language = cached.get("language") or DEFAULT_LANGUAGE
-                self.push_id = cached.get("push_id") or DEFAULT_PUSH_ID
-                self._abuse_status = dict(cached["abuse_status"])
-                self._running = True
-                self._sessionid = str(uuid.uuid4()).upper()
-                self._reqid = random.randint(10000, 99999)
-                self.timeout = timeout
-                self.auto_close = bool(kwargs.get("auto_close", False))
-                self.close_delay = float(kwargs.get("close_delay", 450))
-                self.auto_refresh = auto_refresh
-                self.refresh_interval = float(kwargs.get("refresh_interval", 600))
-                self._bootstrap_cache_used = True
-                self._install_thinking_transport()
-                if auto_refresh:
-                    with suppress(Exception):
-                        refresh_fn = getattr(self, "start_auto_refresh", None)
-                        if callable(refresh_fn):
-                            refresh_fn()
-                logger.info("Reused warm bootstrap session cache (skipped redundant homepage/bootstrap RPCs).")
-                return
+        if self._try_init_from_bootstrap_cache(
+            pre_init_cookies,
+            use_bootstrap_cache=use_bootstrap_cache,
+            auto_refresh=auto_refresh,
+            kwargs=kwargs,
+        ):
+            return
 
         tc_mod = sys.modules.get("gemini_web_core.thinking_client")
         gemini_client_cls = getattr(tc_mod, "GeminiClient", None)
@@ -462,25 +329,7 @@ class ThinkingClientGenerationMixin:
         else:
             await super().init(*args, **kwargs)
         self._install_thinking_transport()
-        abuse = getattr(self, "_abuse_status", None)
-        if isinstance(abuse, dict) and abuse.get("is_clean") is True:
-            with suppress(Exception):
-                save_bootstrap_cache(
-                    pre_init_cookies,
-                    access_token=str(getattr(self, "access_token", "") or ""),
-                    build_label=str(getattr(self, "build_label", "") or ""),
-                    session_id=str(getattr(self, "session_id", "") or ""),
-                    language=str(getattr(self, "language", "") or "zh-CN"),
-                    push_id=str(getattr(self, "push_id", "") or ""),
-                    abuse_status=abuse,
-                )
-        elif isinstance(abuse, dict) and abuse.get("is_clean") is False:
-            with suppress(Exception):
-                clear_bootstrap_cache()
-        from .services.resilience import persist_client_quota_snapshot
-
-        with suppress(Exception):
-            persist_client_quota_snapshot(self)
+        self._finalize_init_postprocess(pre_init_cookies)
 
     async def generate_content(
         self,
@@ -537,141 +386,3 @@ class ThinkingClientGenerationMixin:
         finally:
             _candidate_evidence.reset(evidence_token)
             _web_request.reset(token)
-
-    @contextmanager
-    def thinking_scope(self, model: Any, thinking_level: str) -> Iterator[None]:
-        """Keep a thinking level active through upstream helper workflows."""
-        token = self._set_web_request(model, thinking_level, None)
-        try:
-            yield
-        finally:
-            _web_request.reset(token)
-
-    @contextmanager
-    def no_hang_scope(self, enabled: bool = True) -> Iterator[None]:
-        """Enable paid-tier no-hang payload slots within this context."""
-        token = _no_hang_enabled.set(enabled)
-        try:
-            yield
-        finally:
-            _no_hang_enabled.reset(token)
-
-    @contextmanager
-    def image_generation_scope(
-        self,
-        *,
-        aspect_ratio: str | None = None,
-        resolution: str | None = None,
-        output_format: str | None = None,
-    ) -> Iterator[None]:
-        """Select the Web image tool for this request (resolution: '1K'|'2K', output_format: 'image'|'gif')."""
-        token = _web_request.set(
-            replace(
-                _web_request.get() or WebRequestOptions(),
-                image_generation=True,
-                image_aspect_ratio=aspect_ratio,
-                image_resolution=resolution,
-                image_format=output_format,
-            )
-        )
-        try:
-            yield
-        finally:
-            _web_request.reset(token)
-
-    @contextmanager
-    def music_generation_scope(
-        self,
-        *,
-        music_duration: str | None = None,
-        music_vocals: str | None = None,
-        music_genre: str | None = None,
-    ) -> Iterator[None]:
-        """Select the Web Create music tool independently of chat thinking."""
-        token = _web_request.set(
-            replace(
-                _web_request.get() or WebRequestOptions(),
-                music_generation=True,
-                music_duration=music_duration,
-                music_vocals=music_vocals,
-                music_genre=music_genre,
-            )
-        )
-        try:
-            yield
-        finally:
-            _web_request.reset(token)
-
-    @contextmanager
-    def video_generation_scope(
-        self,
-        *,
-        duration_seconds: int | None = None,
-        aspect_ratio: str | None = None,
-        output_format: str | None = None,
-    ) -> Iterator[None]:
-        """Select the observed Web video mode and optional composer choices."""
-        token = _video_generation.set(True)
-        duration_token = _video_duration_seconds.set(duration_seconds)
-        aspect_token = _video_aspect_ratio.set(aspect_ratio)
-        format_token = _video_format.set(output_format)
-        try:
-            yield
-        finally:
-            _video_format.reset(format_token)
-            _video_aspect_ratio.reset(aspect_token)
-            _video_duration_seconds.reset(duration_token)
-            _video_generation.reset(token)
-
-    @contextmanager
-    def task_generation_scope(
-        self, conversation_id: str | None = None, *, action_choice_id: str | None = None
-    ) -> Iterator[None]:
-        """Select the observed Task workflow without changing model or preferences."""
-        token = _task_generation.set(True)
-        context_token = _task_conversation.set(conversation_id)
-        choice_token = _task_action_choice.set(action_choice_id)
-        try:
-            yield
-        finally:
-            _task_generation.reset(token)
-            _task_conversation.reset(context_token)
-            _task_action_choice.reset(choice_token)
-
-    @contextmanager
-    def notebook_scope(self, notebooks: tuple[tuple[str, str], ...]) -> Iterator[None]:
-        """Carry freshly resolved notebook references for this request only."""
-        token = _notebook_context.set(notebooks)
-        try:
-            yield
-        finally:
-            _notebook_context.reset(token)
-
-    def _with_learning_prompt(
-        self,
-        args: tuple[Any, ...],
-        kwargs: dict[str, Any],
-        learning_mode: str | None,
-    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
-        config = resolve_learning_mode_config(learning_mode)
-        if not config:
-            return args, kwargs
-
-        prefix = str(config["prompt_prefix"])
-        if "prompt" in kwargs:
-            patched = dict(kwargs)
-            patched["prompt"] = self._prefix_learning_prompt(prefix, patched.get("prompt"))
-            return args, patched
-
-        if args:
-            patched_args = list(args)
-            patched_args[0] = self._prefix_learning_prompt(prefix, patched_args[0])
-            return tuple(patched_args), kwargs
-
-        return args, kwargs
-
-    @staticmethod
-    def _prefix_learning_prompt(prefix: str, prompt: Any) -> Any:
-        if not isinstance(prompt, str) or prompt.startswith(prefix):
-            return prompt
-        return f"{prefix}{prompt}"
