@@ -20,9 +20,7 @@ def test_latest_task_input_previous_turn_no_rows(tmp_path: Path, monkeypatch: py
     assert store.latest_task_input_previous_turn("op-1") is None
 
 
-def test_latest_task_input_previous_turn_single_and_multiple(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_latest_task_input_previous_turn_single_and_multiple(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "gemini_web_core.infrastructure.operation_store.current_account_key",
         lambda: "acct-1",
