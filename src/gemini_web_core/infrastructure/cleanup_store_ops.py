@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 import uuid
 from typing import Any
 
+from .account_identity import account_key_scope
+
 logger = logging.getLogger("gemini_web_core.infrastructure.cleanup_store")
+
+_DEFAULT_CLEANUP_KEEP_COMPLETED = 1000
+
+
+def _default_keep_completed() -> int:
+    raw = os.environ.get("GEMINI_CLEANUP_KEEP_COMPLETED", "").strip()
+    if not raw:
+        return _DEFAULT_CLEANUP_KEEP_COMPLETED
+    try:
+        value = int(raw)
+    except ValueError:
+        return _DEFAULT_CLEANUP_KEEP_COMPLETED
+    return value if value > 0 else _DEFAULT_CLEANUP_KEEP_COMPLETED
 
 
 def retry_delay(attempts: int) -> int:
@@ -205,9 +221,40 @@ class CleanupStoreLeaseMixin:
                 ("completed" if verified else "pending", diagnostic_id, retry_at, account, cid, token),
             )
 
-    def prune_completed(self: Any, keep_recent: int = 5000, *, batch_limit: int = 10000) -> int:
+    def release_retained_by_source(
+        self: Any,
+        account: str,
+        source: str,
+        *,
+        delete_at: float | None = None,
+        now: float | None = None,
+    ) -> int:
+        """Transition orphaned retained rows matching (account, source) into pending cleanup."""
+        if not source or not source.strip():
+            return 0
+        scope = account_key_scope(account)
+        if not scope:
+            return 0
+        current_time = time.time() if now is None else now
+        target_delete_at = current_time if delete_at is None else float(delete_at)
+        placeholders = ",".join("?" for _ in scope)
+        with self._connect() as db:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            cursor = db.execute(
+                f"""UPDATE cleanup
+                SET state='pending', delete_at=?, diagnostic_id=NULL, lease_token=NULL, lease_until=NULL
+                WHERE account_key IN ({placeholders})
+                  AND state='retained'
+                  AND source=?
+                  AND (lease_token IS NULL OR lease_until <= ?)""",
+                (target_delete_at, *scope, source, current_time),
+            )
+            return max(0, cursor.rowcount)
+
+    def prune_completed(self: Any, keep_recent: int | None = None, *, batch_limit: int = 10000) -> int:
         """Prune oldest completed rows when total completed count exceeds keep_recent * 2."""
-        keep = max(0, int(keep_recent))
+        keep = _default_keep_completed() if keep_recent is None else max(0, int(keep_recent))
         limit = max(1, int(batch_limit))
         with self._connect() as db:
             if not db.in_transaction:

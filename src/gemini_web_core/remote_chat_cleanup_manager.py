@@ -424,3 +424,16 @@ class RemoteChatCleanupManager(_RemoteChatCleanupExecutionMixin, _RemoteChatClea
 
     async def recheck_cleanup_result(self, cid: str, *, client: Any) -> CleanupObservation:
         return await _recheck_cleanup_result_impl(self, cid, client=client)
+
+    def release_retained_by_source(
+        self,
+        source: str,
+        *,
+        delete_at: float | None = None,
+        _owner_account: str | None = None,
+    ) -> int:
+        """Release orphaned retained chats for the active account matching an exact cleanup source."""
+        account = _owner_account if _owner_account is not None else self._account()
+        if not account or not source or not source.strip():
+            return 0
+        return self._store.release_retained_by_source(account, source, delete_at=delete_at)

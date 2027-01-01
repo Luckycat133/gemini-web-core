@@ -24,6 +24,7 @@ from .client_wrapper_cleanup import (  # noqa: F401
     finalize_remote_chat_cleanup as finalize_remote_chat_cleanup,
     finalize_remote_chat_cleanup_from_response as finalize_remote_chat_cleanup_from_response,
     list_pending_remote_chat_cleanup as list_pending_remote_chat_cleanup,
+    release_retained_chats_by_source as release_retained_chats_by_source,
     schedule_remote_chat_cleanup as schedule_remote_chat_cleanup,
     schedule_remote_chat_cleanup_from_response as schedule_remote_chat_cleanup_from_response,
 )

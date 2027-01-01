@@ -160,6 +160,7 @@ def initialize_schema(connection: sqlite3.Connection, *, read_only: bool = False
             PRIMARY KEY (account_key,chat_id)
         )"""
     )
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_mac_attached_seen_at ON mac_attached_task_chats(seen_at)")
     connection.execute(
         """CREATE TABLE IF NOT EXISTS operation_image_sources (
             operation_id TEXT PRIMARY KEY, source_operation_id TEXT NOT NULL, source_artifact_id TEXT NOT NULL

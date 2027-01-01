@@ -3,10 +3,27 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import math
+import os
 import sqlite3
 
 from .account_identity import account_matches
 from .operation_schema import _account_parameters
+
+MAC_ATTACHED_CHAT_RETENTION_SECONDS = 7 * 24 * 60 * 60
+MAC_ATTACHED_CHAT_MAX_ROWS = 2000
+
+
+def mac_attached_chat_retention_seconds() -> float:
+    """Bound how long mac_attached_task_chats rows are retained without fresh sightings."""
+    raw = os.environ.get("GEMINI_MAC_ATTACHED_CHAT_RETENTION_SECONDS", "").strip()
+    if not raw:
+        return MAC_ATTACHED_CHAT_RETENTION_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return MAC_ATTACHED_CHAT_RETENTION_SECONDS
+    return (value if value > 0 else 0.0) if math.isfinite(value) else MAC_ATTACHED_CHAT_RETENTION_SECONDS
 
 
 def _resolve_current_account(
@@ -259,3 +276,43 @@ def latest_task_input_previous_turn(
     if not isinstance(previous_candidate_id, str) or not previous_candidate_id:
         return None
     return (previous_response_id, previous_candidate_id)
+
+
+def mark_mac_attached_chat(db: sqlite3.Connection, account_key: str, chat_id: str, *, now: float) -> None:
+    db.execute(
+        """INSERT INTO mac_attached_task_chats (account_key, chat_id, seen_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(account_key, chat_id) DO UPDATE SET seen_at=excluded.seen_at""",
+        (account_key, chat_id, now),
+    )
+
+
+def is_mac_attached_chat(db: sqlite3.Connection, account_key: str, chat_id: str) -> bool:
+    return (
+        db.execute(
+            "SELECT 1 FROM mac_attached_task_chats WHERE account_key IN (?,?) AND chat_id=?",
+            (*_account_parameters(account_key), chat_id),
+        ).fetchone()
+        is not None
+    )
+
+
+def prune_mac_attached_chats(
+    db: sqlite3.Connection,
+    *,
+    now: float,
+    retention_seconds: float | None = None,
+    max_rows: int = MAC_ATTACHED_CHAT_MAX_ROWS,
+) -> int:
+    ttl = mac_attached_chat_retention_seconds() if retention_seconds is None else max(0.0, float(retention_seconds))
+    deleted = db.execute("DELETE FROM mac_attached_task_chats WHERE seen_at <= ?", (now - ttl,)).rowcount
+    cap = max(0, int(max_rows))
+    total = db.execute("SELECT COUNT(*) FROM mac_attached_task_chats").fetchone()[0]
+    if total > cap:
+        deleted += db.execute(
+            """DELETE FROM mac_attached_task_chats WHERE rowid IN (
+                SELECT rowid FROM mac_attached_task_chats ORDER BY seen_at ASC, rowid ASC LIMIT ?
+            )""",
+            (total - cap,),
+        ).rowcount
+    return max(0, deleted)

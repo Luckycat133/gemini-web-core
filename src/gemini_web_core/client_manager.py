@@ -22,6 +22,7 @@ from .browser_session_cache import (
     _verified_browser_session_cache_path as _verified_browser_session_cache_path,
     _verified_browser_session_cache_signature as _verified_browser_session_cache_signature,
     _verified_browser_session_cache_stat as _verified_browser_session_cache_stat,
+    inspect_verified_browser_session_cache as inspect_verified_browser_session_cache,
     invalidate_verified_browser_session_cache as invalidate_verified_browser_session_cache,
     isolated_worker_cookie_cache as isolated_worker_cookie_cache,
     prepare_browser_cookie_cache as prepare_browser_cookie_cache,
@@ -127,6 +128,8 @@ class ClientManager(ClientManagerLifecycleMixin, ClientManagerRetirementMixin): 
         self.browser_auth_reason: str | None = None
         self._loaded_cache_sig: str | None = None
         self._loaded_cache_stat: tuple[int, int] | None = None
+        self._last_cache_stat_check_at: float = 0.0
+        self._last_cache_stat_path: Any = None
         self._rejected_stale_cache_sig: str | None = None
         self._proactive_refresh_retry_at = 0.0
         self._proactive_refresh_task: Optional[asyncio.Task[None]] = None

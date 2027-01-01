@@ -170,8 +170,10 @@ class OperationStoreLifecycleMixin:
     def mark_mac_attached_chat(self: Any, account_key: str | None, chat_id: str) -> None:
         if not account_key or not chat_id:
             return
+        now = self.clock()
         with self._connect() as db:
-            _mark_mac_attached_chat_impl(db, account_key, chat_id, now=self.clock())
+            self._maybe_prune_expired_operations(db, now)
+            _mark_mac_attached_chat_impl(db, account_key, chat_id, now=now)
 
     def is_mac_attached_chat(self: Any, account_key: str | None, chat_id: str) -> bool:
         if not account_key or not chat_id:

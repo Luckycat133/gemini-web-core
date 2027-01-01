@@ -180,6 +180,11 @@ def _status_has_recent_verified_success(status_path: Path, *, now: float | None 
     return -300.0 <= age < cooldown
 
 
+def _cookie_refresh_status_path() -> Path:
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state").expanduser()
+    return root / "gemini-web-mcp" / "cookie-refresh" / "status.json"
+
+
 async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrowserRefresh | None:
     """Wake the existing one-shot job only for auth recovery; never restart a running job.
 
@@ -199,7 +204,7 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
     current = _load_verified_browser_session_cache(allow_stale=True)
     if current and current[0].get("__Secure-1PSID") != expected_psid:
         return None
-    status_path = Path.home() / ".local/state/gemini-web-mcp/cookie-refresh/status.json"
+    status_path = _cookie_refresh_status_path()
 
     if _status_has_recent_verified_success(status_path):
         cached = _load_verified_browser_session_cache()

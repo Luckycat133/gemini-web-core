@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -14,8 +15,16 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Optional
 
+from .infrastructure.secure_fs import (
+    ensure_private_dir as _ensure_private_dir,
+    has_symlink_ancestor as _has_symlink_ancestor,
+    read_bounded_regular_bytes as _read_bounded_regular_bytes,
+    reject_symlink as _reject_symlink,
+)
+
 _BOOTSTRAP_CACHE_FILENAME = ".cli_bootstrap_cache.json"
 _BOOTSTRAP_CACHE_TTL_SECONDS = 600.0
+_BOOTSTRAP_CACHE_MAX_BYTES = 256 * 1024
 _BOOTSTRAP_COOKIE_KEYS = (
     "__Secure-1PSID",
     "__Secure-1PSIDTS",
@@ -64,11 +73,14 @@ def load_bootstrap_cache(cookies: Mapping[str, Any], *, cache_path: Optional[Pat
     if ttl <= 0:
         return None
     path = cache_path if cache_path is not None else _bootstrap_cache_path()
-    if path is None or not path.is_file():
+    if path is None or _reject_symlink(path) or _has_symlink_ancestor(path.parent):
+        return None
+    raw = _read_bounded_regular_bytes(path, max_bytes=_BOOTSTRAP_CACHE_MAX_BYTES)
+    if raw is None:
         return None
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -117,11 +129,12 @@ def save_bootstrap_cache(
     if not (access_token and build_label and session_id):
         return False
     path = cache_path if cache_path is not None else _bootstrap_cache_path()
-    if path is None:
+    if path is None or _reject_symlink(path) or _has_symlink_ancestor(path.parent):
         return False
     temporary_path: Optional[Path] = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if not _ensure_private_dir(path.parent, mode=0o700):
+            return False
         payload = json.dumps(
             {
                 "cached_at": time.time(),
@@ -137,11 +150,15 @@ def save_bootstrap_cache(
         )
         fd, temporary_name = tempfile.mkstemp(prefix=".cli_bootstrap.", suffix=".tmp", dir=path.parent)
         temporary_path = Path(temporary_name)
-        os.chmod(temporary_path, 0o600)
+        with suppress(OSError):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
+        if _reject_symlink(path) or _has_symlink_ancestor(path.parent):
+            return False
         os.replace(temporary_path, path)
         temporary_path = None
         return True
@@ -156,6 +173,6 @@ def save_bootstrap_cache(
 def clear_bootstrap_cache(*, cache_path: Optional[Path] = None) -> None:
     """Delete cached bootstrap tokens (called on auth recovery or non-clean abuse status)."""
     path = cache_path if cache_path is not None else _bootstrap_cache_path()
-    if path is not None:
+    if path is not None and not _reject_symlink(path) and not _has_symlink_ancestor(path.parent):
         with suppress(OSError):
             path.unlink()

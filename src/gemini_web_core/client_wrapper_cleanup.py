@@ -226,3 +226,8 @@ def list_pending_remote_chat_cleanup() -> Dict[str, Dict[str, Any]]:
         }
         for cid, data in pending.items()
     }
+
+
+def release_retained_chats_by_source(source: str, *, delete_at: float | None = None) -> int:
+    """Release orphaned retained chats for the active account matching an exact source."""
+    return _cw_mod()._cleanup_manager.release_retained_by_source(source, delete_at=delete_at)

@@ -12,6 +12,14 @@ from pathlib import Path
 from gemini_web_core.constants import OMNI_VIDEO_API_BACKEND
 from .account_identity import account_matches
 from .operation_schema import OperationRecord, RETENTION_SECONDS, _UNVERIFIED_WEB_MEDIA, _account_parameters
+from .operation_store_approvals import (
+    MAC_ATTACHED_CHAT_MAX_ROWS as MAC_ATTACHED_CHAT_MAX_ROWS,
+    MAC_ATTACHED_CHAT_RETENTION_SECONDS as MAC_ATTACHED_CHAT_RETENTION_SECONDS,
+    is_mac_attached_chat as is_mac_attached_chat,
+    mac_attached_chat_retention_seconds as mac_attached_chat_retention_seconds,
+    mark_mac_attached_chat as mark_mac_attached_chat,
+    prune_mac_attached_chats as prune_mac_attached_chats,
+)
 
 UNVERIFIED_MEDIA_PROTECTION_SECONDS = 6 * 60 * 60
 
@@ -25,9 +33,7 @@ def unverified_media_protection_seconds() -> float:
         value = float(raw)
     except ValueError:
         return UNVERIFIED_MEDIA_PROTECTION_SECONDS
-    if not math.isfinite(value):
-        return UNVERIFIED_MEDIA_PROTECTION_SECONDS
-    return value if value > 0 else 0.0
+    return (value if value > 0 else 0.0) if math.isfinite(value) else UNVERIFIED_MEDIA_PROTECTION_SECONDS
 
 
 def prune_expired_operations(
@@ -51,6 +57,7 @@ def prune_expired_operations(
         """DELETE FROM operation_artifacts
            WHERE NOT EXISTS (SELECT 1 FROM operations o WHERE o.operation_id = operation_artifacts.operation_id)"""
     )
+    prune_mac_attached_chats(db, now=cutoff + RETENTION_SECONDS)
 
 
 def delete_expired(db: sqlite3.Connection, operation_id: str, *, now: float) -> None:
@@ -134,25 +141,6 @@ def has_task_input(db: sqlite3.Connection, operation_id: str, *, current_account
         db.execute(
             "SELECT 1 FROM task_inputs WHERE operation_id=? AND account_key IN (?,?) LIMIT 1",
             (operation_id, *_account_parameters(current_account)),
-        ).fetchone()
-        is not None
-    )
-
-
-def mark_mac_attached_chat(db: sqlite3.Connection, account_key: str, chat_id: str, *, now: float) -> None:
-    db.execute(
-        """INSERT INTO mac_attached_task_chats (account_key, chat_id, seen_at)
-           VALUES (?, ?, ?)
-           ON CONFLICT(account_key, chat_id) DO UPDATE SET seen_at=excluded.seen_at""",
-        (account_key, chat_id, now),
-    )
-
-
-def is_mac_attached_chat(db: sqlite3.Connection, account_key: str, chat_id: str) -> bool:
-    return (
-        db.execute(
-            "SELECT 1 FROM mac_attached_task_chats WHERE account_key IN (?,?) AND chat_id=?",
-            (*_account_parameters(account_key), chat_id),
         ).fetchone()
         is not None
     )

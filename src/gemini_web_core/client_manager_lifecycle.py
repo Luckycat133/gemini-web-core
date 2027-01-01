@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from contextlib import suppress
 from typing import Any, Dict, Optional
 
@@ -10,6 +11,7 @@ from .browser_session_cache import (
     _browser_session_source_matches,
     _load_verified_browser_session_cache,
     _proactive_browser_refresh_seconds,
+    _resolve_verified_browser_session_cache_path,
     _verified_browser_session_cache_signature,
     _verified_browser_session_cache_stat,
     prepare_browser_cookie_cache,
@@ -24,10 +26,12 @@ from .client_manager_browser_auth import (
     is_unauthenticated_init_error,
 )
 from .client_manager_health import (
+    _CACHE_STAT_DEBOUNCE_SECONDS as _CACHE_STAT_DEBOUNCE_SECONDS,
     _explicitly_unauthenticated,
     browser_cookie_auto_load_enabled,
     extract_client_abuse_status,
     maybe_schedule_proactive_browser_refresh,
+    read_debounced_cache_stat,
     run_proactive_browser_refresh,
 )
 from .client_manager_models import (
@@ -112,7 +116,14 @@ class ClientManagerLifecycleMixin:
                         retried_closed_reset = True
                         need_closed_reset = True
                     else:
-                        disk_stat = _verified_browser_session_cache_stat()
+                        disk_stat = read_debounced_cache_stat(
+                            self,
+                            resolve_path=_resolve_verified_browser_session_cache_path,
+                            read_stat=_cm_attr(
+                                "_verified_browser_session_cache_stat", _verified_browser_session_cache_stat
+                            ),
+                            debounce_seconds=_CACHE_STAT_DEBOUNCE_SECONDS,
+                        )
                         if (
                             not retried_browser_reload
                             and disk_stat is not None
@@ -334,7 +345,11 @@ class ClientManagerLifecycleMixin:
             self._rate_limit_reset_timestamp = 0.0
             self._rate_limit_streak = 0
             self._rejected_stale_cache_sig = None
-            self._loaded_cache_stat = _verified_browser_session_cache_stat()
+            self._loaded_cache_stat = _cm_attr(
+                "_verified_browser_session_cache_stat", _verified_browser_session_cache_stat
+            )()
+            self._last_cache_stat_check_at = time.monotonic()
+            self._last_cache_stat_path = _resolve_verified_browser_session_cache_path()
             abuse = extract_client_abuse_status(active_client)
             if abuse.get("checked") and abuse.get("is_clean") is False:
                 from .browser_session_cache import clear_bootstrap_cache

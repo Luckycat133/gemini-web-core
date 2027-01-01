@@ -111,11 +111,33 @@ def get_cookie_status() -> Dict[str, Any]:
     cw = _cw_mod()
     if not cw.COOKIE_MANAGER_AVAILABLE:
         return {"available": False, "message": "Cookie Manager 不可用"}
-    status, info = cw.get_cookie_manager().get_cookie_status()
-    return {
+    cookie_mgr = cw.get_cookie_manager()
+    status, info = cookie_mgr.get_cookie_status()
+    result: Dict[str, Any] = {
         **info,
         "available": True,
         "status": status.value,
         "browser_auto_load": cw.browser_cookie_auto_load_enabled(),
         "browser_auth_reason": cw._client_manager.browser_auth_reason,
     }
+    if not result.get("has_cookie") and result["browser_auto_load"]:
+        from .browser_session_cache import inspect_verified_browser_session_cache
+
+        cached = inspect_verified_browser_session_cache()
+        if cached is not None:
+            refresh_threshold = float(getattr(cookie_mgr, "refresh_threshold", 24 * 3600))
+            needs_refresh = (not cached["fresh"]) or cached["age_seconds"] > refresh_threshold
+            result.update(
+                {
+                    "has_cookie": True,
+                    "acquired_at": cached["verified_at"],
+                    "age_hours": cached["age_hours"],
+                    "source": cached["source"],
+                    "status": "expired" if needs_refresh else "valid",
+                    "needs_refresh": needs_refresh,
+                    "cached_session": True,
+                    "cache_path": cached["cache_path"],
+                }
+            )
+            result.pop("message", None)
+    return result

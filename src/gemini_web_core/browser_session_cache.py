@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from .bootstrap_cache import (  # noqa: F401
     _BOOTSTRAP_CACHE_FILENAME as _BOOTSTRAP_CACHE_FILENAME,
@@ -45,7 +45,8 @@ _MAX_CACHE_BYTES = 4 * 1024 * 1024
 
 
 def _default_verified_browser_session_dir() -> Path:
-    return Path.home() / ".local" / "state" / "gemini-web-mcp" / "cookies"
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state").expanduser()
+    return root / "gemini-web-mcp" / "cookies"
 
 
 def _resolve_verified_browser_session_cache_path() -> Optional[Path]:
@@ -179,6 +180,62 @@ def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Option
         if not profile_matches and not source_matches:
             return None
     return normalized_cookies, source
+
+
+def inspect_verified_browser_session_cache() -> Optional[dict[str, Any]]:
+    """Side-effect-free metadata inspection of the verified disk browser session cache.
+
+    Never reads browser databases, mutates environment variables, or returns raw cookie values.
+    Respects PYTEST_CURRENT_TEST / GEMINI_WEB_CLI_NO_CONFIG=1 via cache path resolution.
+    """
+    cache_path = _resolve_verified_browser_session_cache_path()
+    if cache_path is None:
+        return None
+    raw = _read_regular_file_bounded(cache_path)
+    if raw is None:
+        return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    verified_at = payload.get("verified_at")
+    cookies = payload.get("cookies")
+    source = payload.get("source")
+    if (
+        isinstance(verified_at, bool)
+        or not isinstance(verified_at, (int, float))
+        or not math.isfinite(float(verified_at))
+        or not isinstance(cookies, dict)
+        or not isinstance(source, str)
+        or not source.strip()
+    ):
+        return None
+    age_seconds = max(0.0, time.time() - float(verified_at))
+    if age_seconds >= _STALE_BROWSER_SESSION_TTL_SECONDS:
+        return None
+    psid = cookies.get("__Secure-1PSID")
+    if not isinstance(psid, str) or not psid:
+        return None
+    expected_profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip()
+    if expected_profile:
+        cached_profile = payload.get("profile")
+        profile_matches = (
+            isinstance(cached_profile, str) and cached_profile.strip().casefold() == expected_profile.casefold()
+        )
+        source_matches = source.casefold().endswith(f":{expected_profile.casefold()}")
+        if not profile_matches and not source_matches:
+            return None
+    return {
+        "has_cookie": True,
+        "source": source,
+        "verified_at": float(verified_at),
+        "age_seconds": round(age_seconds, 2),
+        "age_hours": round(age_seconds / 3600.0, 2),
+        "fresh": age_seconds < _VERIFIED_BROWSER_SESSION_TTL_SECONDS,
+        "cache_path": str(cache_path),
+    }
 
 
 def _save_verified_browser_session_cache(

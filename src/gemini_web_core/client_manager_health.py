@@ -158,5 +158,30 @@ def _configured_browser_profile() -> _ConfiguredBrowserProfile:
     return {"profile": profile} if profile else {}
 
 
+_CACHE_STAT_DEBOUNCE_SECONDS = 2.0
+
+
+def read_debounced_cache_stat(
+    manager: Any,
+    *,
+    resolve_path: Callable[[], Any],
+    read_stat: Callable[[], Optional[tuple[int, int]]],
+    debounce_seconds: float = _CACHE_STAT_DEBOUNCE_SECONDS,
+) -> Optional[tuple[int, int]]:
+    """Return cached (mtime_ns, size) within the debounce window unless path changed."""
+    cache_path = resolve_path()
+    now_mono = time.monotonic()
+    if (
+        manager._last_cache_stat_check_at > 0.0
+        and cache_path == manager._last_cache_stat_path
+        and (now_mono - manager._last_cache_stat_check_at) < debounce_seconds
+    ):
+        return manager._loaded_cache_stat
+    disk_stat = read_stat()
+    manager._last_cache_stat_check_at = now_mono
+    manager._last_cache_stat_path = cache_path
+    return disk_stat
+
+
 def browser_cookie_auto_load_enabled() -> bool:
     return os.environ.get("GEMINI_BROWSER_AUTO_LOAD", "true").lower() == "true"

@@ -18,6 +18,7 @@ from .process_session_protocol import (
     drain_webchannel_batches,
 )
 from .process_session_shell import (
+    _TRANSIENT_TRANSPORT_CODES as _TRANSIENT_TRANSPORT_CODES,
     _rand_zx,
     invalidate_shell_config_cache,
 )
@@ -26,7 +27,6 @@ from .resilience import parse_retry_after_seconds
 logger = logging.getLogger(__name__)
 
 _PRE_DISPATCH_CONNECT_CODES = frozenset({5, 6, 7, 35})
-_TRANSIENT_TRANSPORT_CODES = frozenset({5, 6, 7, 18, 28, 35, 52, 55, 56, 92})
 
 
 async def post_checked_request(

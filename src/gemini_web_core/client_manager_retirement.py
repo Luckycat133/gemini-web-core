@@ -59,6 +59,8 @@ class ClientManagerRetirementMixin:
             self._auth_retry_failure = None
             self._auth_retry_inputs = None
             self._auth_retry_at = 0.0
+            self._last_cache_stat_check_at = 0.0
+            self._last_cache_stat_path = None
         return client, init_task, owner_loop
 
     def _schedule_retirement(

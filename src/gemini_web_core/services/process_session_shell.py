@@ -44,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_PS_MODELS = frozenset({"auto", "helium", "neon", "carbon"})
 _SHELL_CONFIG_TTL_SECONDS = 1800.0
+_TRANSIENT_TRANSPORT_CODES = frozenset({5, 6, 7, 18, 28, 35, 52, 55, 56, 92})
 
 _MODEL_IDS: dict[str, str] = {
     "auto": "1d44b34bcaa1c04d",
@@ -324,42 +325,74 @@ async def _ensure_shell_config(
             if cached and (now - cached[2]) < _SHELL_CONFIG_TTL_SECONDS:
                 return cached[0], cached[1]
         from curl_cffi.requests import AsyncSession
+        from curl_cffi.requests.exceptions import RequestException
         from ..client_manager import get_configured_proxy
 
         pool_key = f"{account_key}:{_cookie_fingerprint(cookies)}:{get_configured_proxy() or ''}"
-        async with borrow_process_session_http(AsyncSession, lambda: _session_kwargs(cookies), pool_key=pool_key) as (
-            session,
-            mark_unhealthy,
-        ):
-            try:
-                resp = await session.get(
-                    f"{GEMINI_ORIGIN}/app",
-                    headers={"Accept-Language": _accept_language_header(language)},
-                    timeout=20,
-                )
-            except Exception:
-                mark_unhealthy()
-                raise
-            if resp.status_code in {401, 403}:
-                mark_unhealthy()
-                invalidate_shell_config_cache(account_key)
-                raise ProcessSessionAuthError(
-                    f"Gemini web app shell rejected authentication (HTTP {resp.status_code})",
-                    status_code=resp.status_code,
-                )
-            if resp.status_code != 200:
-                raise RuntimeError(f"Failed to fetch Gemini web app shell (HTTP {resp.status_code})")
-            api_key = extract_process_session_api_key(resp.text)
-            if not api_key:
-                raise RuntimeError("Could not discover d2zJAe public API key from Gemini web shell.")
-            server_token = extract_process_session_server_token(resp.text)
-            if not server_token:
-                logger.warning("process_session shell_config missing PI9WOb X-Server-Token")
-            prefix = f"{account_key}:"
-            for stale_key in [k for k in _SHELL_CONFIG_CACHE if k.startswith(prefix) and k != cache_key]:
-                _SHELL_CONFIG_CACHE.pop(stale_key, None)
-            _SHELL_CONFIG_CACHE[cache_key] = (api_key, server_token, time.monotonic())
-            return api_key, server_token
+        max_attempts = 3
+        resp: Any = None
+        for attempt in range(max_attempts):
+            retry_cause = ""
+            async with borrow_process_session_http(
+                AsyncSession, lambda: _session_kwargs(cookies), pool_key=pool_key
+            ) as (session, mark_unhealthy):
+                try:
+                    resp = await session.get(
+                        f"{GEMINI_ORIGIN}/app",
+                        headers={"Accept-Language": _accept_language_header(language)},
+                        timeout=20,
+                    )
+                except Exception as error:
+                    mark_unhealthy()
+                    is_transient = isinstance(error, (TimeoutError, ConnectionError)) or (
+                        isinstance(error, RequestException)
+                        and int(getattr(error, "code", 0)) in _TRANSIENT_TRANSPORT_CODES
+                    )
+                    if not is_transient or attempt == max_attempts - 1:
+                        raise
+                    retry_cause = f"error_type={type(error).__name__} code={int(getattr(error, 'code', 0))}"
+                else:
+                    if resp.status_code in {401, 403}:
+                        mark_unhealthy()
+                        invalidate_shell_config_cache(account_key)
+                        raise ProcessSessionAuthError(
+                            f"Gemini web app shell rejected authentication (HTTP {resp.status_code})",
+                            status_code=resp.status_code,
+                        )
+                    if resp.status_code in {500, 502, 503, 504}:
+                        mark_unhealthy()
+                        if attempt == max_attempts - 1:
+                            raise RuntimeError(f"Failed to fetch Gemini web app shell (HTTP {resp.status_code})")
+                        retry_cause = f"status={resp.status_code}"
+                    elif resp.status_code != 200:
+                        mark_unhealthy()
+                        raise RuntimeError(f"Failed to fetch Gemini web app shell (HTTP {resp.status_code})")
+                    else:
+                        break
+            delay = (
+                0.0
+                if os.environ.get("PYTEST_CURRENT_TEST")
+                else min(0.4 * (2**attempt) + random.uniform(0.0, 0.2), 2.0)
+            )
+            logger.warning(
+                "process_session shell_config_retry attempt=%d %s backoff_s=%.3f",
+                attempt + 1,
+                retry_cause,
+                delay,
+            )
+            if delay > 0:
+                await asyncio.sleep(delay)
+        api_key = extract_process_session_api_key(resp.text)
+        if not api_key:
+            raise RuntimeError("Could not discover d2zJAe public API key from Gemini web shell.")
+        server_token = extract_process_session_server_token(resp.text)
+        if not server_token:
+            logger.warning("process_session shell_config missing PI9WOb X-Server-Token")
+        prefix = f"{account_key}:"
+        for stale_key in [k for k in _SHELL_CONFIG_CACHE if k.startswith(prefix) and k != cache_key]:
+            _SHELL_CONFIG_CACHE.pop(stale_key, None)
+        _SHELL_CONFIG_CACHE[cache_key] = (api_key, server_token, time.monotonic())
+        return api_key, server_token
 
 
 def _resolve_model_params(
