@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.32 (2027-01-01)
+
+- **Auth-init reload & readiness hardening (`client_manager_lifecycle.py`, `client_manager_browser_auth.py`, `remote_chat_cleanup_execution.py`, `services/web_task_approvals_watch.py`):**
+  - Detect `GPRiHf` / `UNAUTHENTICATED` init failures (excluding rate-limit errors) via `is_unauthenticated_init_error()` and route recovery through refreshed on-disk `.cli_browser_session.json` before attempting blocked Chrome DB reads.
+  - Gate client readiness before marking `_initialized = True` so `_explicitly_unauthenticated` clients are never exposed as ready, and reject unauthenticated clients before direct cleanup or approval scan dispatch.
+- **Auth-aware cleanup short-circuit, finite env float guards & approval rollback recheck (`remote_chat_cleanup_manager.py`, `remote_chat_cleanup_execution.py`, `infrastructure/operation_store_cleanup.py`, `services/web_task_approval_actions.py`):**
+  - Short-circuit due remote chat cleanup batches immediately on `ClientAuthenticationRequired`, `AuthError`, and raw unauthenticated RPC `RuntimeError`s instead of hammering remaining queued deletions.
+  - Validate environment float settings with `math.isfinite()` guards and re-check approval state on rollback paths.
+- **Facade contract compatibility & fine-grained modularization (`src/gemini_web_core/`):**
+  - Restore and preserve Round-1 facade exports and dynamic monkeypatch lookups across `client_wrapper`, `client_manager`, `cookie_manager`, `thinking_client`, `rpc_parsers`, `rpc_contracts`, `history`, and `web_task_approvals`, deduplicate `thinking_client` classes and `rpc_parsers_chat_chunks.py`, and eliminate top-level circular imports across all 143 modules.
+  - Split all 29 `> 450L` source files into cohesive single-responsibility modules (all 143 modules `<= 450L`, max `445L`) and sync `README.md` / `README.zh-CN.md` module inventories.
+
 ## 0.1.31 (2027-01-01)
 
 - **Bound unverified Web media cleanup protection (`infrastructure/operation_store_cleanup.py`):**
