@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.31 (2027-01-01)
 
 - **Bound unverified Web media cleanup protection (`infrastructure/operation_store_cleanup.py`):**
   - `is_cleanup_protected()` now ignores abandoned read-back rows older than `GEMINI_UNVERIFIED_MEDIA_PROTECTION_SECONDS` (default `6 * 60 * 60`) so orphaned `media_readback_paused` / `media_identity_incomplete` operations stop shielding their remote Gemini Web chats forever; explicit `cleanup_protected=1` rows keep protecting indefinitely.
   - Cover env parsing, recent-row protection, aged-row expiry, and never-expiring explicit flags in `tests/test_unverified_media_protection_expiry.py`.
+- **Task continuation turn lookup (`infrastructure/operation_store.py`, `infrastructure/operation_store_approvals.py`):**
+  - Add account-scoped read-only `OperationStore.latest_task_input_previous_turn(operation_id)` returning the latest `(previous_response_id, previous_candidate_id)` recorded in `task_inputs` so `gemini-web-mcp` can safely recover Task continuation turns after `begin_task_input()` clears `upstream_response_id` / `upstream_candidate_id`.
+  - Cover empty, multi-row, account-mismatch, and empty-value cases in `tests/test_task_input_recovery.py`.
 
 ## 0.1.30 (2026-12-26)
 
