@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from dataclasses import replace
 import logging
+import sys
 from typing import Any, Iterator
 
 import orjson
-from gemini_webapi.client import ChatSession
 from gemini_webapi.constants import Endpoint, GRPC, MODEL_HEADER_KEY
-from gemini_webapi.types import GeneratedImage
 
-from .services.cleanup_scope import observe_upstream_identity
+from .thinking_client_models import (
+    AnimatedGeneratedImage as AnimatedGeneratedImage,
+    _ObservedChatSession as _ObservedChatSession,
+)
 
 from .constants import (
     resolve_learning_mode_config,
@@ -65,38 +67,10 @@ __all__ = [
 ]
 
 
-class _ObservedChatSession(ChatSession):
-    """Expose SDK metadata as it arrives, including before its first output."""
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        super().__setattr__(name, value)
-        if name in {"metadata", "cid"}:
-            observe_upstream_identity(self)
-
-
-class AnimatedGeneratedImage(GeneratedImage):
-    """GeneratedImage subclass that preserves animated GIF bytes without `-rj` JPEG transcoding."""
-
-    async def _perform_save(
-        self,
-        req_client: Any,
-        path_obj: Any,
-        filename: str,
-        verbose: bool,
-        full_size: bool = True,
-    ) -> str:
-        from gemini_webapi.types.image import Image as BaseImage
-
-        base_url = str(getattr(self, "url", ""))
-        if "=" not in base_url.rsplit("/", 1)[-1]:
-            self.url = f"{base_url}=s0"
-        try:
-            return await BaseImage._perform_save(self, req_client, path_obj, filename, verbose)
-        except Exception:
-            if self.url != base_url:
-                self.url = base_url
-                return await BaseImage._perform_save(self, req_client, path_obj, filename, verbose)
-            raise
+def _tc_current_account_key() -> str | None:
+    tc = sys.modules.get("gemini_web_core.thinking_client")
+    fn = getattr(tc, "current_account_key", current_account_key) if tc is not None else current_account_key
+    return fn()
 
 
 class ThinkingClientTransportMixin:
@@ -109,7 +83,7 @@ class ThinkingClientTransportMixin:
 
     async def _batch_execute(self, *args: Any, **kwargs: Any) -> Any:
         scoped = _mutation_dispatch_owner.get()
-        owner, provider = scoped if scoped else (None, current_account_key)
+        owner, provider = scoped if scoped else (None, _tc_current_account_key)
         readback = _media_readback.get()
         if readback is not None and not readback.active:
             readback = None
@@ -124,8 +98,6 @@ class ThinkingClientTransportMixin:
             kwargs["close_on_error"] = False
         else:
             kwargs["close_on_error"] = False
-        import sys
-
         _gc = getattr(sys.modules.get("gemini_web_core.thinking_client"), "GeminiClient", None)
         try:
             if _gc is not None and hasattr(_gc, "_batch_execute"):
@@ -149,8 +121,6 @@ class ThinkingClientTransportMixin:
         return result
 
     def _parse_rpc_results(self, response_text: str, target_id: str) -> Iterator[Any]:
-        import sys
-
         _gc = getattr(sys.modules.get("gemini_web_core.thinking_client"), "GeminiClient", None)
         _base_iter = (
             _gc._parse_rpc_results(self, response_text, target_id)

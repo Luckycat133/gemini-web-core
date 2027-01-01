@@ -13,9 +13,10 @@ from typing import Any, AsyncGenerator, Iterator
 from gemini_webapi.client import ChatSession, GeminiClient
 from gemini_webapi.constants import Model
 from gemini_webapi.exceptions import UsageLimitExceededError, TimeoutError as SDKTimeoutError
-from gemini_webapi.types import AvailableModel, GeneratedImage, ModelOutput
+from gemini_webapi.types import AvailableModel, ModelOutput
 
 from .services.cleanup_scope import observe_upstream_identity
+from .thinking_client_models import AnimatedGeneratedImage as AnimatedGeneratedImage, _ObservedChatSession
 
 from .constants import (
     gemini_4_model_family,
@@ -77,38 +78,11 @@ __all__ = [
 ]
 
 
-class _ObservedChatSession(ChatSession):
-    """Expose SDK metadata as it arrives, including before its first output."""
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        super().__setattr__(name, value)
-        if name in {"metadata", "cid"}:
-            observe_upstream_identity(self)
-
-
-class AnimatedGeneratedImage(GeneratedImage):
-    """GeneratedImage subclass that preserves animated GIF bytes without `-rj` JPEG transcoding."""
-
-    async def _perform_save(
-        self,
-        req_client: Any,
-        path_obj: Any,
-        filename: str,
-        verbose: bool,
-        full_size: bool = True,
-    ) -> str:
-        from gemini_webapi.types.image import Image as BaseImage
-
-        base_url = str(getattr(self, "url", ""))
-        if "=" not in base_url.rsplit("/", 1)[-1]:
-            self.url = f"{base_url}=s0"
-        try:
-            return await BaseImage._perform_save(self, req_client, path_obj, filename, verbose)
-        except Exception:
-            if self.url != base_url:
-                self.url = base_url
-                return await BaseImage._perform_save(self, req_client, path_obj, filename, verbose)
-            raise
+def _tc_attr(name: str, default: Any) -> Any:
+    tc = sys.modules.get("gemini_web_core.thinking_client")
+    if tc is not None and hasattr(tc, name):
+        return getattr(tc, name)
+    return default
 
 
 class ThinkingClientGenerationMixin:
@@ -252,9 +226,9 @@ class ThinkingClientGenerationMixin:
         else:
             requested_name = str(getattr(requested, "model_name", ""))
             selected = self._resolve_policy_model(requested)
-        account = current_account_key()
+        account = _tc_attr("current_account_key", current_account_key)()
         policy = current_model_policy()
-        store = ModelPolicyStore()
+        store = _tc_attr("ModelPolicyStore", ModelPolicyStore)()
         request_started = store.clock()
         family = _policy_family(selected)
         tier = account_model_tier(self)
@@ -396,7 +370,7 @@ class ThinkingClientGenerationMixin:
                 family == "flash"
                 and policy.purpose == "query"
                 and account
-                and current_account_key() == account
+                and _tc_attr("current_account_key", current_account_key)() == account
                 and not kwargs.get("deep_research")
                 and basic_thinking
                 and not kwargs.get("req_file_data")
@@ -422,7 +396,7 @@ class ThinkingClientGenerationMixin:
                 and not (options and options.learning_mode_id)
                 and not _video_generation.get()
                 and account
-                and current_account_key() == account
+                and _tc_attr("current_account_key", current_account_key)() == account
             ):
                 store.clear_flash_exhausted(account, observed_before=request_started)
 

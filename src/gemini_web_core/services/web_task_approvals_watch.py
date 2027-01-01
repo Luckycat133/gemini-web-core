@@ -110,12 +110,12 @@ async def watch_web_task_approvals() -> None:
             if _attr("_YIELD_TO_LOCAL_GATEWAY").get():
                 if await _attr("_local_gateway_running_async")():
                     gateway_absent_checks = 0
-                    await asyncio.sleep(30.0)
+                    await _attr("asyncio", asyncio).sleep(30.0)
                     continue
                 gateway_absent_checks += 1
                 if gateway_absent_checks < 2:
                     # Avoid a multi-MCP thundering herd during brief gateway restarts.
-                    await asyncio.sleep(30.0)
+                    await _attr("asyncio", asyncio).sleep(30.0)
                     continue
             explicit_poll = bool(os.environ.get("GEMINI_TASK_APPROVAL_POLL_SECONDS", "").strip())
             sleep_seconds = _attr("_approval_poll_seconds")()
@@ -270,7 +270,7 @@ async def watch_web_task_approvals() -> None:
                             sleep_seconds * (2 ** min(consecutive_failures - 1, 3)),
                             _attr("_WATCHER_MAX_BACKOFF_SECONDS"),
                         )
-            await asyncio.sleep(sleep_seconds)
+            await _attr("asyncio", asyncio).sleep(sleep_seconds)
     finally:
         watcher.cancel_inflight_mac_approvals()
         await connection.close()

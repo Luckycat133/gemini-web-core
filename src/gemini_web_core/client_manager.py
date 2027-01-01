@@ -22,6 +22,7 @@ from .browser_session_cache import (
     _verified_browser_session_cache_path as _verified_browser_session_cache_path,
     _verified_browser_session_cache_signature as _verified_browser_session_cache_signature,
     _verified_browser_session_cache_stat as _verified_browser_session_cache_stat,
+    invalidate_verified_browser_session_cache as invalidate_verified_browser_session_cache,
     isolated_worker_cookie_cache as isolated_worker_cookie_cache,
     prepare_browser_cookie_cache as prepare_browser_cookie_cache,
 )

@@ -42,6 +42,8 @@ from .web_task_approval_cua import (
     _run_cua_action as _run_cua_action,
     _run_cua_tool as _run_cua_tool,
     mac_app_ax_backend_status as mac_app_ax_backend_status,
+    native_macos_ax_available as native_macos_ax_available,
+    run_native_ax_tool as run_native_ax_tool,
 )
 from .web_task_approval_mac import (
     _approve_mac_gemini_app_card_locked as _approve_mac_gemini_app_card_locked,

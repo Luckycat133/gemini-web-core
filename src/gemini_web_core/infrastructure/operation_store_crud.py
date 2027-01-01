@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
 
 from gemini_web_core.constants import OMNI_VIDEO_API_BACKEND
 from .account_identity import current_account_key, omni_video_api_key, omni_video_owner
 from .operation_schema import OperationRecord, _account_parameters, _record_from_row
+
+
+def _current_account_key() -> str | None:
+    facade = sys.modules.get("gemini_web_core.infrastructure.operation_store")
+    fn = getattr(facade, "current_account_key", current_account_key) if facade is not None else current_account_key
+    return fn()
 
 
 def select_operation(db: sqlite3.Connection, operation_id: str) -> sqlite3.Row | None:
@@ -30,7 +37,7 @@ def create_operation(
     thinking_level: str | None = None,
     now: float,
 ) -> None:
-    account = current_account_key()
+    account = _current_account_key()
     db.execute(
         """INSERT INTO operations
         (operation_id, operation, state, phase, created_at, updated_at, verification_status,
@@ -77,7 +84,9 @@ def create_or_get_operation(
 ) -> tuple[OperationRecord, bool]:
     """Atomically claim a caller handle; never replace an existing claim."""
     account = (
-        omni_video_owner(omni_video_api_key()) if effective_backend == OMNI_VIDEO_API_BACKEND else current_account_key()
+        omni_video_owner(omni_video_api_key())
+        if effective_backend == OMNI_VIDEO_API_BACKEND
+        else _current_account_key()
     )
     if (source_operation_id is None) != (source_artifact_id is None):
         raise ValueError("image lineage requires both source operation and artifact IDs")

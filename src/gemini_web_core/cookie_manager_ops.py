@@ -457,10 +457,11 @@ class CookieManagerOpsMixin:
         from .domain.results import DomainErrorCode, classify_exception
 
         reasons: set[str] = set()
+        time_mod = getattr(_cm_mod(), "time", time)
         for source, cookies in candidates:
-            deadline = time.monotonic() + 30
+            deadline = time_mod.monotonic() + 30
             for attempt in range(2):
-                remaining = deadline - time.monotonic()
+                remaining = deadline - time_mod.monotonic()
                 if remaining <= 0:
                     reasons.add("BROWSER_COOKIE_AUTH_UNVERIFIED")
                     break

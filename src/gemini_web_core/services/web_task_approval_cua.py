@@ -22,13 +22,42 @@ def _parent():
     return parent
 
 
+def _resolve_ax_attr(name: str, fallback: Any) -> Any:
+    for mod_name in (
+        "gemini_web_core.services.web_task_approvals",
+        "gemini_web_core.services.web_task_approval_actions",
+    ):
+        mod = sys.modules.get(mod_name)
+        if mod is not None and hasattr(mod, name):
+            candidate = getattr(mod, name)
+            if candidate is not fallback:
+                return candidate
+    return fallback
+
+
+def _resolve_platform() -> str:
+    for mod_name in (
+        "gemini_web_core.services.web_task_approvals",
+        "gemini_web_core.services.web_task_approval_actions",
+    ):
+        mod = sys.modules.get(mod_name)
+        mod_sys = getattr(mod, "sys", None) if mod is not None else None
+        if mod_sys is not None and hasattr(mod_sys, "platform"):
+            plat = getattr(mod_sys, "platform")
+            if plat != sys.platform:
+                return str(plat)
+    return sys.platform
+
+
 def mac_app_ax_backend_status() -> str:
-    if sys.platform != "darwin":
+    if _resolve_platform() != "darwin":
         return "unsupported"
     pref = os.environ.get("GEMINI_MAC_APP_AX_BACKEND", "auto").strip().lower()
-    if pref != "cua-driver" and native_macos_ax_available():
+    native_avail_fn = _resolve_ax_attr("native_macos_ax_available", native_macos_ax_available)
+    cua_bin_fn = _resolve_ax_attr("_cua_driver_bin", _cua_driver_bin)
+    if pref != "cua-driver" and native_avail_fn():
         return "native"
-    if pref != "native" and _cua_driver_bin():
+    if pref != "native" and cua_bin_fn():
         return "cua-driver"
     return "unavailable"
 
@@ -46,10 +75,9 @@ async def _run_cua_action(tool: str, payload: dict[str, Any], *, timeout: float 
 
 
 async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any] | None:
-    wta = sys.modules.get("gemini_web_core.services.web_task_approvals")
-    platform = getattr(getattr(wta, "sys", sys), "platform", sys.platform)
-    native_fn = getattr(wta, "run_native_ax_tool", run_native_ax_tool) if wta is not None else run_native_ax_tool
-    cua_bin_fn = getattr(wta, "_cua_driver_bin", _cua_driver_bin) if wta is not None else _cua_driver_bin
+    platform = _resolve_platform()
+    native_fn = _resolve_ax_attr("run_native_ax_tool", run_native_ax_tool)
+    cua_bin_fn = _resolve_ax_attr("_cua_driver_bin", _cua_driver_bin)
     pref = os.environ.get("GEMINI_MAC_APP_AX_BACKEND", "auto").strip().lower()
     if platform == "darwin" and pref != "cua-driver":
         try:

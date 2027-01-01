@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
-import logging
 from typing import Any
 
 from ..domain.conversations import is_valid_remote_chat_id
@@ -15,8 +15,6 @@ from .rpc_parsers_base import (
 )
 from .task_confirmation import native_clarification_card, native_confirmation_card, parse_confirmation_replies
 from .task_setup import parse_app_setup_card
-
-logger = logging.getLogger(__name__)
 
 
 def parse_music_chat_turn_evidence(body: Any, *, rid: str, rcid: str) -> RPCParseResult:
@@ -672,8 +670,6 @@ def _remy_trigger(number: int, raw: Any) -> dict[str, Any]:
 
 def parse_remy_schedule_object(raw: Any, **_: Any) -> RPCParseResult:
     """Normalize one Schedule; unrecognized shapes are never editable."""
-    import hashlib
-
     try:
         if not isinstance(raw, list) or not raw:
             raise ValueError("Invalid object")
