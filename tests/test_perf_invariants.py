@@ -12,6 +12,7 @@ import pytest
 
 from gemini_web_core.infrastructure.operation_store import OperationStore
 from gemini_web_core.infrastructure.redaction import REDACTED, REDACTED_HOME, redact_text
+from gemini_web_core.infrastructure.rpc_parsers_base import _extract_parts
 
 
 def test_redaction_fast_path_catches_every_secret_class() -> None:
@@ -55,13 +56,17 @@ def test_operation_store_persistent_conn_rejects_symlink_swap_and_detects_extern
         with pytest.raises(RuntimeError, match="newer than supported"):
             store.get("op_1")
 
-        # Restore valid version, verify store works again, then swap file with symlink -> must refuse
-        ext = sqlite3.connect(db_path)
+        # Write path must also rollback BEGIN IMMEDIATE and evict connection so external writers are never blocked
+        with pytest.raises(RuntimeError, match="newer than supported"):
+            store.create("op_2", "gemini_generate_video")
+        assert getattr(store._local, "entry", None) is None
+
+        ext_write = sqlite3.connect(db_path, timeout=0.2)
         try:
-            ext.execute("PRAGMA user_version = 6")
-            ext.commit()
+            ext_write.execute("PRAGMA user_version = 6")
+            ext_write.commit()
         finally:
-            ext.close()
+            ext_write.close()
         assert store.get("op_1") is not None
 
         victim = tmp_path / "victim.sqlite3"
@@ -72,6 +77,16 @@ def test_operation_store_persistent_conn_rejects_symlink_swap_and_detects_extern
             store.get("op_1")
     finally:
         store.close()
+
+
+def test_extract_parts_falls_through_to_ndjson_on_partial_frame_length_mismatch() -> None:
+    f1 = '[["wrb.fr","rpc1","ok"]]'
+    f2 = '[["wrb.fr","rpc2","🎬"]]'
+    boq = f")]}}'\n\n{len(f1) + 1}\n{f1}\n{len(f2) + 2}\n{f2}\n"
+    parts = _extract_parts(boq)
+    assert len(parts) == 2
+    assert parts[0][1] == "rpc1"
+    assert parts[1][1] == "rpc2" and parts[1][2] == "🎬"
 
 
 def test_standalone_cookie_manager_cold_import_has_no_circular_import() -> None:

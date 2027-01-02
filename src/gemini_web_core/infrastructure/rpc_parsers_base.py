@@ -109,7 +109,7 @@ def _extract_parts(response_text: str) -> list[Any]:
         elif isinstance(parsed, dict):
             framed.append(parsed)
         pos = chunk_end
-    if framed:
+    if framed and not content[pos:].strip():
         return framed
 
     # 3. Fallback: NDJSON line-by-line extraction (handles mismatched length headers cleanly)

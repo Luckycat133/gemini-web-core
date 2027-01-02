@@ -79,100 +79,105 @@ def initialize_schema(connection: sqlite3.Connection, *, read_only: bool = False
     except sqlite3.OperationalError:
         pass
     connection.execute("BEGIN IMMEDIATE")
-    version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version > SCHEMA_VERSION:
-        raise RuntimeError("operation database schema is newer than supported")
-    connection.execute(
-        """CREATE TABLE IF NOT EXISTS operations (
-            operation_id TEXT PRIMARY KEY, operation TEXT NOT NULL,
-            state TEXT NOT NULL, phase TEXT NOT NULL,
-            created_at REAL NOT NULL, updated_at REAL NOT NULL,
-            upstream_chat_id TEXT, upstream_operation_id TEXT,
-            verification_status TEXT NOT NULL,
-            retain_chat INTEGER NOT NULL DEFAULT 1, delete_after_seconds INTEGER,
-            cleanup_state TEXT NOT NULL DEFAULT 'not_scheduled',
-            cleanup_protected INTEGER NOT NULL DEFAULT 1,
-            requested_model TEXT, thinking_level TEXT
-        )"""
-    )
-    columns = {row[1] for row in connection.execute("PRAGMA table_info(operations)")}
-    column_migrations: tuple[tuple[int, frozenset[str], frozenset[str], tuple[tuple[str, str], ...]], ...] = (
-        (
-            2,
-            frozenset(_V1_COLUMNS),
-            frozenset(_V2_COLUMNS),
+    try:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError("operation database schema is newer than supported")
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS operations (
+                operation_id TEXT PRIMARY KEY, operation TEXT NOT NULL,
+                state TEXT NOT NULL, phase TEXT NOT NULL,
+                created_at REAL NOT NULL, updated_at REAL NOT NULL,
+                upstream_chat_id TEXT, upstream_operation_id TEXT,
+                verification_status TEXT NOT NULL,
+                retain_chat INTEGER NOT NULL DEFAULT 1, delete_after_seconds INTEGER,
+                cleanup_state TEXT NOT NULL DEFAULT 'not_scheduled',
+                cleanup_protected INTEGER NOT NULL DEFAULT 1,
+                requested_model TEXT, thinking_level TEXT
+            )"""
+        )
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(operations)")}
+        column_migrations: tuple[tuple[int, frozenset[str], frozenset[str], tuple[tuple[str, str], ...]], ...] = (
             (
-                ("retain_chat", "INTEGER NOT NULL DEFAULT 1"),
-                ("delete_after_seconds", "INTEGER"),
-                ("cleanup_state", "TEXT NOT NULL DEFAULT 'not_scheduled'"),
+                2,
+                frozenset(_V1_COLUMNS),
+                frozenset(_V2_COLUMNS),
+                (
+                    ("retain_chat", "INTEGER NOT NULL DEFAULT 1"),
+                    ("delete_after_seconds", "INTEGER"),
+                    ("cleanup_state", "TEXT NOT NULL DEFAULT 'not_scheduled'"),
+                ),
             ),
-        ),
-        (3, frozenset(_V2_COLUMNS), frozenset(_V3_COLUMNS), (("cleanup_protected", "INTEGER NOT NULL DEFAULT 1"),)),
-        (
-            4,
-            frozenset(_V3_COLUMNS),
-            frozenset(_V4_COLUMNS),
-            (("requested_model", "TEXT"), ("thinking_level", "TEXT")),
-        ),
-        (
-            5,
-            frozenset(_V4_COLUMNS),
-            frozenset(_V5_COLUMNS),
-            tuple(
-                (column, "INTEGER" if column == "worker_pid" else "REAL" if column == "heartbeat_at" else "TEXT")
-                for column in sorted(_MEDIA_COLUMNS)
+            (3, frozenset(_V2_COLUMNS), frozenset(_V3_COLUMNS), (("cleanup_protected", "INTEGER NOT NULL DEFAULT 1"),)),
+            (
+                4,
+                frozenset(_V3_COLUMNS),
+                frozenset(_V4_COLUMNS),
+                (("requested_model", "TEXT"), ("thinking_level", "TEXT")),
             ),
-        ),
-        (
-            6,
-            frozenset(_V5_COLUMNS),
-            frozenset(_COLUMNS),
-            (("account_key", "TEXT"), ("account_binding_pending", "INTEGER NOT NULL DEFAULT 0")),
-        ),
-    )
-    for target_version, expected_before, expected_after, additions in column_migrations:
-        if version < target_version and columns == expected_before:
-            for column_name, column_spec in additions:
-                connection.execute(f"ALTER TABLE operations ADD COLUMN {column_name} {column_spec}")
-            columns = set(expected_after)
-    if columns != _COLUMNS:
-        raise RuntimeError("operation database schema is incompatible")
-    if version < SCHEMA_VERSION:
-        connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-    for ddl in (
-        """CREATE TABLE IF NOT EXISTS task_schedule_guards (
-            account_key TEXT NOT NULL, schedule_id TEXT NOT NULL, chat_id TEXT NOT NULL,
-            observed_at REAL NOT NULL, PRIMARY KEY(account_key,schedule_id))""",
-        """CREATE TABLE IF NOT EXISTS operation_artifacts (
-            operation_id TEXT NOT NULL, artifact_id TEXT NOT NULL,
-            kind TEXT NOT NULL, mime_type TEXT NOT NULL, local_path TEXT NOT NULL,
-            size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
-            PRIMARY KEY (operation_id, artifact_id))""",
-        """CREATE TABLE IF NOT EXISTS task_file_manifests (
-            operation_id TEXT PRIMARY KEY, account_key TEXT NOT NULL,
-            response_id TEXT NOT NULL, candidate_id TEXT NOT NULL, file_count INTEGER NOT NULL)""",
-        """CREATE TABLE IF NOT EXISTS task_inputs (
-            operation_id TEXT NOT NULL, input_id TEXT NOT NULL, account_key TEXT NOT NULL,
-            previous_response_id TEXT NOT NULL, previous_candidate_id TEXT NOT NULL,
-            created_at REAL NOT NULL, PRIMARY KEY (operation_id,input_id))""",
-        """CREATE TABLE IF NOT EXISTS web_task_approval_claims (
-            account_key TEXT NOT NULL, chat_id TEXT NOT NULL, response_id TEXT NOT NULL,
-            candidate_id TEXT NOT NULL, state TEXT NOT NULL,
-            PRIMARY KEY (account_key,chat_id,response_id,candidate_id))""",
-        """CREATE TABLE IF NOT EXISTS web_task_delete_claims (
-            account_key TEXT NOT NULL, chat_id TEXT NOT NULL, title_digest TEXT NOT NULL,
-            PRIMARY KEY (account_key,chat_id,title_digest))""",
-        """CREATE TABLE IF NOT EXISTS mac_attached_task_chats (
-            account_key TEXT NOT NULL, chat_id TEXT NOT NULL, seen_at REAL NOT NULL,
-            PRIMARY KEY (account_key,chat_id))""",
-        "CREATE INDEX IF NOT EXISTS idx_mac_attached_seen_at ON mac_attached_task_chats(seen_at)",
-        """CREATE TABLE IF NOT EXISTS operation_image_sources (
-            operation_id TEXT PRIMARY KEY, source_operation_id TEXT NOT NULL, source_artifact_id TEXT NOT NULL)""",
-        """CREATE TRIGGER IF NOT EXISTS operation_image_sources_delete AFTER DELETE ON operations
-            BEGIN DELETE FROM operation_image_sources WHERE operation_id=OLD.operation_id; END""",
-    ):
-        connection.execute(ddl)
-    connection.commit()
+            (
+                5,
+                frozenset(_V4_COLUMNS),
+                frozenset(_V5_COLUMNS),
+                tuple(
+                    (column, "INTEGER" if column == "worker_pid" else "REAL" if column == "heartbeat_at" else "TEXT")
+                    for column in sorted(_MEDIA_COLUMNS)
+                ),
+            ),
+            (
+                6,
+                frozenset(_V5_COLUMNS),
+                frozenset(_COLUMNS),
+                (("account_key", "TEXT"), ("account_binding_pending", "INTEGER NOT NULL DEFAULT 0")),
+            ),
+        )
+        for target_version, expected_before, expected_after, additions in column_migrations:
+            if version < target_version and columns == expected_before:
+                for column_name, column_spec in additions:
+                    connection.execute(f"ALTER TABLE operations ADD COLUMN {column_name} {column_spec}")
+                columns = set(expected_after)
+        if columns != _COLUMNS:
+            raise RuntimeError("operation database schema is incompatible")
+        if version < SCHEMA_VERSION:
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        for ddl in (
+            """CREATE TABLE IF NOT EXISTS task_schedule_guards (
+                account_key TEXT NOT NULL, schedule_id TEXT NOT NULL, chat_id TEXT NOT NULL,
+                observed_at REAL NOT NULL, PRIMARY KEY(account_key,schedule_id))""",
+            """CREATE TABLE IF NOT EXISTS operation_artifacts (
+                operation_id TEXT NOT NULL, artifact_id TEXT NOT NULL,
+                kind TEXT NOT NULL, mime_type TEXT NOT NULL, local_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
+                PRIMARY KEY (operation_id, artifact_id))""",
+            """CREATE TABLE IF NOT EXISTS task_file_manifests (
+                operation_id TEXT PRIMARY KEY, account_key TEXT NOT NULL,
+                response_id TEXT NOT NULL, candidate_id TEXT NOT NULL, file_count INTEGER NOT NULL)""",
+            """CREATE TABLE IF NOT EXISTS task_inputs (
+                operation_id TEXT NOT NULL, input_id TEXT NOT NULL, account_key TEXT NOT NULL,
+                previous_response_id TEXT NOT NULL, previous_candidate_id TEXT NOT NULL,
+                created_at REAL NOT NULL, PRIMARY KEY (operation_id,input_id))""",
+            """CREATE TABLE IF NOT EXISTS web_task_approval_claims (
+                account_key TEXT NOT NULL, chat_id TEXT NOT NULL, response_id TEXT NOT NULL,
+                candidate_id TEXT NOT NULL, state TEXT NOT NULL,
+                PRIMARY KEY (account_key,chat_id,response_id,candidate_id))""",
+            """CREATE TABLE IF NOT EXISTS web_task_delete_claims (
+                account_key TEXT NOT NULL, chat_id TEXT NOT NULL, title_digest TEXT NOT NULL,
+                PRIMARY KEY (account_key,chat_id,title_digest))""",
+            """CREATE TABLE IF NOT EXISTS mac_attached_task_chats (
+                account_key TEXT NOT NULL, chat_id TEXT NOT NULL, seen_at REAL NOT NULL,
+                PRIMARY KEY (account_key,chat_id))""",
+            "CREATE INDEX IF NOT EXISTS idx_mac_attached_seen_at ON mac_attached_task_chats(seen_at)",
+            """CREATE TABLE IF NOT EXISTS operation_image_sources (
+                operation_id TEXT PRIMARY KEY, source_operation_id TEXT NOT NULL, source_artifact_id TEXT NOT NULL)""",
+            """CREATE TRIGGER IF NOT EXISTS operation_image_sources_delete AFTER DELETE ON operations
+                BEGIN DELETE FROM operation_image_sources WHERE operation_id=OLD.operation_id; END""",
+        ):
+            connection.execute(ddl)
+        connection.commit()
+    except BaseException:
+        with suppress(Exception):
+            connection.rollback()
+        raise
 
 
 class OperationStore(OperationStoreLifecycleMixin, OperationStoreMediaMixin):
@@ -220,11 +225,15 @@ class OperationStore(OperationStoreLifecycleMixin, OperationStoreMediaMixin):
                     ):
                         cur_ver = conn.execute("PRAGMA data_version").fetchone()[0]
                         if cur_ver != data_ver:
-                            if read_only:
-                                if not self._read_schema_ready(conn):
-                                    self._initialize_schema(conn, read_only=True)
-                            else:
-                                self._initialize_schema(conn, read_only=False)
+                            try:
+                                if read_only:
+                                    if not self._read_schema_ready(conn):
+                                        self._initialize_schema(conn, read_only=True)
+                                else:
+                                    self._initialize_schema(conn, read_only=False)
+                            except BaseException:
+                                self._evict_local_conn()
+                                raise
                             self._local.entry = (conn, cached_path, file_id, parent_id, cur_ver)
                         return conn
                 except (OSError, sqlite3.Error):
