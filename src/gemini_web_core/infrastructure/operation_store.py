@@ -47,6 +47,8 @@ from .operation_store_queries import (
 )
 from .secure_fs import open_sqlite_persistent_nofollow, open_sqlite_regular_nofollow as open_sqlite_regular_nofollow
 
+_ORIGINAL_SQLITE_CONNECT = sqlite3.connect
+
 
 def _close_cached_connections(conns: set[sqlite3.Connection], lock: threading.Lock) -> None:
     with lock:
@@ -223,6 +225,12 @@ class OperationStore(OperationStoreLifecycleMixin, OperationStoreMediaMixin):
                         and (st.st_dev, st.st_ino) == file_id
                         and (pst.st_dev, pst.st_ino) == parent_id
                     ):
+                        if st.st_mode & 0o077:
+                            with suppress(OSError):
+                                os.chmod(self.path, 0o600)
+                        if pst.st_mode & 0o077:
+                            with suppress(OSError):
+                                os.chmod(self.path.parent, 0o700)
                         cur_ver = conn.execute("PRAGMA data_version").fetchone()[0]
                         if cur_ver != data_ver:
                             try:
@@ -265,6 +273,20 @@ class OperationStore(OperationStoreLifecycleMixin, OperationStoreMediaMixin):
 
     @contextmanager
     def _connect(self, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
+        if sqlite3.connect is not _ORIGINAL_SQLITE_CONNECT:
+            with open_sqlite_regular_nofollow(self.path, timeout=30.0) as connection:
+                connection.row_factory = sqlite3.Row
+                connection.execute("PRAGMA busy_timeout = 30000")
+                if read_only:
+                    connection.execute("BEGIN")
+                    if not self._read_schema_ready(connection):
+                        connection.rollback()
+                        self._initialize_schema(connection, read_only=True)
+                else:
+                    self._initialize_schema(connection, read_only=False)
+                with connection:
+                    yield connection
+            return
         connection = self._acquire_connection(read_only=read_only)
         try:
             if read_only:

@@ -38,7 +38,9 @@ def test_redaction_fast_path_catches_every_secret_class() -> None:
     assert redact_text(clean) == clean
 
 
-def test_operation_store_persistent_conn_rejects_symlink_swap_and_detects_external_write(tmp_path: Path) -> None:
+def test_operation_store_persistent_conn_rejects_symlink_swap_and_detects_external_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     db_path = tmp_path / "ops.sqlite3"
     store = OperationStore(db_path)
     try:
@@ -68,6 +70,24 @@ def test_operation_store_persistent_conn_rejects_symlink_swap_and_detects_extern
         finally:
             ext_write.close()
         assert store.get("op_1") is not None
+
+        # Weakened permissions on cached DB file are re-hardened on fast-path hit
+        db_path.chmod(0o666)
+        assert store.get("op_1") is not None
+        assert (db_path.stat().st_mode & 0o077) == 0
+
+        # Monkeypatched sqlite3.connect bypasses persistent cache
+        calls: list[Path] = []
+        orig_connect = sqlite3.connect
+
+        def _spy_connect(target: object, *args: object, **kwargs: object) -> sqlite3.Connection:
+            calls.append(Path(str(target)))
+            return orig_connect(target, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(sqlite3, "connect", _spy_connect)
+        assert store.get("op_1") is not None
+        assert calls == [db_path]
+        monkeypatch.setattr(sqlite3, "connect", orig_connect)
 
         victim = tmp_path / "victim.sqlite3"
         victim.write_bytes(b"")
