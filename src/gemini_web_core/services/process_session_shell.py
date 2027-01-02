@@ -113,6 +113,9 @@ _PROCESS_SESSION_ATTACHMENT_MIME_TYPES: dict[str, str] = {
     ".heif": "image/heif",
     ".pdf": "application/pdf",
 }
+_HELIUM_ALIASES = frozenset(
+    "helium hydrogen gemini-4-helium gemini-4-hydrogen gemini-helium gemini-hydrogen 氦 gemini-氦 氢 gemini-氢".split()
+)
 
 
 def _process_session_attachment_mime_type(path: str | Path) -> str | None:
@@ -123,6 +126,40 @@ def _process_session_attachment_mime_type(path: str | Path) -> str | None:
 def supports_process_session_files(files: list[str]) -> bool:
     """Check whether all files use MIME types supported by native Chat."""
     return all(_process_session_attachment_mime_type(path) is not None for path in files)
+
+
+def _expected_psid_hash() -> str | None:
+    psid = (os.environ.get("GEMINI_PSID") or "").strip()
+    return hashlib.sha256(psid.encode("utf-8")).hexdigest() if psid else None
+
+
+def _client_psid_hash(client: Any) -> str | None:
+    cookies = getattr(client, "cookies", None)
+    if not isinstance(cookies, Mapping):
+        return None
+    psid = str(cookies.get("__Secure-1PSID") or "").strip()
+    return hashlib.sha256(psid.encode("utf-8")).hexdigest() if psid else None
+
+
+def _assert_attachment_scope(
+    client: Any,
+    *,
+    expected_account: str | None = None,
+    expected_session: Any = None,
+    expected_push_id: Any = None,
+) -> None:
+    if getattr(client, "_running", True) is False:
+        raise ProcessSessionAttachmentScopeChanged("Chat session closed before dispatch.")
+    if expected_session is not None and getattr(client, "_live_client", None) is not expected_session:
+        raise ProcessSessionAttachmentScopeChanged("Chat session changed before dispatch.")
+    if expected_push_id is not None and getattr(client, "push_id", None) != expected_push_id:
+        raise ProcessSessionAttachmentScopeChanged("Chat push_id changed before dispatch.")
+    actual_hash = _client_psid_hash(client)
+    if expected_account and (not actual_hash or actual_hash != expected_account):
+        raise ProcessSessionAttachmentScopeChanged("Chat account changed before dispatch.")
+    expected_env_hash = _expected_psid_hash()
+    if expected_env_hash and (not actual_hash or actual_hash != expected_env_hash):
+        raise ProcessSessionAttachmentScopeChanged("Chat account changed before dispatch.")
 
 
 async def _upload_process_session_files(
@@ -147,15 +184,18 @@ async def _upload_process_session_files(
             not owner
             or current_account_key() != owner
             or not getattr(client, "_running", False)
-            or client._live_client is not session
-            or hashlib.sha256(str(client.cookies.get("__Secure-1PSID", "")).encode()).hexdigest() != owner
             or not isinstance(push_id, str)
             or not push_id
             or len(push_id) > 512
             or any(c.isspace() or ord(c) < 32 for c in push_id)
-            or getattr(client, "push_id", None) != push_id
         ):
             raise ProcessSessionAttachmentScopeChanged("Chat attachment account or client changed.")
+        _assert_attachment_scope(
+            client,
+            expected_account=owner,
+            expected_session=session,
+            expected_push_id=push_id,
+        )
         try:
             from gemini_webapi.constants import AccountStatus
         except ImportError:
@@ -266,31 +306,15 @@ def _resolve_model_id(client: Any, model: str) -> str:
                 return mid
             if normalized == "auto" and (name in {"gemini-自动", "gemini-auto", "auto", "自动"} or "自动" in name):
                 return mid
-            if normalized in {
-                "helium",
-                "hydrogen",
-                "gemini-4-helium",
-                "gemini-4-hydrogen",
-                "氦",
-                "gemini-氦",
-                "氢",
-                "gemini-氢",
-            } and any(token in name or token in desc for token in ("helium", "hydrogen", "氦", "氢")):
+            if normalized in _HELIUM_ALIASES and any(
+                token in name or token in desc for token in ("helium", "hydrogen", "氦", "氢")
+            ):
                 return mid
             if normalized in {"neon", "carbon", "argon"} and (normalized in name or normalized in desc):
                 return mid
     if normalized in _MODEL_IDS:
         return _MODEL_IDS[normalized]
-    if normalized in {
-        "gemini-4-helium",
-        "gemini-helium",
-        "氦",
-        "gemini-氦",
-        "gemini-4-hydrogen",
-        "gemini-hydrogen",
-        "氢",
-        "gemini-氢",
-    }:
+    if normalized in _HELIUM_ALIASES:
         return _MODEL_IDS["helium"]
     if normalized in {"argon", "gemini-argon", "gemini-4-argon"}:
         return _MODEL_IDS["carbon"]

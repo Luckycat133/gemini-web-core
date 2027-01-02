@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
-from gemini_web_core.services.process_session_dispatch import supports_process_session_files
 from gemini_web_core.services.process_session_protocol import (
     ProcessSessionFile,
     build_init_frame,
     build_prompt_frame,
 )
+from gemini_web_core.services.process_session_shell import supports_process_session_files
 
 _SUPPORTED_EXTENSIONS = [
     ".txt",
@@ -42,14 +40,12 @@ _IMAGE_FILE = ProcessSessionFile(
 
 @pytest.mark.parametrize("ext", _SUPPORTED_EXTENSIONS)
 def test_supports_process_session_files_accepts_supported_extensions(ext: str) -> None:
-    client = SimpleNamespace(cookies={"__Secure-1PSID": "synthetic-psid"})
-    assert supports_process_session_files(client) is True
+    assert supports_process_session_files([f"sample{ext}"]) is True
 
 
 @pytest.mark.parametrize("ext", _UNSUPPORTED_EXTENSIONS)
 def test_supports_process_session_files_rejects_unsupported_extensions(ext: str) -> None:
-    client = SimpleNamespace(cookies={})
-    assert supports_process_session_files(client) is False
+    assert supports_process_session_files([f"sample{ext}"]) is False
 
 
 @pytest.mark.parametrize(

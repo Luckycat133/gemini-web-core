@@ -8,7 +8,6 @@ import errno
 import json
 import logging
 import stat
-import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
@@ -44,17 +43,13 @@ from .infrastructure.secure_fs import (
     reject_symlink as _reject_symlink,
     write_atomic_private_bytes as _write_atomic_private_bytes,
 )
+from .utils import resolve_module
 
 logger = logging.getLogger(__name__)
 
 
 def _cm_mod() -> Any:
-    mod = sys.modules.get("gemini_web_core.cookie_manager")
-    if mod is not None:
-        return mod
-    from . import cookie_manager as _mod
-
-    return _mod
+    return resolve_module("gemini_web_core.cookie_manager")
 
 
 class CookieManagerOpsMixin:

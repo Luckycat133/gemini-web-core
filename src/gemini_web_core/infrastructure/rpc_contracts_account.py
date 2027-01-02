@@ -59,10 +59,8 @@ from .rpc_contracts_payloads import (  # noqa: F401
     _notebook_admin_source_delete_payload as _notebook_admin_source_delete_payload,
 )
 
-from .rpc_contracts_account_data import (
-    ACCOUNT_CONTRACT_PART_A as ACCOUNT_CONTRACT_PART_A,
-    ACCOUNT_CONTRACT_PART_B as ACCOUNT_CONTRACT_PART_B,
-)
+from .rpc_contracts_account_data_a import ACCOUNT_CONTRACT_PART_A as ACCOUNT_CONTRACT_PART_A
+from .rpc_contracts_account_data_b import ACCOUNT_CONTRACT_PART_B as ACCOUNT_CONTRACT_PART_B
 
 _CONTRACT_LIST = [*ACCOUNT_CONTRACT_PART_A, *ACCOUNT_CONTRACT_PART_B]
 

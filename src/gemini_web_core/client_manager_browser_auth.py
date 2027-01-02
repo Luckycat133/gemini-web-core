@@ -15,8 +15,11 @@ from .browser_session_cache import (
     _verified_browser_session_cache_signature,
     _verified_browser_session_cache_stat,
 )
-from .client_manager_health import _configured_browser_profile, browser_cookie_auto_load_enabled
-from .client_manager_models import ClientAuthenticationRequired
+from .client_manager_health import (
+    ClientAuthenticationRequired,
+    _configured_browser_profile,
+    browser_cookie_auto_load_enabled,
+)
 from .domain.results import DomainErrorCode, classify_exception
 
 try:

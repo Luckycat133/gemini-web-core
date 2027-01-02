@@ -16,7 +16,7 @@ from gemini_web_core.infrastructure import operation_store
 from gemini_web_core.infrastructure.operation_store import OperationStore
 from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 from gemini_web_core.services import web_task_approval_actions, web_task_approvals
-from gemini_web_core.services.process_session_framing import _noop_stall_timeout_seconds
+from gemini_web_core.services.process_session_shell import _noop_stall_timeout_seconds
 
 
 def test_finite_float_env_guards(monkeypatch: pytest.MonkeyPatch) -> None:

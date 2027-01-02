@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sys
 import threading
 import time
 from typing import Any, Dict
@@ -17,17 +16,13 @@ from .cookie_types import (
     gemini_cookie_jar,
 )
 from .sdk_auth_logging import suppress_sdk_auth_logs
+from .utils import resolve_module
 
 logger = logging.getLogger(__name__)
 
 
 def _cm_mod() -> Any:
-    mod = sys.modules.get("gemini_web_core.cookie_manager")
-    if mod is not None:
-        return mod
-    from . import cookie_manager as _mod
-
-    return _mod
+    return resolve_module("gemini_web_core.cookie_manager")
 
 
 def validate_browser_candidates(

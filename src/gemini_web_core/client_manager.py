@@ -28,6 +28,11 @@ from .browser_session_cache import (
     prepare_browser_cookie_cache as prepare_browser_cookie_cache,
 )
 from .client_manager_health import (
+    ClientAuthenticationRequired as ClientAuthenticationRequired,
+    ClientInitializationResetError as ClientInitializationResetError,
+    ClientManagerRetirementMixin,
+    ClientRateLimited as ClientRateLimited,
+    _ConfiguredBrowserProfile as _ConfiguredBrowserProfile,
     _configured_browser_profile as _configured_browser_profile,
     _explicitly_unauthenticated as _explicitly_unauthenticated,
     auth_status_snapshot_for_manager,
@@ -38,13 +43,6 @@ from .client_manager_health import (
     run_proactive_browser_refresh as run_proactive_browser_refresh,
 )
 from .client_manager_lifecycle import ClientManagerLifecycleMixin
-from .client_manager_models import (
-    ClientAuthenticationRequired as ClientAuthenticationRequired,
-    ClientInitializationResetError as ClientInitializationResetError,
-    ClientRateLimited as ClientRateLimited,
-    _ConfiguredBrowserProfile as _ConfiguredBrowserProfile,
-)
-from .client_manager_retirement import ClientManagerRetirementMixin
 from .constants import DEFAULT_CHAT_RETENTION_SECONDS
 from .domain.results import classify_exception as classify_exception
 from .sdk_auth_logging import suppress_sdk_auth_logs as suppress_sdk_auth_logs

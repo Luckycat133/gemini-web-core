@@ -20,16 +20,11 @@ from .cookie_types import (
     _GOOGLE_ACCOUNTS_HOST,
     _GOOGLE_CHALLENGE_COOKIE,
 )
-from .infrastructure.secure_fs import has_symlink_ancestor as _secure_has_symlink_ancestor
+from .infrastructure.secure_fs import has_symlink_ancestor as has_symlink_ancestor
 
 logger = logging.getLogger(__name__)
 
 MAX_COOKIE_FILE_BYTES = 4 * 1024 * 1024
-
-
-def has_symlink_ancestor(path: Path) -> bool:
-    """Return True if path or any non-system ancestor is a symlink."""
-    return _secure_has_symlink_ancestor(path)
 
 
 def read_regular_file_bounded(path: Path, *, max_bytes: int = MAX_COOKIE_FILE_BYTES) -> bytes:

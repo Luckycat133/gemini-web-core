@@ -2,8 +2,10 @@
 工具模块共享函数
 """
 
+import importlib
 from pathlib import Path
-from typing import Optional
+import sys
+from typing import Any, Optional
 
 MAX_IMAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024
 IMAGE_ATTACHMENT_EXTENSIONS = {
@@ -110,3 +112,9 @@ def get_stream_text_piece(response) -> str:
     if isinstance(text_delta, str) and text_delta:
         return text_delta
     return getattr(response, "text", "") or ""
+
+
+def resolve_module(module_name: str) -> Any:
+    """Return a loaded facade module from sys.modules, importing lazily if needed."""
+    mod = sys.modules.get(module_name)
+    return mod if mod is not None else importlib.import_module(module_name)

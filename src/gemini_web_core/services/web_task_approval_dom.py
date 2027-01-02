@@ -23,17 +23,13 @@ from .web_task_approval_cards import (
     _turn_has_mac_device_bridge,
     pending_web_task_card,
 )
+from ..utils import resolve_module
 
 logger = logging.getLogger("gemini_web_core.services.web_task_approval_actions")
 
 
 def _actions_mod() -> Any:
-    mod = sys.modules.get("gemini_web_core.services.web_task_approval_actions")
-    if mod is not None:
-        return mod
-    from . import web_task_approval_actions as _mod
-
-    return _mod
+    return resolve_module("gemini_web_core.services.web_task_approval_actions")
 
 
 def model_policy_scope_ctx(policy_purpose: str) -> Any:

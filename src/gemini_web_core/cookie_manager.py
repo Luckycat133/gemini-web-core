@@ -22,13 +22,6 @@ from .cookie_browser_discovery import (  # noqa: F401
     read_regular_file_bounded as _read_regular_file_bounded,
     select_named_cookie_candidate as _discovery_select_named_cookie_candidate,
 )
-from .cookie_manager_helpers import (
-    browser_auth_reason as _browser_auth_reason_impl,
-    google_cookie_names as _google_cookie_names_impl,
-    load_extra_cookies_from_env as _load_extra_cookies_from_env_impl,
-    probe_scheduled_registry_count as _probe_scheduled_registry_count_impl,
-    redact_log_text as _redact_log_text_impl,
-)
 from .cookie_manager_ops import CookieManagerOpsMixin
 from .cookie_types import (  # noqa: F401
     BrowserCookieDiscovery as BrowserCookieDiscovery,
@@ -99,23 +92,104 @@ class CookieManager(CookieManagerOpsMixin):
 
     @staticmethod
     def _load_extra_cookies_from_env(psid: str = "", psidts: str = "") -> Dict[str, str]:
-        return _load_extra_cookies_from_env_impl(psid, psidts)
+        cookies: Dict[str, str] = {}
+        if psid:
+            cookies["__Secure-1PSID"] = psid
+        if psidts:
+            cookies["__Secure-1PSIDTS"] = psidts
+        psidcc = os.environ.get("GEMINI_PSIDCC", "")
+        if psidcc:
+            cookies["__Secure-1PSIDCC"] = psidcc
+        return cookies
 
     @staticmethod
     def _google_cookie_names() -> set[str]:
-        return _google_cookie_names_impl()
+        return {
+            "__Secure-1PSID",
+            "__Secure-1PSIDTS",
+            "__Secure-1PSIDCC",
+            "__Secure-1PAPISID",
+            "__Secure-3PSID",
+            "__Secure-3PSIDTS",
+            "__Secure-3PSIDCC",
+            "__Secure-3PAPISID",
+            "__Secure-BUCKET",
+            "SID",
+            "SIDCC",
+            "HSID",
+            "SSID",
+            "APISID",
+            "SAPISID",
+            "NID",
+            "AEC",
+            _GOOGLE_CHALLENGE_COOKIE,
+            "COMPASS",
+            "GCL_AW_P",
+            "SEARCH_SAMESITE",
+            "_ga",
+            "_ga_BF8Q35BMLM",
+            "_ga_WC57KJ50ZZ",
+            "_gcl_au",
+            "S",
+            "SNID",
+            _GOOGLE_ACCOUNTS_COOKIE,
+            _GEMINI_SESSION_COOKIE,
+            _GEMINI_SECURE_SESSION_COOKIE,
+        }
 
     @staticmethod
     def _redact_log_text(text: str) -> str:
-        return _redact_log_text_impl(text)
+        """Redact raw cookie values, tokens, and private paths before logging."""
+        if not text:
+            return text
+        from .infrastructure.redaction import redact_text
+
+        return redact_text(text)
 
     @staticmethod
     def _browser_auth_reason(client: Any) -> str | None:
-        return _browser_auth_reason_impl(client)
+        from gemini_webapi.constants import AccountStatus
+
+        status = getattr(client, "account_status", None)
+        if status is None:
+            return "BROWSER_COOKIE_AUTH_UNVERIFIED"
+        if status != AccountStatus.AVAILABLE:
+            return "BROWSER_COOKIE_AUTH_REJECTED"
+        return None
 
     @staticmethod
     async def _probe_scheduled_registry_count(client: Any) -> int:
-        return await _probe_scheduled_registry_count_impl(client)
+        try:
+            from gemini_webapi.types import RPCData
+
+            from .infrastructure.rpc_contracts import get_contract
+            from .infrastructure.rpc_parsers import extract_rpc_bodies, parse_contract_body
+        except ImportError as e:
+            logger.warning("gemini_webapi 不可用，无法探测定时操作 registry error_type=%s", type(e).__name__)
+            return 0
+
+        previous_language = getattr(client, "language", None)
+        try:
+            contract = get_contract("scheduled.registry")
+            client.language = "zh-CN"
+            response = await client._batch_execute(
+                [RPCData(contract.rpc_id, contract.build_payload())],
+                source_path=contract.source_path,
+                close_on_error=False,
+            )
+            bodies = extract_rpc_bodies(response.text, contract.rpc_id)
+            parsed = parse_contract_body(contract, bodies[0] if bodies else [])
+            return len(parsed.value) if isinstance(parsed.value, list) else 0
+        except Exception as e:
+            from .domain.results import classify_exception
+
+            if classify_exception(e).error_code == "RATE_LIMITED":
+                raise
+            logger.debug("Chrome profile 定时操作 registry 探测失败 error_type=%s", type(e).__name__)
+        finally:
+            if previous_language:
+                client.language = previous_language
+        return 0
 
     @staticmethod
     def get_cookie_from_browser(browser: str = "chrome", profile: str = "") -> Tuple[Optional[str], Optional[str]]:

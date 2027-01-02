@@ -4,21 +4,16 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 from typing import Any, Dict
 
 from .client_manager import ClientAuthenticationRequired, ClientRateLimited
+from .utils import resolve_module
 
 logger = logging.getLogger("gemini_web_core.client_wrapper")
 
 
 def _cw_mod() -> Any:
-    mod = sys.modules.get("gemini_web_core.client_wrapper")
-    if mod is not None:
-        return mod
-    from . import client_wrapper as _mod
-
-    return _mod
+    return resolve_module("gemini_web_core.client_wrapper")
 
 
 def _on_cookie_update(cookie_data: Any) -> None:

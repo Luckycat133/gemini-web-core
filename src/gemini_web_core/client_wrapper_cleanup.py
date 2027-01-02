@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import logging
-import sys
 from typing import Any, Dict, Optional
 
 from .client_manager import get_default_chat_retention_seconds
-from .client_wrapper_compat import ScheduledCleanupChatId
 from .domain import (
     CleanupObservation,
     CleanupState,
@@ -16,17 +14,13 @@ from .domain import (
 )
 from .infrastructure.account_identity import account_matches
 from .remote_chat_cleanup_manager import RemoteChatCleanupManager
+from .utils import resolve_module
 
 logger = logging.getLogger("gemini_web_core.client_wrapper")
 
 
 def _cw_mod() -> Any:
-    mod = sys.modules.get("gemini_web_core.client_wrapper")
-    if mod is not None:
-        return mod
-    from . import client_wrapper as _mod
-
-    return _mod
+    return resolve_module("gemini_web_core.client_wrapper")
 
 
 def schedule_remote_chat_cleanup_from_response(
@@ -47,7 +41,7 @@ def schedule_remote_chat_cleanup_from_response(
     )
     if observation.upstream_chat_id is None:
         return None
-    return ScheduledCleanupChatId(observation.upstream_chat_id, observation)
+    return _cw_mod().ScheduledCleanupChatId(observation.upstream_chat_id, observation)
 
 
 def schedule_remote_chat_cleanup(

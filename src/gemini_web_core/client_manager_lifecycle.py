@@ -26,6 +26,8 @@ from .client_manager_browser_auth import (
     is_unauthenticated_init_error,
 )
 from .client_manager_health import (
+    ClientAuthenticationRequired,
+    ClientInitializationResetError,
     _CACHE_STAT_DEBOUNCE_SECONDS as _CACHE_STAT_DEBOUNCE_SECONDS,
     _explicitly_unauthenticated,
     browser_cookie_auto_load_enabled,
@@ -33,12 +35,6 @@ from .client_manager_health import (
     maybe_schedule_proactive_browser_refresh,
     read_debounced_cache_stat,
     run_proactive_browser_refresh,
-)
-from .client_manager_models import (
-    ClientAuthenticationRequired,
-    ClientInitializationResetError,
-    get_configured_proxy,
-    get_extra_cookies,
 )
 from .domain.results import classify_exception as classify_exception
 from .sdk_auth_logging import suppress_sdk_auth_logs
@@ -429,7 +425,7 @@ class ClientManagerLifecycleMixin:
         except ImportError:
             raise ImportError("请先安装 gemini-webapi")
 
-        proxy = _cm_attr("get_configured_proxy", get_configured_proxy)()
+        proxy = _cm_attr("get_configured_proxy", lambda: None)()
         instance = ThinkingLevelGeminiClient(psid, psidts, proxy=proxy)
         if extra_cookies:
             _cm_attr("prepare_browser_cookie_cache", prepare_browser_cookie_cache)()
@@ -446,5 +442,5 @@ class ClientManagerLifecycleMixin:
         psidts = os.environ.get("GEMINI_PSIDTS", "")
         logger.info("正在初始化 GeminiClient...")
         self._client = self._build_client(
-            psid=psid, psidts=psidts, extra_cookies=_cm_attr("get_extra_cookies", get_extra_cookies)() or None
+            psid=psid, psidts=psidts, extra_cookies=_cm_attr("get_extra_cookies", lambda: {})() or None
         )

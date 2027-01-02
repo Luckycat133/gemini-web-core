@@ -1,16 +1,15 @@
-"""Regression tests for refactor PR #7 (d2f1df4): rpc parser re-exports.
+"""Regression tests for rpc parser facade re-exports.
 
-The stream/media parser split must not duplicate behavior: the canonical
-implementations live in rpc_parsers_media_remy and rpc_parsers_chat_stream
-re-exports them, including the fixed action-card marker check.
+The canonical workflow turn parser lives in rpc_parsers_media_remy and
+rpc_parsers re-exports it directly, including the action-card marker check.
 """
 
-from gemini_web_core.infrastructure import rpc_parsers_chat_stream
+from gemini_web_core.infrastructure import rpc_parsers
 from gemini_web_core.infrastructure import rpc_parsers_media_remy
 
 
 def test_parse_workflow_turn_reexported_from_media_remy() -> None:
-    assert rpc_parsers_chat_stream.parse_workflow_turn is rpc_parsers_media_remy.parse_workflow_turn
+    assert rpc_parsers.parse_workflow_turn is rpc_parsers_media_remy.parse_workflow_turn
 
 
 def _completed_turn(text: str, rcid: str = "rc_1", state: int = 2) -> list:
@@ -22,7 +21,7 @@ def _completed_turn(text: str, rcid: str = "rc_1", state: int = 2) -> list:
 
 
 def test_parse_workflow_turn_detects_action_card_content() -> None:
-    result = rpc_parsers_chat_stream.parse_workflow_turn(
+    result = rpc_parsers.parse_workflow_turn(
         _completed_turn("please open googleusercontent.com/action_card_content/end"),
         chat_id="c_1",
         rid="r_1",
@@ -36,7 +35,7 @@ def test_parse_workflow_turn_detects_action_card_content() -> None:
 
 
 def test_parse_workflow_turn_without_marker_is_not_input_required() -> None:
-    result = rpc_parsers_chat_stream.parse_workflow_turn(
+    result = rpc_parsers.parse_workflow_turn(
         _completed_turn("plain final answer"),
         chat_id="c_1",
         rid="r_1",

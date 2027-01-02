@@ -14,7 +14,11 @@ from typing import Any
 import uuid
 
 from ..infrastructure.account_identity import current_account_key
-from .process_session_init import build_process_session_http_headers, initialize_process_session_channel
+from .process_session_stream_loop import (
+    build_process_session_http_headers,
+    initialize_process_session_channel,
+    run_stream_turn,
+)
 from .process_session_protocol import (
     GEMINI_ORIGIN,
     PROCESS_SESSION_URL,
@@ -84,7 +88,6 @@ from .process_session_stream_io import (
     post_checked_request,
     post_prompt_with_retry,
 )
-from .process_session_stream_loop import run_stream_turn
 from .process_session_stream_reader import run_stream_reader
 
 logger = logging.getLogger(__name__)

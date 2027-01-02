@@ -7,12 +7,13 @@ import inspect
 import logging
 import os
 import signal
-import sys
 import time
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 import anyio
+
+from .utils import resolve_module
 
 logger = logging.getLogger("gemini_web_core.client_wrapper")
 
@@ -22,12 +23,7 @@ _shutdown_hooks: list[Any] = []
 
 
 def _cw_mod() -> Any:
-    mod = sys.modules.get("gemini_web_core.client_wrapper")
-    if mod is not None:
-        return mod
-    from . import client_wrapper as _mod
-
-    return _mod
+    return resolve_module("gemini_web_core.client_wrapper")
 
 
 async def _drain_due_cleanup() -> None:

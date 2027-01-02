@@ -5,17 +5,15 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 import logging
-import sys
 from typing import Any
+
+from ..utils import resolve_module
 
 logger = logging.getLogger("gemini_web_core.services.web_task_approval_mac")
 
 
 def _actions_mod() -> Any:
-    mod = sys.modules.get("gemini_web_core.services.web_task_approval_actions")
-    if mod is None:
-        from . import web_task_approval_actions as mod
-    return mod
+    return resolve_module("gemini_web_core.services.web_task_approval_actions")
 
 
 async def _restore_mac_tab(pid: int, wid: int, switched_from: str) -> None:

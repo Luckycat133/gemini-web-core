@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sys
 import time
 from typing import Any
 
 from ..infrastructure.operation_store import OperationStore
+from ..utils import resolve_module
 from .web_context_transport import fetch_task_progress_turn
 from .web_task_approval_cards import PendingWebTaskCard, pending_web_task_card
 from .web_task_approval_mac_fallback import (  # noqa: F401
@@ -21,10 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 def _actions_mod() -> Any:
-    mod = sys.modules.get("gemini_web_core.services.web_task_approval_actions")
-    if mod is None:
-        from . import web_task_approval_actions as mod
-    return mod
+    return resolve_module("gemini_web_core.services.web_task_approval_actions")
 
 
 async def _approve_mac_gemini_app_card_locked(

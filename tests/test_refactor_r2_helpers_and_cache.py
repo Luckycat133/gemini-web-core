@@ -16,10 +16,10 @@ from gemini_web_core.cookie_manager_ops import CookieManagerOpsMixin
 import gemini_web_core.infrastructure.operation_store_approvals as operation_store_approvals
 import gemini_web_core.infrastructure.operation_store_artifacts as operation_store_artifacts
 import gemini_web_core.infrastructure.operation_store_cleanup as operation_store_cleanup
-import gemini_web_core.infrastructure.operation_store_crud as operation_store_crud
+import gemini_web_core.infrastructure.operation_store_queries as operation_store_queries
 import gemini_web_core.infrastructure.operation_store_leases as operation_store_leases
 from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
-from gemini_web_core.thinking_client_helpers import ThinkingClientHelpersMixin
+from gemini_web_core.thinking_client_scopes import ThinkingClientScopesMixin
 
 
 def test_isolated_worker_cookie_cache_uses_explicit_shared_dir_and_restores(
@@ -70,7 +70,7 @@ def test_thinking_client_init_auto_refresh_reuses_warm_bootstrap_cache(monkeypat
     with (
         patch("gemini_web_core.browser_session_cache.load_bootstrap_cache", return_value=cached_payload) as load_mock,
         patch("curl_cffi.requests.AsyncSession", return_value=fake_session),
-        patch("gemini_web_core.thinking_client_helpers.persist_client_quota_snapshot"),
+        patch("gemini_web_core.services.resilience.persist_client_quota_snapshot"),
         patch("gemini_web_core.thinking_client.GeminiClient.init", new_callable=AsyncMock) as parent_init,
     ):
         asyncio.run(client.init(auto_refresh=True))
@@ -87,8 +87,8 @@ def test_thinking_client_init_auto_refresh_reuses_warm_bootstrap_cache(monkeypat
 
 
 def test_extracted_submodules_expose_expected_symbols() -> None:
-    assert hasattr(ThinkingClientHelpersMixin, "_init_with_bootstrap_cache")
-    assert hasattr(operation_store_crud, "create_operation")
+    assert hasattr(ThinkingClientScopesMixin, "_try_init_from_bootstrap_cache")
+    assert hasattr(operation_store_queries, "create_operation")
     assert hasattr(operation_store_leases, "claim_worker")
     assert hasattr(operation_store_approvals, "has_web_task_delete_claim")
     assert hasattr(operation_store_artifacts, "save_media_artifacts")
