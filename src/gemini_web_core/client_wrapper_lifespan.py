@@ -11,8 +11,6 @@ import time
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
-import anyio
-
 from .utils import resolve_module
 
 logger = logging.getLogger("gemini_web_core.client_wrapper")
@@ -114,6 +112,8 @@ async def server_lifespan(_server: Any):
             approval_watch.cancel()
         # Stdio EOF normally cancels the serving scope; shield finalization so
         # a short-lived caller cannot discard its non-retained conversations.
+        import anyio
+
         with anyio.CancelScope(shield=True):
             deadline = asyncio.get_running_loop().time() + 30
             try:

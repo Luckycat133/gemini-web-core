@@ -5,12 +5,31 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
+import re
 from typing import Any, Literal
 
-try:
-    import gemini_webapi.utils as _upstream_utils
-except ImportError:  # pragma: no cover - exercised by clean import smoke tests
-    _upstream_utils = None  # type: ignore[assignment]
+_UNSET = object()
+_UPSTREAM_UTILS_CACHE: Any = _UNSET
+_BOQ_LEN_RE = re.compile(r"[ \r\n\t]*(\d+)[ \r\n\t]*\n")
+
+
+def _get_upstream_utils() -> Any:
+    """Lazily import gemini_webapi.utils only when deep-research helpers are needed."""
+    global _UPSTREAM_UTILS_CACHE
+    if _UPSTREAM_UTILS_CACHE is _UNSET:
+        try:
+            import gemini_webapi.utils as mod
+
+            _UPSTREAM_UTILS_CACHE = mod
+        except ImportError:  # pragma: no cover - exercised by clean import smoke tests
+            _UPSTREAM_UTILS_CACHE = None
+    return _UPSTREAM_UTILS_CACHE
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_upstream_utils":
+        return _get_upstream_utils()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 RPCParseStatus = Literal["success", "empty", "rejected", "changed_shape"]
@@ -42,8 +61,6 @@ class RPCEnvelope:
 
 
 def _nested(value: Any, path: list[int]) -> Any:
-    if _upstream_utils is not None:
-        return _upstream_utils.get_nested_value(value, path)
     current = value
     for index in path:
         if not isinstance(current, (list, tuple)) or index >= len(current):
@@ -53,13 +70,66 @@ def _nested(value: Any, path: list[int]) -> Any:
 
 
 def _extract_parts(response_text: str) -> list[Any]:
-    if _upstream_utils is not None:
-        return list(_upstream_utils.extract_json_from_response(response_text))
-    clean = response_text.strip()
-    if clean.startswith(")]}'"):
-        clean = clean.split("\n", 1)[1] if "\n" in clean else ""
-    parsed = json.loads(clean or "[]")
-    return parsed if isinstance(parsed, list) else [parsed]
+    if not isinstance(response_text, str):
+        raise TypeError(f"Input text is expected to be a string, got {type(response_text).__name__} instead.")
+    content = response_text.removeprefix(")]}'").lstrip()
+    if not content:
+        raise ValueError("Could not find a valid JSON object or array in the response.")
+
+    loads = json.loads
+    # 1. Fast path: single direct JSON array/object (starts with '[' or '{')
+    first = content[0]
+    if first in "[{":
+        try:
+            parsed = loads(content)
+            return parsed if isinstance(parsed, list) else [parsed]
+        except json.JSONDecodeError:
+            pass
+
+    # 2. Fast path: length-prefixed Boq frames (<byte/char_len>\n<json>\n...)
+    n = len(content)
+    pos = 0
+    framed: list[Any] = []
+    match_len = _BOQ_LEN_RE.match
+    while pos < n:
+        m = match_len(content, pos)
+        if m is None:
+            break
+        size = int(m.group(1))
+        chunk_start = m.end()
+        chunk_end = chunk_start + size
+        if chunk_end > n:
+            break
+        try:
+            parsed = loads(content[chunk_start:chunk_end])
+        except json.JSONDecodeError:
+            break
+        if isinstance(parsed, list):
+            framed.extend(parsed)
+        elif isinstance(parsed, dict):
+            framed.append(parsed)
+        pos = chunk_end
+    if framed:
+        return framed
+
+    # 3. Fallback: NDJSON line-by-line extraction (handles mismatched length headers cleanly)
+    collected: list[Any] = []
+    for line in content.splitlines():
+        s = line.strip()
+        if not s or s[0] not in "[{":
+            continue
+        try:
+            parsed = loads(s)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, list):
+            collected.extend(parsed)
+        elif isinstance(parsed, dict):
+            collected.append(parsed)
+    if collected:
+        return collected
+
+    raise ValueError("Could not find a valid JSON object or array in the response.")
 
 
 def _format_timestamp(timestamp: object) -> str:

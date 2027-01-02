@@ -105,9 +105,10 @@ def read_bounded_regular_bytes(path: Path, *, max_bytes: int) -> Optional[bytes]
                 os.close(fd)
 
 
-@contextmanager
-def open_sqlite_regular_nofollow(path: Path, *, timeout: float = 10.0) -> Iterator[sqlite3.Connection]:
-    """Ensure SQLite backing file is a private regular file without symlinks, then connect."""
+def open_sqlite_persistent_nofollow(
+    path: Path, *, timeout: float = 10.0
+) -> tuple[sqlite3.Connection, tuple[int, int], tuple[int, int]]:
+    """Open a verified no-symlink SQLite connection and return (conn, file_dev_ino, parent_dev_ino)."""
     parent = path.parent
     if not ensure_private_dir(parent, mode=0o700):
         raise OSError(f"Refusing unsafe directory: {parent.name}")
@@ -115,6 +116,7 @@ def open_sqlite_regular_nofollow(path: Path, *, timeout: float = 10.0) -> Iterat
         raise OSError(f"Refusing symlink target: {path.name}")
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
+    conn: sqlite3.Connection | None = None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -124,30 +126,39 @@ def open_sqlite_regular_nofollow(path: Path, *, timeout: float = 10.0) -> Iterat
         if reject_symlink(path) or has_symlink_ancestor(parent):
             raise OSError(f"Refusing symlink target: {path.name}")
         conn = sqlite3.connect(path, timeout=timeout)
-        try:
-            # Verify both the opened fd and live path entry after sqlite3.connect()
-            # so a concurrent replace/symlink swap cannot redirect subsequent SQL.
-            # SQLite WAL/journal sidecars (-wal/-shm/-journal) inherit parent 0700 dir.
-            conn_st = os.fstat(fd)
-            disk_st = os.lstat(path)
-            if (
-                not stat.S_ISREG(disk_st.st_mode)
-                or disk_st.st_ino != st.st_ino
-                or disk_st.st_dev != st.st_dev
-                or conn_st.st_ino != st.st_ino
-                or conn_st.st_dev != st.st_dev
-            ):
-                raise OSError(f"Backing file replaced during open: {path.name}")
-            if reject_symlink(path) or has_symlink_ancestor(parent):
-                raise OSError(f"Refusing symlink target: {path.name}")
-            yield conn
-        finally:
-            conn.close()
-            os.close(fd)
+        conn_st = os.fstat(fd)
+        disk_st = os.lstat(path)
+        parent_st = os.lstat(parent)
+        if (
+            not stat.S_ISREG(disk_st.st_mode)
+            or not stat.S_ISDIR(parent_st.st_mode)
+            or disk_st.st_ino != st.st_ino
+            or disk_st.st_dev != st.st_dev
+            or conn_st.st_ino != st.st_ino
+            or conn_st.st_dev != st.st_dev
+        ):
+            raise OSError(f"Backing file replaced during open: {path.name}")
+        if reject_symlink(path) or has_symlink_ancestor(parent):
+            raise OSError(f"Refusing symlink target: {path.name}")
+        return conn, (st.st_dev, st.st_ino), (parent_st.st_dev, parent_st.st_ino)
     except BaseException:
+        if conn is not None:
+            with suppress(Exception):
+                conn.close()
+        raise
+    finally:
         with suppress(OSError):
             os.close(fd)
-        raise
+
+
+@contextmanager
+def open_sqlite_regular_nofollow(path: Path, *, timeout: float = 10.0) -> Iterator[sqlite3.Connection]:
+    """Ensure SQLite backing file is a private regular file without symlinks, then connect."""
+    conn, _file_id, _parent_id = open_sqlite_persistent_nofollow(path, timeout=timeout)
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 def write_atomic_private_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> bool:

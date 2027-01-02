@@ -1,104 +1,72 @@
 """Infrastructure adapters for unstable upstream Gemini Web contracts."""
 
-from .bard_error_codes import (
-    ACCOUNT_GATE_CODES,
-    ACTIVITY_REQUIRED_CODES,
-    ALL_KNOWN_BARD_ERROR_CODES,
-    AUTH_EXPIRED_CODES,
-    BARD_ERROR_NAMES,
-    BardErrorClassification,
-    QUOTA_EXHAUSTED_CODES,
-    REMY_RUNTIME_ERROR_CODES,
-    SESSION_EVICT_CODES,
-    THROTTLE_OVERLOAD_CODES,
-    TRANSIENT_SERVICE_CODES,
-    classify_bard_error_code,
-    extract_bard_error_code,
-    strip_traceback_code_lines,
-)
-from .cdp_cookie_fallback import (
-    chrome_user_data_dir,
-    fetch_gemini_cookies_via_cdp,
-    find_devtools_active_port,
-    resolve_cdp_http_url,
-)
-from .drift_canary import SHAPE_VERSION, broken_since, shape_of
-from .extended_rpcs import (
-    abort_generation,
-    batch_delete_conversations_rpc,
-    build_create_custom_gem_payload,
-    create_custom_gem,
-    get_artifact_version,
-    get_storage_quota,
-    list_artifact_versions,
-    list_controlling_devices,
-    list_custom_mcp_servers,
-    list_registered_devices,
-    search_conversations,
-)
-from .flow_music_cookie_sync import (
-    parse_flow_music_supabase_cookies,
-    resolve_flow_music_auth_path,
-    sync_flow_music_cookies_from_chrome,
-)
-from .redaction import redact_mapping, redact_text
-from .rpc_contracts import (
-    RPC_CONTRACTS,
-    WEB_FEATURE_PROBE_CONTRACTS,
-    WEB_FEATURE_PROBE_KEYS,
-    WEB_FEATURE_PROBES,
-    RPCContract,
-    RawRPCData,
-    execute_contract,
-    get_contract,
-    get_probe,
-)
+from __future__ import annotations
 
-__all__ = [
-    "ACCOUNT_GATE_CODES",
-    "ACTIVITY_REQUIRED_CODES",
-    "ALL_KNOWN_BARD_ERROR_CODES",
-    "AUTH_EXPIRED_CODES",
-    "BARD_ERROR_NAMES",
-    "BardErrorClassification",
-    "QUOTA_EXHAUSTED_CODES",
-    "REMY_RUNTIME_ERROR_CODES",
-    "RPC_CONTRACTS",
-    "RPCContract",
-    "RawRPCData",
-    "SESSION_EVICT_CODES",
-    "SHAPE_VERSION",
-    "THROTTLE_OVERLOAD_CODES",
-    "TRANSIENT_SERVICE_CODES",
-    "WEB_FEATURE_PROBE_CONTRACTS",
-    "WEB_FEATURE_PROBE_KEYS",
-    "WEB_FEATURE_PROBES",
-    "abort_generation",
-    "batch_delete_conversations_rpc",
-    "broken_since",
-    "build_create_custom_gem_payload",
-    "chrome_user_data_dir",
-    "classify_bard_error_code",
-    "create_custom_gem",
-    "execute_contract",
-    "extract_bard_error_code",
-    "fetch_gemini_cookies_via_cdp",
-    "find_devtools_active_port",
-    "get_artifact_version",
-    "get_contract",
-    "get_probe",
-    "get_storage_quota",
-    "list_artifact_versions",
-    "list_controlling_devices",
-    "list_custom_mcp_servers",
-    "list_registered_devices",
-    "parse_flow_music_supabase_cookies",
-    "redact_mapping",
-    "redact_text",
-    "resolve_cdp_http_url",
-    "resolve_flow_music_auth_path",
-    "search_conversations",
-    "shape_of",
-    "strip_traceback_code_lines",
-    "sync_flow_music_cookies_from_chrome",
-]
+import importlib
+from typing import Any
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "ACCOUNT_GATE_CODES": "bard_error_codes",
+    "ACTIVITY_REQUIRED_CODES": "bard_error_codes",
+    "ALL_KNOWN_BARD_ERROR_CODES": "bard_error_codes",
+    "AUTH_EXPIRED_CODES": "bard_error_codes",
+    "BARD_ERROR_NAMES": "bard_error_codes",
+    "BardErrorClassification": "bard_error_codes",
+    "QUOTA_EXHAUSTED_CODES": "bard_error_codes",
+    "REMY_RUNTIME_ERROR_CODES": "bard_error_codes",
+    "SESSION_EVICT_CODES": "bard_error_codes",
+    "THROTTLE_OVERLOAD_CODES": "bard_error_codes",
+    "TRANSIENT_SERVICE_CODES": "bard_error_codes",
+    "classify_bard_error_code": "bard_error_codes",
+    "extract_bard_error_code": "bard_error_codes",
+    "strip_traceback_code_lines": "bard_error_codes",
+    "chrome_user_data_dir": "cdp_cookie_fallback",
+    "fetch_gemini_cookies_via_cdp": "cdp_cookie_fallback",
+    "find_devtools_active_port": "cdp_cookie_fallback",
+    "resolve_cdp_http_url": "cdp_cookie_fallback",
+    "SHAPE_VERSION": "drift_canary",
+    "broken_since": "drift_canary",
+    "shape_of": "drift_canary",
+    "abort_generation": "extended_rpcs",
+    "batch_delete_conversations_rpc": "extended_rpcs",
+    "build_create_custom_gem_payload": "extended_rpcs",
+    "create_custom_gem": "extended_rpcs",
+    "get_artifact_version": "extended_rpcs",
+    "get_storage_quota": "extended_rpcs",
+    "list_artifact_versions": "extended_rpcs",
+    "list_controlling_devices": "extended_rpcs",
+    "list_custom_mcp_servers": "extended_rpcs",
+    "list_registered_devices": "extended_rpcs",
+    "search_conversations": "extended_rpcs",
+    "parse_flow_music_supabase_cookies": "flow_music_cookie_sync",
+    "resolve_flow_music_auth_path": "flow_music_cookie_sync",
+    "sync_flow_music_cookies_from_chrome": "flow_music_cookie_sync",
+    "redact_mapping": "redaction",
+    "redact_text": "redaction",
+    "RPC_CONTRACTS": "rpc_contracts",
+    "WEB_FEATURE_PROBE_CONTRACTS": "rpc_contracts",
+    "WEB_FEATURE_PROBE_KEYS": "rpc_contracts",
+    "WEB_FEATURE_PROBES": "rpc_contracts",
+    "RPCContract": "rpc_contracts",
+    "RawRPCData": "rpc_contracts",
+    "execute_contract": "rpc_contracts",
+    "get_contract": "rpc_contracts",
+    "get_probe": "rpc_contracts",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module_name = _LAZY_EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod = importlib.import_module(f".{module_name}", __name__)
+    value = getattr(mod, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals().keys(), *_LAZY_EXPORTS.keys()})
+
+
+__all__ = sorted(_LAZY_EXPORTS.keys())

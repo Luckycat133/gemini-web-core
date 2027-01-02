@@ -12,9 +12,10 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional
 
-from curl_cffi.requests import Cookies
+if TYPE_CHECKING:
+    from curl_cffi.requests import Cookies
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +58,9 @@ def gemini_cookie_jar(cookies: dict[str, str]) -> dict[str, str] | Cookies:
         )
     ):
         return cookies
-    jar = Cookies()
+    from curl_cffi.requests import Cookies as _Cookies
+
+    jar = _Cookies()
     for name, value in cookies.items():
         domain = ".google.com"
         if name == _GOOGLE_ACCOUNTS_COOKIE:
@@ -66,6 +69,15 @@ def gemini_cookie_jar(cookies: dict[str, str]) -> dict[str, str] | Cookies:
             domain = _GEMINI_HOST
         jar.set(name, value, domain=domain, secure=True)
     return jar
+
+
+def __getattr__(name: str) -> Any:
+    if name == "Cookies":
+        from curl_cffi.requests import Cookies as _Cookies
+
+        globals()["Cookies"] = _Cookies
+        return _Cookies
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class _BrowserCookieAccessTimeout(BaseException):

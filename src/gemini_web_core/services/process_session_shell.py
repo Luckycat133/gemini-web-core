@@ -16,8 +16,6 @@ from typing import Any
 import uuid
 import weakref
 
-from gemini_webapi.utils.upload_file import upload_file as _sdk_upload_file
-
 from ..constants import (
     resolve_thinking_level_id,
     resolve_thinking_mode_id,
@@ -41,6 +39,16 @@ from .process_session_protocol import (
 )
 
 logger = logging.getLogger(__name__)
+_sdk_upload_file: Any = None
+
+
+def _get_sdk_upload_file() -> Any:
+    if _sdk_upload_file is not None:
+        return _sdk_upload_file
+    from gemini_webapi.utils.upload_file import upload_file
+
+    return upload_file
+
 
 _DEFAULT_PS_MODELS = frozenset({"auto", "helium", "neon", "carbon"})
 _SHELL_CONFIG_TTL_SECONDS = 1800.0
@@ -203,11 +211,12 @@ async def _upload_process_session_files(
         if AccountStatus is not None and getattr(client, "account_status", None) == AccountStatus.UNAUTHENTICATED:
             raise ProcessSessionAttachmentError("Chat attachment upload requires an authenticated Gemini session.")
 
+    upload_fn = _get_sdk_upload_file()
     uploaded = []
     for path in files:
         verify_owner()
         try:
-            reference = await _sdk_upload_file(Path(path), client=session, push_id=push_id)
+            reference = await upload_fn(Path(path), client=session, push_id=push_id)
         except Exception as error:
             verify_owner()
             raise ProcessSessionAttachmentError(

@@ -1,8 +1,11 @@
 """Gemini Web MCP package metadata and dependency compatibility boundary."""
 
-from importlib.metadata import PackageNotFoundError, version
+from __future__ import annotations
+
+from typing import Any
 
 DISTRIBUTION_NAME = "gemini-web-core"
+_ALIASES_INSTALLED = False
 
 
 def _install_gemini_webapi_compatibility_aliases() -> None:
@@ -14,7 +17,9 @@ def _install_gemini_webapi_compatibility_aliases() -> None:
     the alias at the dependency boundary so those paths support both tested
     upstream minor lines without copying a private RPC id into each caller.
     """
-
+    global _ALIASES_INSTALLED
+    if _ALIASES_INSTALLED:
+        return
     try:
         from gemini_webapi.constants import GRPC
     except ImportError:
@@ -26,16 +31,24 @@ def _install_gemini_webapi_compatibility_aliases() -> None:
         setattr(GRPC, "READ_CHAT", list_turns)
     elif list_turns is None and read_chat is not None:
         setattr(GRPC, "LIST_CONVERSATION_TURNS", read_chat)
+    _ALIASES_INSTALLED = True
 
 
-_install_gemini_webapi_compatibility_aliases()
+def __getattr__(name: str) -> Any:
+    if name == "__version__":
+        from importlib.metadata import PackageNotFoundError, version
 
-try:
-    __version__ = version(DISTRIBUTION_NAME)
-except PackageNotFoundError:
-    # A source tree can be imported before installation.  Do not duplicate the
-    # release version here; installed distributions always use package metadata.
-    __version__ = "0+unknown"
+        try:
+            ver = version(DISTRIBUTION_NAME)
+        except PackageNotFoundError:
+            ver = "0+unknown"
+        globals()["__version__"] = ver
+        return ver
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals().keys(), "__version__"})
 
 
 __all__ = ["DISTRIBUTION_NAME", "__version__"]

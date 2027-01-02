@@ -386,7 +386,6 @@ def init_cookie_manager(
 
 
 from .cookie_types import (  # noqa: F401, E402
-    Cookies as Cookies,
     Enum as Enum,
     Iterator as Iterator,
     _BROWSER_COOKIE_ACCESS_LOCK as _BROWSER_COOKIE_ACCESS_LOCK,
@@ -395,3 +394,12 @@ from .cookie_types import (  # noqa: F401, E402
     dataclass as dataclass,
     field as field,
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "Cookies":
+        from curl_cffi.requests import Cookies as _Cookies
+
+        globals()["Cookies"] = _Cookies
+        return _Cookies
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

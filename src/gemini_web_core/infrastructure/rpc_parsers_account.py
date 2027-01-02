@@ -55,12 +55,6 @@ from .rpc_parsers_media_artifacts import (  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
-try:
-    import gemini_webapi.utils as _upstream_utils
-except ImportError:  # pragma: no cover - exercised by clean import smoke tests
-    _upstream_utils = None  # type: ignore[assignment]
-
-
 RPCParseStatus = Literal["success", "empty", "rejected", "changed_shape"]
 
 

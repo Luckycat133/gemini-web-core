@@ -6,6 +6,8 @@ import logging
 
 from gemini_webapi import GeminiClient
 
+from . import _install_gemini_webapi_compatibility_aliases
+
 from .infrastructure.account_identity import current_account_key as current_account_key  # noqa: F401
 from .infrastructure.model_policy_store import ModelPolicyStore as ModelPolicyStore  # noqa: F401
 from .thinking_client_generation import ThinkingClientGenerationMixin
@@ -36,6 +38,7 @@ from .thinking_request_options import (
 )
 
 logger = logging.getLogger(__name__)
+_install_gemini_webapi_compatibility_aliases()
 
 __all__ = [
     "gem_mutation_scope",

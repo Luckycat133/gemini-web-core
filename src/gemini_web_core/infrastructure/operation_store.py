@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
+import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from .account_identity import (  # noqa: F401
@@ -41,7 +45,16 @@ from .operation_store_queries import (
     select_operation as _select_operation_impl,
     update_operation as _update_operation_impl,
 )
-from .secure_fs import open_sqlite_regular_nofollow
+from .secure_fs import open_sqlite_persistent_nofollow, open_sqlite_regular_nofollow as open_sqlite_regular_nofollow
+
+
+def _close_cached_connections(conns: set[sqlite3.Connection], lock: threading.Lock) -> None:
+    with lock:
+        items = list(conns)
+        conns.clear()
+    for conn in items:
+        with suppress(Exception):
+            conn.close()
 
 
 def read_schema_ready(connection: sqlite3.Connection) -> bool:
@@ -171,24 +184,88 @@ class OperationStore(OperationStoreLifecycleMixin, OperationStoreMediaMixin):
         self.path = Path(path) if path is not None else default_operation_db_path()
         self.clock = clock
         self._last_prune_at: float | None = None
+        self._local = threading.local()
+        self._conns_lock = threading.Lock()
+        self._open_conns: set[sqlite3.Connection] = set()
+        self._finalizer = weakref.finalize(self, _close_cached_connections, self._open_conns, self._conns_lock)
+
+    def close(self) -> None:
+        """Close all cached thread-local SQLite connections for this store."""
+        self._local = threading.local()
+        _close_cached_connections(self._open_conns, self._conns_lock)
+
+    def _evict_local_conn(self) -> None:
+        entry = getattr(self._local, "entry", None)
+        self._local.entry = None
+        if entry is not None:
+            conn = entry[0]
+            with self._conns_lock:
+                self._open_conns.discard(conn)
+            with suppress(Exception):
+                conn.close()
+
+    def _acquire_connection(self, *, read_only: bool) -> sqlite3.Connection:
+        entry = getattr(self._local, "entry", None)
+        if entry is not None:
+            conn, cached_path, file_id, parent_id, data_ver = entry
+            if cached_path == self.path:
+                try:
+                    st = os.lstat(self.path)
+                    pst = os.lstat(self.path.parent)
+                    if (
+                        stat.S_ISREG(st.st_mode)
+                        and stat.S_ISDIR(pst.st_mode)
+                        and (st.st_dev, st.st_ino) == file_id
+                        and (pst.st_dev, pst.st_ino) == parent_id
+                    ):
+                        cur_ver = conn.execute("PRAGMA data_version").fetchone()[0]
+                        if cur_ver != data_ver:
+                            if read_only:
+                                if not self._read_schema_ready(conn):
+                                    self._initialize_schema(conn, read_only=True)
+                            else:
+                                self._initialize_schema(conn, read_only=False)
+                            self._local.entry = (conn, cached_path, file_id, parent_id, cur_ver)
+                        return conn
+                except (OSError, sqlite3.Error):
+                    pass
+            self._evict_local_conn()
+
+        conn, file_id, parent_id = open_sqlite_persistent_nofollow(self.path, timeout=30.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 30000")
+            if read_only:
+                conn.execute("BEGIN")
+                if not self._read_schema_ready(conn):
+                    conn.rollback()
+                    self._initialize_schema(conn, read_only=True)
+                else:
+                    conn.rollback()
+            else:
+                self._initialize_schema(conn, read_only=False)
+            data_ver = conn.execute("PRAGMA data_version").fetchone()[0]
+        except BaseException:
+            with suppress(Exception):
+                conn.close()
+            raise
+        with self._conns_lock:
+            self._open_conns.add(conn)
+        self._local.entry = (conn, self.path, file_id, parent_id, data_ver)
+        return conn
 
     @contextmanager
     def _connect(self, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
-        with open_sqlite_regular_nofollow(self.path, timeout=30.0) as connection:
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA busy_timeout = 30000")
-            try:
-                if read_only:
-                    connection.execute("BEGIN")
-                    if not self._read_schema_ready(connection):
-                        connection.rollback()
-                        self._initialize_schema(connection, read_only=True)
-                else:
-                    self._initialize_schema(connection, read_only=False)
+        connection = self._acquire_connection(read_only=read_only)
+        try:
+            if read_only:
+                yield connection
+            else:
                 with connection:
                     yield connection
-            finally:
-                connection.close()
+        except sqlite3.OperationalError:
+            self._evict_local_conn()
+            raise
 
     @staticmethod
     def _read_schema_ready(connection: sqlite3.Connection) -> bool:

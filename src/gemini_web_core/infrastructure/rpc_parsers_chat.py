@@ -12,8 +12,8 @@ from .rpc_parsers_base import (  # noqa: F401
     RPCParseStatus as RPCParseStatus,
     _extract_parts as _extract_parts,
     _format_timestamp as _format_timestamp,
+    _get_upstream_utils,
     _nested as _nested,
-    _upstream_utils as _upstream_utils,
     dataclass as dataclass,
     datetime as datetime,
     field as field,
@@ -303,7 +303,8 @@ def parse_research_chat_progress(body: Any, **_: Any) -> RPCParseResult:
     """Recognize a live research document on the newest model turn only."""
     if not isinstance(body, list) or not body or not isinstance(body[0], list):
         return RPCParseResult("changed_shape", raw_type=type(body).__name__)
-    if _upstream_utils is None:
+    upstream_utils = _get_upstream_utils()
+    if upstream_utils is None:
         return RPCParseResult("changed_shape", warnings=("research_parser_unavailable",))
     for turn in body[0]:
         if not isinstance(turn, list):
@@ -316,7 +317,7 @@ def parse_research_chat_progress(body: Any, **_: Any) -> RPCParseResult:
         for candidate in candidates:
             if not isinstance(candidate, list):
                 return RPCParseResult("changed_shape", raw_type=type(candidate).__name__)
-            document = _upstream_utils.extract_deep_research_document(candidate)
+            document = upstream_utils.extract_deep_research_document(candidate)
             status = _nested(candidate, [8, 0])
             if status == 1 and document is not None and not str(document.get("content") or "").strip():
                 return RPCParseResult("success", value=True)
@@ -330,7 +331,8 @@ def parse_research_chat_plan(body: Any, *, chat_id: str = "", **_: Any) -> RPCPa
         return RPCParseResult("changed_shape", warnings=("chat_id_missing",))
     if not isinstance(body, list) or not body or not isinstance(body[0], list):
         return RPCParseResult("changed_shape", raw_type=type(body).__name__)
-    if _upstream_utils is None:
+    upstream_utils = _get_upstream_utils()
+    if upstream_utils is None:
         return RPCParseResult("changed_shape", warnings=("research_parser_unavailable",))
     for turn in body[0]:
         if not isinstance(turn, list):
@@ -349,15 +351,19 @@ def parse_research_chat_plan(body: Any, *, chat_id: str = "", **_: Any) -> RPCPa
         if _nested(candidate, [8, 0]) != 2:
             return RPCParseResult("empty", value=None)
         text = _nested(candidate, [1, 0])
-        plan = _upstream_utils.extract_deep_research_plan(
-            candidate, fallback_text=text if isinstance(text, str) else ""
-        )
+        plan = upstream_utils.extract_deep_research_plan(candidate, fallback_text=text if isinstance(text, str) else "")
         if plan is None:
             from ..constants import is_research_refusal_reply
 
-            document = _upstream_utils.extract_deep_research_document(candidate)
+            document = upstream_utils.extract_deep_research_document(candidate)
             if is_research_refusal_reply(text) and document is None:
                 return RPCParseResult("rejected", value={"metadata": [chat_id, rid, rcid]})
             return RPCParseResult("empty", value=None)
         return RPCParseResult("success", value={"plan": plan, "metadata": [chat_id, rid, rcid]})
     return RPCParseResult("empty", value=None)
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_upstream_utils":
+        return _get_upstream_utils()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
