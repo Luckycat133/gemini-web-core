@@ -11,6 +11,7 @@ import base64
 from collections.abc import Callable, Mapping
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import secrets
@@ -80,10 +81,7 @@ def parse_flow_music_supabase_cookies(cookies: Mapping[str, str]) -> dict[str, A
         return None
     raw_refresh = payload.get("refresh_token")
     refresh_token = raw_refresh.strip() if isinstance(raw_refresh, str) and raw_refresh.strip() else ""
-    raw_exp = payload.get("expires_at")
-    expires_at: float | None = None
-    if isinstance(raw_exp, (int, float)) and not isinstance(raw_exp, bool):
-        expires_at = float(raw_exp)
+    expires_at = _coerce_finite_float(payload.get("expires_at"))
     user_id = ""
     user_obj = payload.get("user")
     if isinstance(user_obj, dict) and isinstance(user_obj.get("id"), str):
@@ -249,6 +247,14 @@ def _read_flow_music_cookies_from_chrome(
     return {}
 
 
+def _coerce_finite_float(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        val = float(value)
+        if math.isfinite(val):
+            return val
+    return None
+
+
 def _should_preserve_independent_session(existing: dict[str, Any] | None, *, now: float) -> bool:
     if not isinstance(existing, dict):
         return False
@@ -257,10 +263,54 @@ def _should_preserve_independent_session(existing: dict[str, Any] | None, *, now
     refresh_token = existing.get("refresh_token")
     if not isinstance(refresh_token, str) or not refresh_token.strip():
         return False
-    expires_at = existing.get("expires_at")
-    if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool):
-        return float(expires_at) > (now + _EXPIRY_SAFETY_SECONDS)
+    expires_at = _coerce_finite_float(existing.get("expires_at"))
+    if expires_at is not None:
+        return expires_at > (now + _EXPIRY_SAFETY_SECONDS)
     return True
+
+
+def _is_existing_session_newer(
+    existing: dict[str, Any] | None,
+    incoming: Mapping[str, Any],
+    *,
+    now: float,
+) -> bool:
+    """Strict monotonic freshness guard across all auth sources (prevents stale Chrome R0 overwriting refreshed R1)."""
+    if not isinstance(existing, dict):
+        return False
+    existing_access = existing.get("access_token")
+    has_existing_access = isinstance(existing_access, str) and bool(existing_access.strip())
+    existing_refresh_raw = existing.get("refresh_token")
+    existing_refresh = existing_refresh_raw.strip() if isinstance(existing_refresh_raw, str) else ""
+    if not has_existing_access and not existing_refresh:
+        return False
+
+    existing_exp = _coerce_finite_float(existing.get("expires_at"))
+    incoming_refresh_raw = incoming.get("refresh_token")
+    incoming_refresh = incoming_refresh_raw.strip() if isinstance(incoming_refresh_raw, str) else ""
+    incoming_exp = _coerce_finite_float(incoming.get("expires_at"))
+
+    if existing_refresh and not incoming_refresh:
+        return True
+
+    if existing_refresh:
+        if existing_exp is not None:
+            if incoming_exp is None or incoming_exp <= existing_exp:
+                return True
+            if existing_exp > (now + _EXPIRY_SAFETY_SECONDS) and incoming_exp <= (now + _EXPIRY_SAFETY_SECONDS):
+                return True
+        else:
+            if existing_refresh == incoming_refresh:
+                return True
+            if incoming_exp is None or incoming_exp <= (now + _EXPIRY_SAFETY_SECONDS):
+                return True
+        return False
+
+    if incoming_refresh and (incoming_exp is None or incoming_exp > (now + _EXPIRY_SAFETY_SECONDS)):
+        return False
+    if existing_exp is not None and (incoming_exp is None or incoming_exp <= existing_exp):
+        return True
+    return False
 
 
 def sync_flow_music_cookies_from_chrome(
@@ -308,6 +358,14 @@ def sync_flow_music_cookies_from_chrome(
                 "reason": "invalid_supabase_cookie",
                 "has_refresh_token": False,
                 "expires_at": None,
+            }
+        if not force and _is_existing_session_newer(existing, session, now=now):
+            assert existing is not None
+            return {
+                "synced": False,
+                "reason": "existing_session_newer",
+                "has_refresh_token": bool(existing.get("refresh_token")),
+                "expires_at": _coerce_finite_float(existing.get("expires_at")),
             }
         record: dict[str, Any] = {
             "access_token": session["access_token"],

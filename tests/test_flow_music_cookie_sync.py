@@ -190,3 +190,96 @@ def test_sync_refuses_symlinks_and_isolates_errors(tmp_path: Path) -> None:
     )
     assert res_empty["synced"] is False
     assert res_empty["reason"] == "no_flow_music_cookies"
+
+
+def test_sync_monotonic_freshness_prevents_stale_r0_overwriting_refreshed_r1(tmp_path: Path) -> None:
+    """Reproduce single-use Supabase refresh R0->R1: stale Chrome R0 must NEVER clobber fresher R1."""
+    auth_path = tmp_path / "flow-music-mcp" / "auth.json"
+    now = time.time()
+    t_r0 = int(now + 1800)
+    t_r1 = int(now + 3600)
+    t_r2 = int(now + 7200)
+
+    chrome_r0 = _encode_chunked_supabase_cookies(
+        access_token="access_R0",
+        refresh_token="refresh_R0",
+        expires_at=t_r0,
+    )
+    chrome_r0_expired = _encode_chunked_supabase_cookies(
+        access_token="access_R0_exp",
+        refresh_token="refresh_R0",
+        expires_at=int(now - 300),
+    )
+    chrome_r1_equal = _encode_chunked_supabase_cookies(
+        access_token="access_R1_dup",
+        refresh_token="refresh_R1",
+        expires_at=t_r1,
+    )
+    chrome_r2 = _encode_chunked_supabase_cookies(
+        access_token="access_R2",
+        refresh_token="refresh_R2",
+        expires_at=t_r2,
+    )
+
+    # Initial sync writes R0
+    res0 = sync_flow_music_cookies_from_chrome(state_path=auth_path, _cookie_reader=lambda **_kw: chrome_r0)
+    assert res0["synced"] is True
+
+    # Simulate flow-music-mcp refreshing single-use Supabase token R0 -> R1 on disk
+    r1_record = {
+        "access_token": "access_R1",
+        "refresh_token": "refresh_R1",
+        "expires_at": float(t_r1),
+        "user_id": "user-demo-1",
+        "token_type": "bearer",
+        "source": "supabase_refresh",
+    }
+    auth_path.write_text(json.dumps(r1_record), encoding="utf-8")
+
+    # 1. Next scheduled cookie refresh reads stale Chrome R0 (older expires_at) -> MUST NOT overwrite R1
+    res_stale = sync_flow_music_cookies_from_chrome(state_path=auth_path, _cookie_reader=lambda **_kw: chrome_r0)
+    assert res_stale["synced"] is False
+    assert res_stale["reason"] == "existing_session_newer"
+    assert res_stale["has_refresh_token"] is True
+    assert res_stale["expires_at"] == float(t_r1)
+    assert json.loads(auth_path.read_text(encoding="utf-8"))["refresh_token"] == "refresh_R1"
+
+    # 2. Expired Chrome R0 -> MUST NOT overwrite R1
+    res_exp = sync_flow_music_cookies_from_chrome(state_path=auth_path, _cookie_reader=lambda **_kw: chrome_r0_expired)
+    assert res_exp["synced"] is False
+    assert res_exp["reason"] == "existing_session_newer"
+    assert json.loads(auth_path.read_text(encoding="utf-8"))["refresh_token"] == "refresh_R1"
+
+    # 3. Equal expires_at (same R1) -> MUST NOT rewrite unnecessarily
+    res_eq = sync_flow_music_cookies_from_chrome(state_path=auth_path, _cookie_reader=lambda **_kw: chrome_r1_equal)
+    assert res_eq["synced"] is False
+    assert res_eq["reason"] == "existing_session_newer"
+    assert json.loads(auth_path.read_text(encoding="utf-8"))["access_token"] == "access_R1"
+
+    # 4. Even if R1 access token already expired, an EVEN OLDER expired R0 must NOT clobber R1
+    r1_expired_record = dict(r1_record, expires_at=float(int(now - 120)))
+    auth_path.write_text(json.dumps(r1_expired_record), encoding="utf-8")
+    res_both_exp = sync_flow_music_cookies_from_chrome(
+        state_path=auth_path, _cookie_reader=lambda **_kw: chrome_r0_expired
+    )
+    assert res_both_exp["synced"] is False
+    assert res_both_exp["reason"] == "existing_session_newer"
+    assert json.loads(auth_path.read_text(encoding="utf-8"))["refresh_token"] == "refresh_R1"
+
+    # 5. Genuinely newer Chrome R2 (strictly higher expires_at) -> DOES sync!
+    auth_path.write_text(json.dumps(r1_record), encoding="utf-8")
+    res_newer = sync_flow_music_cookies_from_chrome(state_path=auth_path, _cookie_reader=lambda **_kw: chrome_r2)
+    assert res_newer["synced"] is True
+    assert res_newer["reason"] == "synced"
+    assert res_newer["expires_at"] == float(t_r2)
+    saved = json.loads(auth_path.read_text(encoding="utf-8"))
+    assert saved["refresh_token"] == "refresh_R2"
+    assert saved["access_token"] == "access_R2"
+    assert saved["source"] == "chrome_cookie_refresh"
+
+    # 6. force=True overrides monotonic guard explicitly
+    res_force = sync_flow_music_cookies_from_chrome(
+        state_path=auth_path, force=True, _cookie_reader=lambda **_kw: chrome_r0
+    )
+    assert res_force["synced"] is True
+    assert json.loads(auth_path.read_text(encoding="utf-8"))["refresh_token"] == "refresh_R0"
