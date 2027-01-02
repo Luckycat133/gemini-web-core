@@ -36,6 +36,11 @@ from .extended_rpcs import (
     list_registered_devices,
     search_conversations,
 )
+from .flow_music_cookie_sync import (
+    parse_flow_music_supabase_cookies,
+    resolve_flow_music_auth_path,
+    sync_flow_music_cookies_from_chrome,
+)
 from .redaction import redact_mapping, redact_text
 from .rpc_contracts import (
     RPC_CONTRACTS,
@@ -87,10 +92,13 @@ __all__ = [
     "list_controlling_devices",
     "list_custom_mcp_servers",
     "list_registered_devices",
+    "parse_flow_music_supabase_cookies",
     "redact_mapping",
     "redact_text",
     "resolve_cdp_http_url",
+    "resolve_flow_music_auth_path",
     "search_conversations",
     "shape_of",
     "strip_traceback_code_lines",
+    "sync_flow_music_cookies_from_chrome",
 ]
