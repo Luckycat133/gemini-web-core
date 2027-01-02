@@ -14,6 +14,7 @@ import logging
 import os
 from pathlib import Path
 import socket
+import ssl
 import stat
 import struct
 import sys
@@ -186,44 +187,76 @@ def _ws_send_frame(sock: socket.socket, text: str) -> None:
     sock.sendall(bytes(header) + masked)
 
 
-def _recv_exact(sock: socket.socket, size: int) -> bytes:
-    buf = bytearray()
+def _recv_exact(sock: socket.socket, size: int, buf: bytearray) -> bytes:
     while len(buf) < size:
-        chunk = sock.recv(size - len(buf))
+        chunk = sock.recv(max(4096, size - len(buf)))
         if not chunk:
             raise EOFError("CDP WebSocket closed unexpectedly")
         buf.extend(chunk)
-    return bytes(buf)
+    out = bytes(buf[:size])
+    del buf[:size]
+    return out
 
 
-def _ws_recv_text(sock: socket.socket, *, max_bytes: int = 2 * 1024 * 1024) -> str:
+def _ws_send_pong(sock: socket.socket, payload: bytes) -> None:
+    mask_key = os.urandom(4)
+    header = bytearray([0x8A])
+    length = len(payload)
+    if length < 126:
+        header.append(0x80 | length)
+    else:
+        header.append(0x80 | 126)
+        header.extend(struct.pack("!H", length))
+    header.extend(mask_key)
+    masked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+    sock.sendall(bytes(header) + masked)
+
+
+def _ws_recv_text(sock: socket.socket, buf: bytearray, *, max_bytes: int = 2 * 1024 * 1024) -> str:
+    chunks: list[bytes] = []
+    total = 0
+    in_message = False
     while True:
-        b1, b2 = _recv_exact(sock, 2)
+        b1, b2 = _recv_exact(sock, 2, buf)
+        fin = bool(b1 & 0x80)
         opcode = b1 & 0x0F
         masked = bool(b2 & 0x80)
         length = b2 & 0x7F
         if length == 126:
-            length = struct.unpack("!H", _recv_exact(sock, 2))[0]
+            length = struct.unpack("!H", _recv_exact(sock, 2, buf))[0]
         elif length == 127:
-            length = struct.unpack("!Q", _recv_exact(sock, 8))[0]
-        if length > max_bytes:
+            length = struct.unpack("!Q", _recv_exact(sock, 8, buf))[0]
+        if length > max_bytes or total + length > max_bytes:
             raise ValueError("CDP WebSocket frame exceeds size bound")
-        mask_key = _recv_exact(sock, 4) if masked else b""
-        payload = _recv_exact(sock, length)
+        mask_key = _recv_exact(sock, 4, buf) if masked else b""
+        payload = _recv_exact(sock, length, buf)
         if masked:
             payload = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
         if opcode == 0x8:
             raise EOFError("CDP WebSocket closed")
-        if opcode == 0x9:  # ping -> pong
+        if opcode == 0x9:
+            _ws_send_pong(sock, payload[:125])
             continue
-        if opcode in (0x1, 0x0):
-            return payload.decode("utf-8", errors="replace")
+        if opcode == 0xA:
+            continue
+        if opcode == 0x1:
+            chunks = [payload]
+            total = len(payload)
+            in_message = True
+            if fin:
+                return payload.decode("utf-8", errors="replace")
+        elif opcode == 0x0 and in_message:
+            chunks.append(payload)
+            total += len(payload)
+            if fin:
+                return b"".join(chunks).decode("utf-8", errors="replace")
 
 
 def _cdp_get_cookies_over_ws(ws_url: str, *, timeout: float) -> list[dict[str, Any]]:
     parts = urllib.parse.urlsplit(ws_url)
+    is_tls = parts.scheme == "wss"
     host = parts.hostname or "127.0.0.1"
-    port = parts.port or 9222
+    port = parts.port or (443 if is_tls else 9222)
     path = parts.path or "/"
     if parts.query:
         path = f"{path}?{parts.query}"
@@ -231,38 +264,50 @@ def _cdp_get_cookies_over_ws(ws_url: str, *, timeout: float) -> list[dict[str, A
     expected_accept = base64.b64encode(
         hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
     ).decode("ascii")
-    with socket.create_connection((host, port), timeout=timeout) as sock:
-        sock.settimeout(timeout)
-        req = (
-            f"GET {path} HTTP/1.1\r\n"
-            f"Host: {host}:{port}\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {ws_key}\r\n"
-            "Sec-WebSocket-Version: 13\r\n\r\n"
+    with socket.create_connection((host, port), timeout=timeout) as raw_sock:
+        raw_sock.settimeout(timeout)
+        sock: socket.socket = (
+            ssl.create_default_context().wrap_socket(raw_sock, server_hostname=host) if is_tls else raw_sock
         )
-        sock.sendall(req.encode("ascii"))
-        header_buf = b""
-        while b"\r\n\r\n" not in header_buf and len(header_buf) < 16384:
-            chunk = sock.recv(4096)
-            if not chunk:
-                break
-            header_buf += chunk
-        if b"101" not in header_buf.splitlines()[0] or expected_accept.encode("ascii") not in header_buf:
-            return []
-        for req_id, method, params in (
-            (1, "Network.getCookies", {"urls": list(_GEMINI_COOKIE_URLS)}),
-            (2, "Storage.getCookies", {}),
-        ):
-            _ws_send_frame(sock, json.dumps({"id": req_id, "method": method, "params": params}))
-            for _ in range(16):
-                msg = json.loads(_ws_recv_text(sock))
-                if msg.get("id") != req_id:
-                    continue
-                result = msg.get("result")
-                if isinstance(result, dict) and isinstance(result.get("cookies"), list):
-                    return [c for c in result["cookies"] if isinstance(c, dict)]
-                break
+        try:
+            req = (
+                f"GET {path} HTTP/1.1\r\n"
+                f"Host: {host}:{port}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {ws_key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            )
+            sock.sendall(req.encode("ascii"))
+            header_buf = b""
+            while b"\r\n\r\n" not in header_buf and len(header_buf) < 16384:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                header_buf += chunk
+            if not header_buf or b"\r\n\r\n" not in header_buf:
+                return []
+            header_part, _, trailing = header_buf.partition(b"\r\n\r\n")
+            header_lines = header_part.splitlines()
+            if not header_lines or b"101" not in header_lines[0] or expected_accept.encode("ascii") not in header_part:
+                return []
+            recv_buf = bytearray(trailing)
+            for req_id, method, params in (
+                (1, "Network.getCookies", {"urls": list(_GEMINI_COOKIE_URLS)}),
+                (2, "Storage.getCookies", {}),
+            ):
+                _ws_send_frame(sock, json.dumps({"id": req_id, "method": method, "params": params}))
+                for _ in range(16):
+                    msg = json.loads(_ws_recv_text(sock, recv_buf))
+                    if msg.get("id") != req_id:
+                        continue
+                    result = msg.get("result")
+                    if isinstance(result, dict) and isinstance(result.get("cookies"), list):
+                        return [c for c in result["cookies"] if isinstance(c, dict)]
+                    break
+        finally:
+            if sock is not raw_sock:
+                sock.close()
     return []
 
 
@@ -295,7 +340,7 @@ def fetch_gemini_cookies_via_cdp(
         name = entry.get("name")
         value = entry.get("value")
         if (
-            domain.endswith("google.com")
+            (domain == "google.com" or domain.endswith(".google.com"))
             and isinstance(name, str)
             and isinstance(value, str)
             and value

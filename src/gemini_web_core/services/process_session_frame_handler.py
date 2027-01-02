@@ -163,7 +163,7 @@ async def handle_stream_batch_item(
             from ..infrastructure.redaction import redact_text
 
             invalidate_shell_config_cache(account_key)
-            await queue.put(RuntimeError(f"processSession upstream error: {redact_text(status_blob[:240])}"))
+            await queue.put(RuntimeError(f"processSession upstream error: {redact_text(status_blob)[:240]}"))
             return True
         await queue.put(None)
         return True

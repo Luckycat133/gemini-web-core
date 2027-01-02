@@ -178,7 +178,10 @@ def test_abort_generation_success_and_nonfatal_timeout() -> None:
     client = _OkClient()
     ok = asyncio.run(client.abort_generation("c_1234567890abcdef", "r_abcdef"))
     assert ok is True
-    assert recorded == [("NkpXw", '[["c_1234567890abcdef"],["r_abcdef"]]')]
+    assert recorded == [("NkpXw", '[["c_1234567890abcdef","r_abcdef"]]')]
+    ok2 = asyncio.run(client.abort_generation("c_1234567890abcdef"))
+    assert ok2 is True
+    assert recorded[-1] == ("NkpXw", '[["c_1234567890abcdef"]]')
 
     class _SlowClient:
         async def _batch_execute(self, reqs, **kwargs):
@@ -296,12 +299,14 @@ def test_cdp_cookie_fallback_and_browser_refresh(tmp_path: Path, monkeypatch: py
         "gemini_web_core.infrastructure.cdp_cookie_fallback._cdp_get_cookies_over_ws",
         lambda _ws_url, *, timeout=5.0: [
             {"name": "__Secure-1PSID", "value": "psid-cdp-1", "domain": ".google.com"},
-            {"name": "__Secure-1PSIDTS", "value": "psidts-cdp-1", "domain": ".google.com"},
+            {"name": "__Secure-1PSIDTS", "value": "psidts-cdp-1", "domain": "google.com"},
+            {"name": "__Secure-1PSIDCC", "value": "spoofed-evil", "domain": "evilgoogle.com"},
             {"name": "unrelated", "value": "skip", "domain": ".example.com"},
         ],
     )
     cookies = fetch_gemini_cookies_via_cdp(cdp_url="http://127.0.0.1:9222")
     assert cookies == {"__Secure-1PSID": "psid-cdp-1", "__Secure-1PSIDTS": "psidts-cdp-1"}
+    assert "spoofed-evil" not in cookies.values()
 
     # Wired into browser_cookie_refresh.refresh_browser_cookies_via_cdp
     saved: list[tuple[dict[str, str], str]] = []
@@ -442,3 +447,145 @@ def test_elicitation_uris_and_non_approvable_cards() -> None:
     assert eecc_pending.summary.kind == "workspace_denied_by_eecc"
     assert eecc_pending.summary.state == "non_approvable"
     assert eecc_pending.confirmation["input_card"]["elicitation_uris"] == ["elicit:e99"]
+
+
+def test_cdp_ws_handshake_fragmented_frames_and_empty_peer(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hashlib
+    from gemini_web_core.infrastructure.cdp_cookie_fallback import _cdp_get_cookies_over_ws
+
+    # 1. Peer closes with empty response -> returns [] cleanly (no IndexError).
+    class _EmptySock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def settimeout(self, _t):
+            pass
+
+        def sendall(self, _data):
+            pass
+
+        def recv(self, _n):
+            return b""
+
+    monkeypatch.setattr(
+        "gemini_web_core.infrastructure.cdp_cookie_fallback.socket.create_connection",
+        lambda _addr, timeout=5.0: _EmptySock(),
+    )
+    assert _cdp_get_cookies_over_ws("ws://127.0.0.1:9222/devtools/browser/1", timeout=2.0) == []
+
+    # 2. Combined 101 + trailing fragmented WS frames (FIN=0 + continuation FIN=1) reassemble cleanly.
+    payload_bytes = json.dumps(
+        {"id": 1, "result": {"cookies": [{"name": "__Secure-1PSID", "value": "frag-ok", "domain": ".google.com"}]}}
+    ).encode("utf-8")
+    mid = len(payload_bytes) // 2
+    part1, part2 = payload_bytes[:mid], payload_bytes[mid:]
+    frame1 = bytes([0x01, len(part1)]) + part1  # FIN=0, opcode=1 (text)
+    frame2 = bytes([0x80, len(part2)]) + part2  # FIN=1, opcode=0 (continuation)
+
+    class _FragmentedSock:
+        def __init__(self) -> None:
+            self._chunks: list[bytes] = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def settimeout(self, _t):
+            pass
+
+        def sendall(self, data: bytes) -> None:
+            if data.startswith(b"GET "):
+                key = next(
+                    line.split(b":", 1)[1].strip()
+                    for line in data.splitlines()
+                    if line.lower().startswith(b"sec-websocket-key:")
+                )
+                accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest()).decode(
+                    "ascii"
+                )
+                handshake = (f"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").encode(
+                    "ascii"
+                )
+                # Deliver handshake + first WS frame in a SINGLE recv chunk!
+                self._chunks = [handshake + frame1, frame2]
+
+        def recv(self, _n: int) -> bytes:
+            return self._chunks.pop(0) if self._chunks else b""
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        "gemini_web_core.infrastructure.cdp_cookie_fallback.socket.create_connection",
+        lambda _addr, timeout=5.0: _FragmentedSock(),
+    )
+    cookies = _cdp_get_cookies_over_ws("ws://127.0.0.1:9222/devtools/browser/1", timeout=2.0)
+    assert cookies == [{"name": "__Secure-1PSID", "value": "frag-ok", "domain": ".google.com"}]
+
+    # 3. wss:// uses TLS wrap_socket + default port 443.
+    tls_calls: list[tuple[tuple[str, int], str]] = []
+
+    class _FakeSslCtx:
+        def wrap_socket(self, raw_sock, *, server_hostname: str):
+            tls_calls.append((last_addr[0], server_hostname))
+            return _FragmentedSock()
+
+    last_addr: list[tuple[str, int]] = []
+
+    def _connect(addr, timeout=5.0):
+        last_addr.append(addr)
+        return _EmptySock()
+
+    monkeypatch.setattr("gemini_web_core.infrastructure.cdp_cookie_fallback.socket.create_connection", _connect)
+    monkeypatch.setattr(
+        "gemini_web_core.infrastructure.cdp_cookie_fallback.ssl.create_default_context", lambda: _FakeSslCtx()
+    )
+    wss_cookies = _cdp_get_cookies_over_ws("wss://cdp.example.test/devtools/browser/1", timeout=2.0)
+    assert wss_cookies == [{"name": "__Secure-1PSID", "value": "frag-ok", "domain": ".google.com"}]
+    assert tls_calls == [(("cdp.example.test", 443), "cdp.example.test")]
+
+
+def test_process_session_error_redacts_before_truncating() -> None:
+    from gemini_web_core.services.process_session_frame_handler import handle_stream_batch_item
+
+    queue: asyncio.Queue[object] = asyncio.Queue()
+    secret_val = "TOPSECRET_SPLIT_TOKEN_9876543210"
+    payload_obj = {"error": "x" * 195, "access_token": secret_val}
+    raw_len = len(json.dumps(payload_obj, ensure_ascii=False))
+    assert raw_len > 240  # Raw secret straddles the 240-char truncation boundary.
+    state = {
+        "last_seq": 0,
+        "recovered_cid": None,
+        "recovery_identity_confirmed": False,
+        "sid_failure": None,
+        "terminal_observed": False,
+        "channel_valid": True,
+    }
+    config = {
+        "account_key": "acct",
+        "req_uuid": "req-1",
+        "model": "flash",
+        "continuation": None,
+        "noop_stall_seconds": 30.0,
+        "parse_frame": lambda _b: None,
+        "time_mod": SimpleNamespace(monotonic=lambda: 0.0),
+    }
+    done = asyncio.run(
+        handle_stream_batch_item(
+            [1, {"__sm__": payload_obj}],
+            queue=queue,
+            state=state,
+            config=config,
+            reader_ctx={},
+        )
+    )
+    assert done is True
+    err = queue.get_nowait()
+    assert isinstance(err, RuntimeError)
+    assert "TOPSECRET_SPLIT" not in str(err)
+    assert REDACTED in str(err)

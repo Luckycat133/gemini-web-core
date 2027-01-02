@@ -131,7 +131,7 @@ async def abort_generation(
     if client is None or not isinstance(chat_id, str) or not chat_id.strip():
         return False
     payload: list[Any] = (
-        [[chat_id.strip()], [response_id.strip()]] if response_id and response_id.strip() else [[chat_id.strip()]]
+        [[chat_id.strip(), response_id.strip()]] if response_id and response_id.strip() else [[chat_id.strip()]]
     )
     try:
         await _exec_rpc(client, RPC_ABORT_GENERATION, payload, timeout=max(0.5, float(timeout)))
