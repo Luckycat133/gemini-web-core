@@ -8,6 +8,11 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from ..infrastructure.bard_error_codes import (
+    classify_bard_error_code,
+    extract_bard_error_code,
+    strip_traceback_code_lines,
+)
 from .result_types import (  # noqa: F401
     DomainError as DomainError,
     DomainErrorCode as DomainErrorCode,
@@ -18,58 +23,12 @@ from .result_types import (  # noqa: F401
     ResultMeta as ResultMeta,
     T as T,
     _USE_RESULT_DATA as _USE_RESULT_DATA,
+    _WEB_AUTH_REASONS as _WEB_AUTH_REASONS,
     _json_safe as _json_safe,
     new_diagnostic_id as new_diagnostic_id,
     new_operation_id as new_operation_id,
     new_request_id as new_request_id,
 )
-
-_WEB_AUTH_REASONS = {
-    "BROWSER_COOKIE_ACCESS_DENIED": (
-        "The host denied this process access to the browser's Cookie storage.",
-        "Allow the app running MCP to read the intended browser profile, then retry.",
-    ),
-    "BROWSER_COOKIE_ACCESS_TIMEOUT": (
-        "Browser Cookie access timed out while waiting for system authorization.",
-        "Complete the browser storage permission prompt, then retry.",
-    ),
-    "BROWSER_COOKIE_DEPENDENCY_MISSING": (
-        "The browser Cookie reader is missing from this MCP installation.",
-        "Install gemini-web-mcp with the browser extra, then restart the MCP host.",
-    ),
-    "BROWSER_COOKIE_AUTO_LOAD_DISABLED": (
-        "Browser Cookie autoload is disabled and no Web session is configured.",
-        "Enable GEMINI_BROWSER_AUTO_LOAD in the MCP environment or configure a valid Web Cookie.",
-    ),
-    "BROWSER_COOKIE_NOT_FOUND": (
-        "No Gemini Web session Cookie was found in the readable browser profiles.",
-        "Check the signed-in browser profile or configure a valid Web Cookie.",
-    ),
-    "BROWSER_COOKIE_ACCOUNT_MISMATCH": (
-        "Browser Cookie discovery did not find the bound Gemini account.",
-        "Use the browser profile for the original account.",
-    ),
-    "BROWSER_COOKIE_AUTH_REJECTED": (
-        "Google rejected the Gemini session read from the browser.",
-        "Check the Gemini sign-in state in the intended browser profile.",
-    ),
-    "BROWSER_COOKIE_AUTH_UNVERIFIED": (
-        "The browser's Gemini session could not be verified.",
-        "Check the connection and the Gemini sign-in state in the intended browser profile.",
-    ),
-    "BROWSER_COOKIE_ACCESS_FAILED": (
-        "The browser's Cookie storage could not be read.",
-        "Check browser profile access with gemini_list_browser_cookie_profiles.",
-    ),
-    "GEMINI_SESSION_REJECTED": (
-        "Google did not accept the configured Gemini Web session.",
-        "Check the Gemini sign-in state in the intended browser profile.",
-    ),
-    "GEMINI_SESSION_UNVERIFIED": (
-        "The configured Gemini Web session could not be verified.",
-        "Check the connection and the Gemini sign-in state in the intended browser profile.",
-    ),
-}
 
 
 def result_from_exception(
@@ -84,6 +43,12 @@ def result_from_exception(
     diagnostic_id = new_diagnostic_id()
     code, message, retryable, suggested_action, state = _classify_exception(error)
     details: dict[str, Any] = {"operation": operation}
+    bard_code = extract_bard_error_code(error)
+    if bard_code is not None:
+        bard_info = classify_bard_error_code(bard_code)
+        details["bard_error_code"] = bard_code
+        details["bard_error_name"] = bard_info.name
+        details["bard_error_bucket"] = bard_info.bucket
     if code == DomainErrorCode.RATE_LIMITED:
         try:
             from ..services.resilience import format_rate_limit_guidance, resolve_rate_limit_reset
@@ -142,7 +107,7 @@ def _is_http_rate_limit(error: BaseException) -> bool:
     for value in (getattr(error, "status_code", None), getattr(getattr(error, "response", None), "status_code", None)):
         if isinstance(value, int) and not isinstance(value, bool) and value == 429:
             return True
-    return bool(_HTTP_RATE_LIMIT.search(str(error)))
+    return bool(_HTTP_RATE_LIMIT.search(strip_traceback_code_lines(str(error))))
 
 
 def _exception_type_classification(error: BaseException) -> _Classification | None:
@@ -390,6 +355,50 @@ _TEXT_CLASSIFICATION_RULES: tuple[_TextRule, ...] = (
 )
 
 
+_BARD_BUCKET_TO_DOMAIN: dict[str, tuple[DomainErrorCode, str, OperationState]] = {
+    "throttle_overload": (DomainErrorCode.RATE_LIMITED, "Gemini Web throttled this request", OperationState.FAILED),
+    "transient_service": (
+        DomainErrorCode.NETWORK_ERROR,
+        "Gemini Web had a transient backend error",
+        OperationState.FAILED,
+    ),
+    "quota_exhausted": (DomainErrorCode.RATE_LIMITED, "Gemini Web quota limit reached", OperationState.FAILED),
+    "auth_expired": (
+        DomainErrorCode.AUTH_EXPIRED,
+        "Gemini Web authentication is invalid or expired",
+        OperationState.FAILED,
+    ),
+    "activity_required": (
+        DomainErrorCode.CAPABILITY_UNAVAILABLE,
+        "Gemini Apps Activity must be enabled",
+        OperationState.UNAVAILABLE,
+    ),
+    "session_evict": (
+        DomainErrorCode.SESSION_NOT_FOUND,
+        "Gemini Web session state expired or mismatched",
+        OperationState.FAILED,
+    ),
+    "account_gate": (
+        DomainErrorCode.UPSTREAM_REJECTED,
+        "Account policy restricts this Gemini capability",
+        OperationState.FAILED,
+    ),
+    "remy_runtime_error": (DomainErrorCode.INTERNAL_ERROR, "Gemini agent runtime failed", OperationState.FAILED),
+}
+
+
+def _bard_code_classification(error: BaseException) -> _Classification | None:
+    bard_code = extract_bard_error_code(error)
+    if bard_code is None:
+        return None
+    info = classify_bard_error_code(bard_code)
+    mapped = _BARD_BUCKET_TO_DOMAIN.get(info.bucket)
+    if mapped is None:
+        return None
+    domain_code, summary, op_state = mapped
+    return (domain_code, f"{summary} ({info.name}).", info.retryable, info.action_hint, op_state)
+
+
 def _classify_exception(error: BaseException) -> _Classification:
     if _is_http_rate_limit(error):
         return (
@@ -403,8 +412,12 @@ def _classify_exception(error: BaseException) -> _Classification:
     if type_classification is not None:
         return type_classification
 
+    bard_classification = _bard_code_classification(error)
+    if bard_classification is not None:
+        return bard_classification
+
     legacy_code = str(getattr(error, "code", "")).upper()
-    error_text = str(error).lower()
+    error_text = strip_traceback_code_lines(str(error)).lower()
     for matches, classification in _TEXT_CLASSIFICATION_RULES:
         if matches(legacy_code, error_text):
             return classification

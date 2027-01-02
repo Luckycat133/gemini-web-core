@@ -28,6 +28,10 @@ if TYPE_CHECKING:
 
         def _account(self) -> str | None: ...
         def list_pending_cleanup(self) -> dict[str, CleanupTask]: ...
+        def _is_known_task(self, account: str, cid: str, source: str) -> bool: ...
+        def _defer_if_protected(
+            self, account: str, cid: str, *, source: str, token: str | None = None
+        ) -> CleanupObservation | None: ...
         async def delete_chat_result(
             self,
             cid: str | None,
@@ -70,6 +74,119 @@ class _RemoteChatCleanupQueryMixin(_QueryHost):
             allow_init=allow_init,
         )
         return sum(result.state is CleanupState.COMPLETED for result in results)
+
+    async def batch_delete_conversations(
+        self,
+        chat_ids: list[str],
+        *,
+        client: Any = None,
+        chunk_size: int = 25,
+        _expected_account: str | None = None,
+    ) -> tuple[CleanupObservation, ...]:
+        """Batch-delete eligible regular conversations via BU8M4c with per-chat fallback."""
+        account = self._account()
+        if not account:
+            return ()
+        if _expected_account is not None and not account_matches(_expected_account, account):
+            return tuple(
+                CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid)
+                for cid in chat_ids
+                if is_valid_remote_chat_id(cid)
+            )
+        valid_cids: list[str] = []
+        seen: set[str] = set()
+        for cid in chat_ids:
+            if is_valid_remote_chat_id(cid) and cid not in seen:
+                seen.add(cid)
+                valid_cids.append(cid)
+        if not valid_cids:
+            return ()
+        if client is None and self._client_provider is not None:
+            client = self._client_provider()
+        if client is None or self._client_is_unauthenticated(client):
+            return ()
+
+        from .infrastructure.extended_rpcs import batch_delete_conversations_rpc
+        from .thinking_client import mutation_scope
+
+        bounded_chunk = max(1, min(int(chunk_size), 50))
+        results: list[CleanupObservation] = []
+        for offset in range(0, len(valid_cids), bounded_chunk):
+            if not account_matches(self._account_key_provider(), account):
+                break
+            if self._client_is_unauthenticated(client):
+                break
+            chunk = valid_cids[offset : offset + bounded_chunk]
+            claimed: list[tuple[str, str, str, int]] = []
+            fallback_cids: list[str] = []
+            for cid in chunk:
+                record = self._store.get(account, cid)
+                source = (record["source"] or "") if record is not None else ""
+                if record and record["state"] in {"retained", "completed"}:
+                    state = CleanupState.RETAINED if record["state"] == "retained" else CleanupState.ALREADY_COMPLETED
+                    results.append(
+                        CleanupObservation(state=state, upstream_chat_id=cid, idempotent=True, source=source)
+                    )
+                    continue
+                if self._is_known_task(account, cid, source):
+                    fallback_cids.append(cid)
+                    continue
+                deferred = self._defer_if_protected(account, cid, source=source)
+                if deferred is not None:
+                    results.append(deferred)
+                    continue
+                if record is None:
+                    self._store.schedule(account, cid, time.time(), source, retain=False)
+                token = self._store.claim(account, cid, force=True)
+                if token is None:
+                    fallback_cids.append(cid)
+                    continue
+                fresh = self._store.get(account, cid)
+                attempts = fresh["attempts"] if fresh is not None else 1
+                claimed.append((cid, token, source, attempts))
+
+            if claimed:
+                claimed_cids = [item[0] for item in claimed]
+                try:
+                    with mutation_scope(owner=account, account_key_provider=self._account_key_provider):
+                        await batch_delete_conversations_rpc(client, claimed_cids)
+                except Exception as error:
+                    logger.warning(
+                        "BU8M4c batch delete failed; falling back to per-chat delete count=%d error_type=%s",
+                        len(claimed_cids),
+                        type(error).__name__,
+                    )
+                    for cid, token, _source, _attempts in claimed:
+                        self._store.finish(account, cid, token, verified=False, diagnostic_id=None)
+                    fallback_cids.extend(claimed_cids)
+                else:
+                    for cid, token, source, attempts in claimed:
+                        self._store.finish(account, cid, token, verified=True, diagnostic_id=None)
+                        obs = CleanupObservation(
+                            state=CleanupState.COMPLETED,
+                            upstream_chat_id=cid,
+                            attempts=attempts,
+                            source=source,
+                        )
+                        with self._lock:
+                            self._pending_cleanup.pop(cid, None)
+                            self._completed_cleanup[cid] = obs
+                            self._cleanup_observations[cid] = obs
+                        results.append(obs)
+
+            for cid in fallback_cids:
+                if not account_matches(self._account_key_provider(), account):
+                    break
+                obs = await self.delete_chat_result(cid, client=client, _expected_account=account)
+                results.append(obs)
+                if obs.state is CleanupState.FAILED and (
+                    self._observation_is_rate_limited(account, cid) or self._observation_is_auth_error(account, cid)
+                ):
+                    return tuple(results)
+
+        if any(result.state is CleanupState.COMPLETED for result in results):
+            await asyncio.to_thread(self._store.prune_completed)
+        return tuple(results)
 
     async def cleanup_due_chat_results(
         self,
@@ -137,8 +254,41 @@ class _RemoteChatCleanupQueryMixin(_QueryHost):
 
         started = time.monotonic()
         results: list[CleanupObservation] = []
-        for idx, cid in enumerate(due_cids):
-            if idx > 0:
+        target_cids = due_cids[:max_items] if (max_items is not None and max_items > 0) else due_cids
+        batch_eligible: list[str] = []
+        per_chat_cids: list[str] = []
+        can_batch = client is not None and inspect.iscoroutinefunction(getattr(client, "_batch_execute", None))
+        if can_batch and len(target_cids) >= 2:
+            for cid in target_cids:
+                source = pending[cid].source if cid in pending else ""
+                if self._is_known_task(account, cid, source):
+                    per_chat_cids.append(cid)
+                else:
+                    batch_eligible.append(cid)
+            if len(batch_eligible) >= 2:
+                batch_results = await self.batch_delete_conversations(
+                    batch_eligible,
+                    client=client,
+                    _expected_account=account,
+                )
+                results.extend(batch_results)
+                if any(
+                    obs.state is CleanupState.FAILED
+                    and obs.upstream_chat_id is not None
+                    and (
+                        self._observation_is_rate_limited(account, obs.upstream_chat_id)
+                        or self._observation_is_auth_error(account, obs.upstream_chat_id)
+                    )
+                    for obs in batch_results
+                ):
+                    return tuple(results)
+            else:
+                per_chat_cids = target_cids
+        else:
+            per_chat_cids = target_cids
+
+        for idx, cid in enumerate(per_chat_cids):
+            if idx > 0 or results:
                 if max_items is not None and max_items > 0 and len(results) >= max_items:
                     break
                 if (
@@ -152,7 +302,7 @@ class _RemoteChatCleanupQueryMixin(_QueryHost):
             if client is not None and self._client_is_unauthenticated(client):
                 logger.warning(
                     "Stopping due remote chat cleanup batch after client became UNAUTHENTICATED remaining=%d",
-                    len(due_cids) - idx,
+                    len(per_chat_cids) - idx,
                 )
                 break
             observation = await self.delete_chat_result(cid, client=client, _expected_account=account)

@@ -231,3 +231,42 @@ def list_pending_remote_chat_cleanup() -> Dict[str, Dict[str, Any]]:
 def release_retained_chats_by_source(source: str, *, delete_at: float | None = None) -> int:
     """Release orphaned retained chats for the active account matching an exact source."""
     return _cw_mod()._cleanup_manager.release_retained_by_source(source, delete_at=delete_at)
+
+
+async def batch_delete_remote_chats(
+    chat_ids: list[str],
+    client: Any = None,
+    *,
+    chunk_size: int = 25,
+    expected_account: str | None = None,
+) -> tuple[CleanupObservation, ...]:
+    """Batch-delete remote Gemini chats via BU8M4c with per-chat fallback."""
+    cw = _cw_mod()
+    if client is None:
+        await cw.initialize_client()
+        client = cw.get_gemini_client()
+    return await cw._cleanup_manager.batch_delete_conversations(
+        chat_ids,
+        client=client,
+        chunk_size=chunk_size,
+        _expected_account=expected_account,
+    )
+
+
+async def abort_generation(
+    chat_id: str,
+    response_id: str | None = None,
+    *,
+    client: Any = None,
+    timeout: float = 3.0,
+) -> bool:
+    """Best-effort NkpXw AbortGeneration call on the active or provided client."""
+    from .infrastructure.extended_rpcs import abort_generation as _abort_generation_rpc
+
+    target = client
+    if target is None:
+        cw = _cw_mod()
+        target = cw._client_manager.get_client()
+    if target is None:
+        return False
+    return await _abort_generation_rpc(target, chat_id, response_id, timeout=timeout)

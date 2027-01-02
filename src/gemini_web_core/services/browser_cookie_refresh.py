@@ -185,6 +185,44 @@ def _cookie_refresh_status_path() -> Path:
     return root / "gemini-web-mcp" / "cookie-refresh" / "status.json"
 
 
+def _cdp_fallback_enabled() -> bool:
+    if (
+        not _ALLOW_REFRESH.get()
+        or os.environ.get("PYTEST_CURRENT_TEST")
+        or os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1"
+    ):
+        return False
+    explicit_url = os.environ.get("GEMINI_CHROME_CDP_URL", "").strip()
+    if explicit_url:
+        return True
+    flag = os.environ.get("GEMINI_CHROME_CDP_FALLBACK", "").strip().lower()
+    return flag in {"1", "true", "yes", "on"}
+
+
+async def refresh_browser_cookies_via_cdp(
+    expected_psid: str,
+    *,
+    cdp_url: str | None = None,
+    timeout: float = 5.0,
+) -> VerifiedBrowserRefresh | None:
+    """Optional Chrome 146+ CDP cookie fallback via Network.getCookies/Storage.getCookies."""
+    from ..client_manager import (
+        _save_verified_browser_session_cache,
+        _verified_browser_session_cache_signature,
+    )
+    from ..infrastructure.cdp_cookie_fallback import fetch_gemini_cookies_via_cdp
+
+    cookies = await asyncio.to_thread(fetch_gemini_cookies_via_cdp, cdp_url=cdp_url, timeout=timeout)
+    if not cookies:
+        return None
+    psid = cookies.get("__Secure-1PSID", "")
+    if not psid or (expected_psid and psid != expected_psid):
+        return None
+    _save_verified_browser_session_cache(dict(cookies), "chrome_cdp")
+    signature = _verified_browser_session_cache_signature() or ""
+    return VerifiedBrowserRefresh(dict(cookies), "chrome_cdp", signature)
+
+
 async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrowserRefresh | None:
     """Wake the existing one-shot job only for auth recovery; never restart a running job.
 
@@ -196,7 +234,11 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
         _verified_browser_session_cache_signature,
     )
 
-    if not expected_psid or not _installed_on_demand_helper():
+    if not expected_psid:
+        return None
+    if not _installed_on_demand_helper():
+        if _cdp_fallback_enabled():
+            return await refresh_browser_cookies_via_cdp(expected_psid)
         return None
     import fcntl
 
@@ -295,4 +337,6 @@ async def refresh_browser_cookies_on_demand(expected_psid: str) -> VerifiedBrows
             if owns_request:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
             os.close(lock_fd)
+    if _cdp_fallback_enabled():
+        return await refresh_browser_cookies_via_cdp(expected_psid)
     return None

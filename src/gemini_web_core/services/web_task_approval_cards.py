@@ -18,9 +18,11 @@ from ..infrastructure.task_confirmation import (
     _BROWSER_ALLOW_ONCE,
     _BROWSER_DENY,
     _permission_label,
+    extract_elicitation_uris,
     is_local_machine_card as _is_local_machine_card,
     native_clarification_card,
     native_confirmation_card,
+    native_elicitation_rejection_reason,
     one_time_browser_option,
     parse_confirmation_replies,
     select_auto_approve_option,
@@ -219,6 +221,32 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
         return None
     if native_clarification_card(candidate) is not None:
         return None
+    url = "https://gemini.google.com/app/" + quote(chat_id.removeprefix("c_"), safe="")
+    elicitation_uris = extract_elicitation_uris(candidate)
+    rejection = native_elicitation_rejection_reason(candidate)
+    if rejection is not None:
+        reason_code, reason_message = rejection
+        raw_model_id = payload.get("model_id")
+        model_id = raw_model_id.strip() if isinstance(raw_model_id, str) and raw_model_id.strip() else None
+        rejected_card: dict[str, Any] = {
+            "unsupported": True,
+            "unsupported_reason": reason_code,
+            "replies": [],
+        }
+        if elicitation_uris:
+            rejected_card["elicitation_uris"] = elicitation_uris
+            if any(uri.startswith("elicit:remote:") for uri in elicitation_uris):
+                rejected_card["remote_elicitation"] = True
+        return PendingWebTaskCard(
+            chat_id,
+            rid,
+            candidate[0],
+            {"input_options": [], "input_card": rejected_card},
+            TaskPendingApproval(reason_code, reason_message, "non_approvable", url),
+            None,
+            False,
+            model_id,
+        )
     native = native_confirmation_card(candidate)
     if native is None or (len(native) > 14 and native[14] not in (None, "", [])):
         return None
@@ -227,7 +255,10 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
     ):
         return None
     confirmation = parse_confirmation_replies(native, chat_id=chat_id, response_id=rid, candidate_id=candidate[0])
-    url = "https://gemini.google.com/app/" + quote(chat_id.removeprefix("c_"), safe="")
+    if elicitation_uris:
+        confirmation["input_card"]["elicitation_uris"] = elicitation_uris
+        if any(uri.startswith("elicit:remote:") for uri in elicitation_uris):
+            confirmation["input_card"]["remote_elicitation"] = True
     delete_title = None
     local_machine = _is_local_machine_card(native) or _turn_has_mac_device_bridge(payload)
     auto_enabled = _parent.web_task_approvals_enabled()

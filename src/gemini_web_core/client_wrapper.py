@@ -18,6 +18,8 @@ from .client_manager import (
     validate_config,  # noqa: F401  (re-exported as public facade API)
 )
 from .client_wrapper_cleanup import (  # noqa: F401
+    abort_generation as abort_generation,
+    batch_delete_remote_chats as batch_delete_remote_chats,
     cleanup_due_remote_chats as cleanup_due_remote_chats,
     delete_remote_chat as delete_remote_chat,
     delete_remote_chat_result as delete_remote_chat_result,

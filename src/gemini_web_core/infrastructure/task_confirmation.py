@@ -27,6 +27,9 @@ from .task_confirmation_labels import (
     _CARD_AFFIRM_PRIORITY as _CARD_AFFIRM_PRIORITY,
     _CARD_DENY_LABELS as _CARD_DENY_LABELS,
     _CONVERSATION_ALLOW as _CONVERSATION_ALLOW,
+    extract_elicitation_uris as extract_elicitation_uris,
+    is_elicitation_card_uri as is_elicitation_card_uri,
+    native_elicitation_rejection_reason as native_elicitation_rejection_reason,
 )
 
 _MAX_CHOICES = 20

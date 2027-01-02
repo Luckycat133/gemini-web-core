@@ -279,3 +279,30 @@ class ThinkingClientTransportMixin:
 
         session.stream = stream_with_thinking  # type: ignore[method-assign]
         setattr(session, "_mcp_thinking_stream", True)
+
+    async def create_gem(self, name: str, prompt: str, description: str = "") -> Any:
+        """Create a custom Gem using the live 17-element oMH3Zd schema (field 17 = [1])."""
+        from gemini_webapi.types import Gem
+
+        from .infrastructure.extended_rpcs import create_custom_gem
+
+        created = await create_custom_gem(self, name=name, prompt=prompt, description=description)
+        return Gem(
+            id=created["id"],
+            name=created["name"],
+            description=created["description"],
+            prompt=created["prompt"],
+            predefined=False,
+        )
+
+    async def abort_generation(
+        self,
+        chat_id: str,
+        response_id: str | None = None,
+        *,
+        timeout: float = 3.0,
+    ) -> bool:
+        """Best-effort NkpXw AbortGeneration call; non-fatal and bounded by timeout."""
+        from .infrastructure.extended_rpcs import abort_generation as _abort_generation_rpc
+
+        return await _abort_generation_rpc(self, chat_id, response_id, timeout=timeout)

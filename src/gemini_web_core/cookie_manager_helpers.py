@@ -64,25 +64,12 @@ def google_cookie_names() -> set[str]:
 
 
 def redact_log_text(text: str) -> str:
-    """Redact raw cookie values before logging."""
+    """Redact raw cookie values, tokens, and private paths before logging."""
     if not text:
         return text
-    redacted = text
-    for cookie_name in ("__Secure-1PSID", "__Secure-1PSIDTS", "__Secure-1PSIDCC"):
-        marker = f"{cookie_name}="
-        if marker in redacted:
-            parts: list[str] = []
-            for segment in redacted.split(marker):
-                if not parts:
-                    parts.append(segment)
-                    continue
-                sep_idx = next(
-                    (i for i, ch in enumerate(segment) if ch in ";& \t\r\n'\""),
-                    len(segment),
-                )
-                parts.append("<redacted>" + segment[sep_idx:])
-            redacted = marker.join(parts)
-    return redacted
+    from .infrastructure.redaction import redact_text
+
+    return redact_text(text)
 
 
 def browser_auth_reason(client: Any) -> str | None:

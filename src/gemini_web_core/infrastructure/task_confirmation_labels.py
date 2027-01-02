@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from typing import Any
+
 from gemini_auto_approver.approver import ALLOW_ONCE, CONVERSATION_ALLOW
 
 try:
@@ -147,3 +150,61 @@ _CARD_AFFIRM_PRIORITY = (
         }
     ),
 )
+
+_ELICIT_URI_RE = re.compile(r"^(?:elicit:(?:remote:)?|action_card_content/)[A-Za-z0-9_.:-]{1,256}$")
+_CLOSED_MANDATE_MARKERS = ("remyclosedmandatecard", "closed_mandate", "closedmandate")
+_EECC_DENIED_MARKERS = ("workspacedeniedbyeecc", "workspace_denied_by_eecc")
+
+
+def is_elicitation_card_uri(uri: Any) -> bool:
+    """Recognize native Remy elicitation URIs (elicit:<id>, elicit:remote:<id>, action_card_content/<id>)."""
+    return isinstance(uri, str) and bool(_ELICIT_URI_RE.fullmatch(uri.strip()))
+
+
+def _iter_card_strings(node: Any, *, _depth: int = 0) -> list[str]:
+    if _depth > 8:
+        return []
+    out: list[str] = []
+    if isinstance(node, str):
+        out.append(node)
+    elif isinstance(node, list):
+        for item in node:
+            out.extend(_iter_card_strings(item, _depth=_depth + 1))
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str):
+                out.append(k)
+            out.extend(_iter_card_strings(v, _depth=_depth + 1))
+    return out
+
+
+def extract_elicitation_uris(candidate: list[Any]) -> list[str]:
+    """Return deduplicated elicit:<id> / elicit:remote:<id> URIs found inside candidate action cards."""
+    details = candidate[12] if len(candidate) > 12 else None
+    cards = details[34] if isinstance(details, list) and len(details) > 34 else None
+    if not isinstance(cards, list):
+        return []
+    seen: list[str] = []
+    for text in _iter_card_strings(cards):
+        stripped = text.strip()
+        if is_elicitation_card_uri(stripped) and stripped not in seen:
+            seen.append(stripped)
+    return seen
+
+
+def native_elicitation_rejection_reason(candidate: list[Any]) -> tuple[str, str] | None:
+    """Return (reason_code, message) for explicitly non-approvable Remy cards."""
+    details = candidate[12] if len(candidate) > 12 else None
+    cards = details[34] if isinstance(details, list) and len(details) > 34 else None
+    if not isinstance(cards, list):
+        return None
+    for text in _iter_card_strings(cards):
+        lowered = text.strip().lower()
+        if any(marker in lowered for marker in _CLOSED_MANDATE_MARKERS):
+            return ("closed_mandate", "Approval mandate is closed (RemyClosedMandateCard) and cannot be approved.")
+        if any(marker in lowered for marker in _EECC_DENIED_MARKERS):
+            return (
+                "workspace_denied_by_eecc",
+                "Workspace EECC policy denied this approval (workspaceDeniedByEecc) and it cannot be approved.",
+            )
+    return None

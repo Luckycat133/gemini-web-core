@@ -28,7 +28,7 @@ from .process_session_pb import (  # noqa: F401
 
 GEMINI_ORIGIN = "https://gemini.google.com"
 PROCESS_SESSION_URL = "https://geminiweb-pa.clients6.google.com/v1/processSession"
-_DEFAULT_BUILD_LABEL = "boq_gemini-web-uiserver_20261212.10_p0"
+_DEFAULT_BUILD_LABEL = "boq_gemini-web-uiserver_20261218.13_p0"
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _DEFAULT_CAPABILITY_BYTES = bytes.fromhex("04211605060810131426")
 _DEFAULT_CLIENT_FLAGS = bytes.fromhex("041b1c10130c")

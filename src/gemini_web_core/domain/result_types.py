@@ -261,3 +261,51 @@ def _json_safe(value: Any) -> Any:
     if hasattr(value, "to_dict") and callable(value.to_dict):
         return _json_safe(value.to_dict())
     return None
+
+
+_WEB_AUTH_REASONS: dict[str, tuple[str, str]] = {
+    "BROWSER_COOKIE_ACCESS_DENIED": (
+        "The host denied this process access to the browser's Cookie storage.",
+        "Allow the app running MCP to read the intended browser profile, then retry.",
+    ),
+    "BROWSER_COOKIE_ACCESS_TIMEOUT": (
+        "Browser Cookie access timed out while waiting for system authorization.",
+        "Complete the browser storage permission prompt, then retry.",
+    ),
+    "BROWSER_COOKIE_DEPENDENCY_MISSING": (
+        "The browser Cookie reader is missing from this MCP installation.",
+        "Install gemini-web-mcp with the browser extra, then restart the MCP host.",
+    ),
+    "BROWSER_COOKIE_AUTO_LOAD_DISABLED": (
+        "Browser Cookie autoload is disabled and no Web session is configured.",
+        "Enable GEMINI_BROWSER_AUTO_LOAD in the MCP environment or configure a valid Web Cookie.",
+    ),
+    "BROWSER_COOKIE_NOT_FOUND": (
+        "No Gemini Web session Cookie was found in the readable browser profiles.",
+        "Check the signed-in browser profile or configure a valid Web Cookie.",
+    ),
+    "BROWSER_COOKIE_ACCOUNT_MISMATCH": (
+        "Browser Cookie discovery did not find the bound Gemini account.",
+        "Use the browser profile for the original account.",
+    ),
+    "BROWSER_COOKIE_AUTH_REJECTED": (
+        "Google rejected the Gemini session read from the browser.",
+        "Check the Gemini sign-in state in the intended browser profile.",
+    ),
+    "BROWSER_COOKIE_AUTH_UNVERIFIED": (
+        "The browser's Gemini session could not be verified.",
+        "Check the connection and the Gemini sign-in state in the intended browser profile.",
+    ),
+    "BROWSER_COOKIE_ACCESS_FAILED": (
+        "The browser's Cookie storage could not be read.",
+        "Check browser profile access with gemini_list_browser_cookie_profiles.",
+    ),
+    "GEMINI_SESSION_REJECTED": (
+        "Google did not accept the configured Gemini Web session.",
+        "Check the Gemini sign-in state in the intended browser profile.",
+    ),
+    "GEMINI_SESSION_UNVERIFIED": (
+        "The configured Gemini Web session could not be verified.",
+        "Check the connection and the Gemini sign-in state in the intended browser profile.",
+    ),
+}
